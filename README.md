@@ -1,29 +1,102 @@
 # Chat Summarizer
 
-A small Effect-based, driver-agnostic chat summarizer. The shipped adapter is WhatsApp Web via Baileys; the model boundary is a noninteractive Codex CLI subprocess. This project has not been live-linked or verified against a real account.
+Mention the bot in a group and send `/summarize 50`. It replies to that message with JSON describing who said what, what happened, and where people agreed or disagreed. In a direct chat, no mention is needed.
 
-## Setup and run
+The bot has two independent interfaces: a **chat driver** supplies messages and delivers replies; a **summary provider** turns a transcript into a summary. [Baileys](https://github.com/WhiskeySockets/Baileys) is the default driver. Codex CLI with `gpt-6-luna` and medium reasoning is the default provider. Neither is required by the [Effect core](src/core.ts).
 
-Requirements: Node.js 24+, npm, Codex CLI installed and authenticated with `codex login`. Install/build with `npm install && npm run build`. Configure chat authorization before start: either set `WHATSAPP_ALLOWED_CHATS` to exact comma-separated WhatsApp chat JIDs (recommended), or explicitly opt in to all chats using `WHATSAPP_ALLOW_ALL=1`. Restrict access to a private terminal for first setup: `npm start -- --setup`; scan the printed QR with WhatsApp Linked Devices. Auth is reused after restart. Transient disconnects reconnect with bounded exponential backoff; revoked authorization stops with a safe error. SIGINT/SIGTERM closes the socket and local database. Normal unattended run: `npm start`. `npm start -- --help` is offline and does not open a session.
+## Try it without an account
 
-Private local state is `~/.chat-summarizer/account-default/` (auth plus SQLite history). Protect and back up accordingly. To revoke/remove local authorization, stop the process and remove only that account's `auth` directory; removing `history.sqlite*` also deletes stored history. No message bodies, QR, identifiers or credentials are logged by the application. Codex receives only the selected chat transcript, over stdin, and uses the CLI's existing login. Never expose the setup QR. Consider consent and local law before enabling chat storage/summarization.
+Use Node.js 24+ and npm:
 
-Baileys history sync and live upserts are stored only for configured chats. When local records are fewer than requested, the driver makes one bounded older-history request, waits up to five seconds for the matching chat batch, and stops on no progress; server coverage remains unprovable and partial month coverage is reported inside the structured reply. Replies are sent in the triggering chat quoting the command. Group commands require platform native self-mention metadata; DMs accept bare `/summarize`. Commands: `/summarize 50` (last 1–500 stored eligible messages before the command) or `/summarize 1month` (previous UTC calendar month, preserving request time and clamping month-end). A response is JSON containing the requested window/included count, coverage completeness/note, and typed `summary` with participant contributions, events, and discussions, for example `{"window":{"requested":"last 2 eligible messages before ...","included":2},"coverage":{"complete":false,"note":"..."},"summary":{"participants":[{"speaker":"A","contributions":["proposed X"]}],"events":["deadline agreed"],"discussions":[{"topic":"release","points":["X"],"agreement":"A and B agree","disagreementOrUncertainty":"none"}]}}`. Inaccessible/partial history is reported; messages are never silently truncated to fit model limits. Transcript and output limits are bounded. The local `useMultiFileAuthState` approach is convenient for a single operator, not production multi-process storage.
+```sh
+npm ci
+npm run build
+npm run demo
+```
 
-## Extension contracts
+The demo runs a finite chat feed with two speakers and a fixture summary. It doesn't connect to WhatsApp or a model. After logging in to Codex, `npm run demo -- --codex` sends that **synthetic** transcript to the real model.
 
-`ChatDriver` and `SummaryProvider` are exported from `src/core.ts` (and package entry source). All methods return typed `Effect`s; `runBot(driver, provider)` owns shared routing, date/count selection, ordering, de-duplication, attribution, and quoted typed replies. A custom driver owns authentication, native self-mention verification, thread IDs, history completeness, and platform-specific reply addressing. Keep provider implementations independent of SDK types.
+## Link WhatsApp and test one group
 
-A minimal custom provider is:
+1. Install [Codex CLI](https://developers.openai.com/codex/cli/) on the machine that runs the bot. Run `codex login` as the same OS user. The adapter was checked with `codex-cli 0.169.0`; it requires noninteractive `exec`, schema output and the isolation flags used in [src/codex.ts](src/codex.ts). Your account needs access to the configured model.
+2. In a **private terminal**, run `npm start -- --setup`. On the phone, open **Linked devices → Link a device** and scan the QR. For phone-code linking instead, set `WHATSAPP_PAIRING_PHONE` to the international number (digits only) for this setup run. Setup exits after the linked session opens. Do not share a QR, pairing code, credentials file or Codex token.
+3. Run `npm start -- --list-chats` in the same private terminal. Copy the **ID of the intended group only**. This command lists joined groups without building a history database, calling Codex or sending a message.
+4. Start listening with that ID:
 
-```ts
-import { Effect } from "effect"
-import type { SummaryProvider } from "./src/core.js"
-export const provider: SummaryProvider = {
-  summarize: (_transcript) => Effect.succeed({ participants: [], events: [], discussions: [] })
+   ```sh
+   WHATSAPP_ALLOWED_CHATS='YOUR_TEST_GROUP_ID@g.us' npm start
+   ```
+
+   The variable takes comma-separated, exact chat IDs. Listening is off until you set it or deliberately set `WHATSAPP_ALLOW_ALL=1`. Use the allowlist for a test: it controls which conversations are archived as well as which may request summaries. Anyone in an enabled group can invoke the bot.
+5. Have **another participant** post a few sample messages, select the linked account from WhatsApp's **@ mention picker**, then send `@bot /summarize 3`. Expect one quoted reply in that group. A bare group command, a typed lookalike mention, a history replay or a message sent by the linked account itself does not trigger a response. Stop with Ctrl+C; the link survives restarts.
+
+Baileys is an unofficial WhatsApp Web client. Use an account and conversations you have permission to link, store and send to a model. Prefer a test-only group with synthetic messages.
+
+## What the commands select
+
+| Command | Selection |
+| --- | --- |
+| `/summarize 50` | Up to the last 50 eligible messages before the command, in the same conversation and thread. Accepts counts from 1 to 500 by default. |
+| `/summarize 1month` | From one calendar month before the command's UTC time to the command. March 31 at noon starts February 28 (29 in a leap year) at noon. |
+
+Messages go to the provider in chronological order. The command itself and bot echoes are excluded. When several WhatsApp messages share a timestamp, already-observed messages are ordered by their local arrival sequence. The WhatsApp adapter handles text and media captions, not the contents of attachments. It excludes broadcast/status/newsletter traffic, view-once content and messages marked as disappearing.
+
+WhatsApp cannot guarantee a complete export. The driver combines synced and observed messages with up to five older-history requests to the linked phone (up to 128 messages and five seconds per request). The phone may return nothing. The reply reports how much was included and marks WhatsApp coverage as partial, even if the request returned 50 rows. If no eligible text is available, `summary` is `null` and the model is not called. A known window over 500 messages or a transcript over 60,000 characters is rejected with a smaller-count suggestion rather than silently trimmed. Requests run one at a time; when the 32-command queue fills, additional commands are dropped.
+
+Example reply (abbreviated conversation):
+
+```json
+{
+  "window": { "requested": "last 50 eligible messages before 2025-03-31T12:00:00.000Z", "included": 2 },
+  "coverage": { "complete": false, "note": "Available WhatsApp text only; linked-device history can have gaps." },
+  "summary": {
+    "participants": [{ "speaker": "Lea [1a2b3c4d]", "contributions": ["Proposed shipping Friday."] }],
+    "events": [],
+    "discussions": [{ "topic": "Release date", "points": ["Friday depends on tests passing."], "agreement": "Conditional agreement on Friday.", "disagreementOrUncertainty": "The test results are unknown." }]
+  }
 }
 ```
 
-A custom driver implements `run(onMessage)`, `history(chatId, threadId, before, limit)`, and `reply(chatId, quotedMessageId, text)` as Effects, then compose and launch with `Effect.runPromise(runBot(driver, provider))`. In `run`, invoke `onMessage` only for new actionable live messages; mark sync/import messages historical and native-mention routing must use the platform's explicit metadata rather than text matching. Verify every history and reply operation is authorized against the same chat. Telegram (e.g. Teleproto), Discord (e.g. Eris), and Signal adapters are possible extensions but are not shipped; each platform differs in mention metadata, direct-message semantics, history access, authentication lifecycle, and quote/reply APIs.
+## Write a driver for your client
 
-The Codex provider invokes `codex exec` without a shell in a private temporary directory, read-only sandbox and schema-constrained output; it preserves the operator's Codex login directory while ignoring user config/rules and disabling tools. `CODEX_BIN` changes executable and the provider option can change model. Default model is `gpt-6-luna` with medium reasoning. Codex CLI installation, model entitlement and login are operator responsibilities. Offline tests use fake drivers and fake child executables; they do not call a model or WhatsApp.
+Copy [examples/feed.ts](examples/feed.ts) and replace its in-memory feed with your SDK. The file is a working driver, including a history query and a reply that identifies the thread and original message. **No Baileys imports or core edits are needed.** Default-export the driver from a trusted local module. For a compiled JavaScript driver:
+
+```sh
+CHAT_DRIVER_MODULE=./my-driver.mjs npm start -- --setup  # optional, provided by the driver
+CHAT_DRIVER_MODULE=./my-driver.mjs npm start
+```
+
+For TypeScript during development, use `CHAT_DRIVER_MODULE=./examples/feed.ts npm run dev` (this selects the default **real** Codex provider). Only load local code you trust: a driver runs with the operator's privileges.
+
+| Method | Driver responsibility |
+| --- | --- |
+| `setup?` | Optional Effect for interactive account linking, OTP/2FA or refreshing a saved session. Token-based clients can omit it. Never prompt for credentials via the chat feed. |
+| `listChats?` | Optional operator-only Effect returning `{ id, name }[]`. |
+| `run(emit)` | Connect or resume; map incoming SDK events into `ChatMessage`. Set `fromSelf`, `historical`, `isDirect`, and `mentionsSelf` using SDK metadata. Set `commandText` with only the verified self marker removed. Keep the Effect alive while listening and close subscriptions on interruption. |
+| `history(request, { limit, since? })` | Read **the requesting account, chat and thread only**. Return the newest eligible rows before the command, respecting an inclusive `since` in UTC epoch milliseconds. Implement pagination or local storage in the driver. Set `complete: false` when you cannot establish coverage. |
+| `reply(request, text)` | Deliver the text to that command in that conversation. Keep native quote/reply handles inside the driver. |
+
+For [Teleproto](https://github.com/sanyok12345/teleproto), setup can collect an OTP and optional 2FA, save a session, and then listen for new messages; a history method can use Telegram's history API. For [Eris](https://github.com/abalabahaha/eris), use a Discord bot token with the required intents and channel permissions, consume `messageCreate`, and resolve self mentions against the bot's user ID. Keep Discord thread IDs in the request and disable outbound mentions when sending generated text. A Signal adapter with no remote history API can query messages it has already observed and return partial coverage. These are extension paths, not shipped drivers.
+
+## Change the model or provider
+
+The default provider serializes the selected records (timestamps, speaker labels, text) and sends them to `codex exec` **over stdin**, not as shell arguments. It requests JSON Schema output, validates the final message with Effect Schema, and ignores CLI chatter. Each call uses a private temporary directory, read-only sandbox and a two-minute timeout. Shell, search and integration tools are disabled for the summary request. Treat generated summaries as model interpretations, not a verbatim record.
+
+Set `CODEX_BIN` or `CODEX_MODEL` to change the executable or model; there is no fallback to another model. To use a dedicated Codex login, set the same `CODEX_HOME` for `codex login` and for the bot. To replace Codex entirely, implement `SummaryProvider.summarize(transcript)` and pass the provider to `runBot(driver, provider)`, as in the demo.
+
+## Local data and recovery
+
+By default, `~/.chat-summarizer/account-default/` contains the Baileys `auth/` directory and one SQLite history file per linked identity. Set `CHAT_SUMMARIZER_STATE_DIR` to choose another private parent directory. Run **one process per profile**; this single-operator adapter is not a shared credential store. Normal shutdown closes the socket without logging out. Transient errors reconnect with backoff; revoked, invalid or replaced sessions stop rather than repeatedly prompting for a QR.
+
+For a revoked or broken link, stop the bot, remove the old linked device on the phone if present, move the local profile's `auth/` aside, then run setup again. If a second process replaced this one, stop the competing instance first. The archive is local plaintext, not end-to-end encrypted storage. It persists across restarts and does not mirror later message edits or deletions. To erase it, stop the process and remove that account's `history-*.sqlite` file and any matching `-wal` / `-shm` files. Protect backups and keep state outside Git. Operator-selected messages and speaker labels leave the machine when sent to Codex, even though chat routing IDs aren't part of the transcript.
+
+## Checks
+
+```sh
+npm run typecheck
+npm test
+npm run build
+node dist/index.js --help
+```
+
+Tests run offline with temporary profiles, fake sockets and a fixture Codex executable. They exercise native mention routing, real Baileys quoted-message encoding, history pagination and isolation, first linking, reconnects, and shutdown. An actual account is still needed to verify what history WhatsApp will supply for a particular group.

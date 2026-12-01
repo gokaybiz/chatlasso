@@ -6,3 +6,4 @@ dist/
 .env.*
 !.env.example
 .chat-summarizer/
+account-default/
