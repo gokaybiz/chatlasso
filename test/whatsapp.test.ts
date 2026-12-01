@@ -1,0 +1,173 @@
+import { test, type TestContext } from "node:test"
+import assert from "node:assert/strict"
+import { EventEmitter } from "node:events"
+import { mkdir, mkdtemp, readdir, rm } from "node:fs/promises"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
+import { Effect } from "effect"
+import {
+  DisconnectReason, generateWAMessageFromContent, useMultiFileAuthState,
+  type Contact, type WAMessage, type WAMessageKey
+} from "@whiskeysockets/baileys"
+import { runBot, type ChatMessage } from "../src/core.js"
+import { makeWhatsAppDriver } from "../src/whatsapp.js"
+import { messageFrom } from "../src/whatsapp/messages.js"
+import { HistoryStore, readHistory } from "../src/whatsapp/history.js"
+import type { Socket } from "../src/whatsapp/socket.js"
+
+const me = { id: "1111:4@s.whatsapp.net", lid: "9999:4@lid", name: "Fixture bot" }
+const room = "123456@g.us", pn = "2222@s.whatsapp.net", lid = "9999@lid"
+const raw = (id: string, sec: number, text: string, chat = room): WAMessage => ({
+  key: { remoteJid: chat, participant: pn, id, fromMe: false }, pushName: "Sample speaker",
+  messageTimestamp: sec, message: { conversation: text }
+})
+const mention = (id = "command", sec = 300): WAMessage => ({ ...raw(id,sec,""),
+  message: { extendedTextMessage: { text: "@9999 /summarize 3", contextInfo: { mentionedJid: [lid] } } }
+})
+function fakeSocket(user?: Contact) {
+  const ev = new EventEmitter()
+  const sock: { -readonly [K in keyof Socket]: Socket[K] } = { user, ev, end: async () => {}, requestPairingCode: async () => "test-code",
+    fetchMessageHistory: async () => { throw Error("No older history") }, sendMessage: async () => {} }
+  return { sock, ev }
+}
+const close = (ev: EventEmitter, code: number) => ev.emit("connection.update", { connection: "close", lastDisconnect: { error: Object.assign(new Error("test"), { output: { statusCode: code } }), date: new Date() } })
+const sync = (ev: EventEmitter, messages: WAMessage[], id?: string) => ev.emit("messaging-history.set", { messages, chats: [], contacts: [], peerDataRequestSessionId: id })
+const notify = (ev: EventEmitter, messages: WAMessage[]) => ev.emit("messages.upsert", { messages, type: "notify" })
+async function profile(t: TestContext, linked = false) {
+  const root = await mkdtemp(join(tmpdir(), "wa-test-"))
+  t.after(() => rm(root,{ recursive:true, force:true }))
+  const authDir = join(root,"account-default","auth")
+  if (linked) {
+    await mkdir(authDir,{ recursive:true }); const { state, saveCreds } = await useMultiFileAuthState(authDir)
+    state.creds.me = me; await saveCreds() // A saved QR identity need not have creds.registered=true.
+  }
+  return { root, authDir }
+}
+
+test("only native PN/LID mentions address the linked account; captions and both token positions work", () => {
+  const candidate = (text: string, mentionedJid: string[]) => messageFrom({ ...mention(),
+    message: { documentWithCaptionMessage: { message: { documentMessage: { caption:text, contextInfo:{ mentionedJid } } } } }
+  },me,false)!
+  for (const [text, ids] of [["@1111 /summarize 3",["1111@s.whatsapp.net"]], ["/summarize 3 @9999",[lid]], ["@1111 /summarize 3",[lid]]] as const) {
+    const m = candidate(text,[...ids]); assert.ok(m.mentionsSelf); assert.equal(m.commandText,"/summarize 3")
+  }
+  assert.equal(candidate("@1111 /summarize 3",["1111@lid"]).mentionsSelf,false)
+  assert.equal(candidate("@99990 /summarize 3",[lid]).commandText,"@99990 /summarize 3")
+  assert.equal(candidate("@9999 /summarize 3",[]).mentionsSelf,false)
+  for (const chat of ["status@broadcast","abc@newsletter","123@broadcast"]) assert.equal(messageFrom(raw("x",10,"x",chat),me,false),undefined)
+  assert.equal(messageFrom({ ...mention(), message:{ viewOnceMessage:{ message:{ imageMessage:{caption:"private"} } } } },me,false),undefined)
+})
+
+test("setup: display QR, persist creds, recreate socket after pre-open 515, exit on successful link", async t => {
+  const { root, authDir } = await profile(t)
+  const displays: string[] = []; let connections = 0, ended = 0
+  const driver = makeWhatsAppDriver({ stateDir:root }, {
+    display: (kind) => displays.push(kind),
+    connect(auth) {
+      const attempt = ++connections, { sock,ev } = fakeSocket(auth.creds.me)
+      sock.end = async () => { ended++ }
+      setImmediate(() => {
+        if (attempt === 1) {
+          ev.emit("connection.update",{ qr:"fake-qr" }); auth.creds.me=me; ev.emit("creds.update",{me}); close(ev,DisconnectReason.restartRequired)
+        } else ev.emit("connection.update",{ connection:"open" })
+      }); return sock
+    }
+  })
+  await Effect.runPromise(driver.setup)
+  assert.deepEqual(displays,["qr"]); assert.equal(connections,2); assert.equal(ended,2)
+  const { state } = await useMultiFileAuthState(authDir); assert.equal(state.creds.me?.id,me.id); assert.equal(state.creds.registered,false)
+  assert.deepEqual(await readdir(join(root,"account-default")),["auth"])
+})
+
+test("phone-code setup is optional; missing unattended auth fails without opening any socket", async t => {
+  const { root } = await profile(t); let connects = 0
+  const opts = { stateDir:root, allowedChats:[room] }
+  await assert.rejects(Effect.runPromise(makeWhatsAppDriver(opts,{connect(){ connects++; throw Error() }}).run(()=>{})),/setup/)
+  assert.equal(connects,0)
+  const seen: string[]=[]
+  const driver = makeWhatsAppDriver({ ...opts, pairingPhone:"1234567890" }, {
+    connect(auth) {
+      const { sock, ev }=fakeSocket(me)
+      sock.requestPairingCode = async phone => { assert.equal(phone,"1234567890"); auth.creds.me=me; setImmediate(()=>ev.emit("connection.update",{connection:"open"})); return "private-code" }
+      setImmediate(()=>{ev.emit("connection.update",{qr:"unused"});ev.emit("connection.update",{qr:"rotated"})}); return sock
+    }, display(kind,value){ seen.push(kind+":"+value) }
+  })
+  await Effect.runPromise(driver.setup); assert.deepEqual(seen,["code:private-code"])
+})
+
+test("unattended saved QR auth retries transient pre-open close; replaced/revoked sessions stop", async t => {
+  const { root }=await profile(t,true)
+  for (const [terminal, expected] of [[DisconnectReason.connectionReplaced,/replaced/],[DisconnectReason.loggedOut,/revoked/],[DisconnectReason.badSession,/invalid/],[DisconnectReason.forbidden,/refused/]] as const) {
+    let connections=0
+    const driver=makeWhatsAppDriver({stateDir:root,allowedChats:[room]}, {
+      retryMs:1, connect(auth) {
+        const { sock,ev }=fakeSocket(auth.creds.me), code=++connections===1?DisconnectReason.connectionLost:terminal
+        setImmediate(()=>close(ev,code));return sock
+      }
+    }); await assert.rejects(Effect.runPromise(driver.run(()=>{})),expected);assert.equal(connections,2)
+  }
+})
+
+test("real adapter: sync/notify, correlated older page, duplicate suppression and actual Baileys quote encoding", { timeout:5000 }, async t => {
+  const { root }=await profile(t,true), stop=new AbortController()
+  const {sock,ev}=fakeSocket(me), request=mention(); const calls: WAMessageKey[]=[]
+  const transcripts: string[]=[]; const replies: string[]=[]
+  let decodedQuote: ReturnType<typeof generateWAMessageFromContent> | undefined
+  sock.fetchMessageHistory=async(count,key,ts)=>{
+    calls.push(key);assert.equal(count,1);assert.equal(Number(ts),100_000)
+    // Real ordering hazard: the history event can arrive before fetch returns its ID.
+    sync(ev,[raw("foreign",50,"SECRET","not-authorized@g.us")],"wrong")
+    sync(ev,[raw("old",50,"older milestone")],"page-1")
+    return "page-1"
+  }
+  sock.sendMessage=async(chat,content,options)=>{
+    assert.equal(chat,room);assert.equal(options.quoted,request);assert.equal(content.linkPreview,null)
+    decodedQuote=generateWAMessageFromContent(chat,{extendedTextMessage:{text:content.text}},{userJid:me.id,quoted:options.quoted})
+    replies.push(content.text);setImmediate(()=>stop.abort())
+  }
+  const driver=makeWhatsAppDriver({stateDir:root,allowedChats:[room]},{connect(){
+    setImmediate(()=>{
+      ev.emit("connection.update",{connection:"open"});sync(ev,[raw("a",100,"first statement")]);notify(ev,[raw("b",200,"second statement")]);
+      notify(ev,[{...raw("echo",250,"bot response"),key:{remoteJid:room,id:"echo",fromMe:true}}]);
+      sync(ev,[mention("archive",500)]); notify(ev,[mention("archive",500),request,request]);
+    });return sock
+  }})
+  await assert.rejects(Effect.runPromise(runBot(driver,{summarize:s=>Effect.sync(()=>{transcripts.push(s);return {participants:[],events:["fixture"],discussions:[]}})}),{signal:stop.signal}))
+  assert.equal(calls.length,1);assert.equal(transcripts.length,1);assert.equal(replies.length,1)
+  assert.deepEqual(JSON.parse(transcripts[0]).map((m:{text:string})=>m.text),["older milestone","first statement","second statement"])
+  const ctx=decodedQuote?.message?.extendedTextMessage?.contextInfo
+  assert.equal(ctx?.stanzaId,"command");assert.equal(ctx?.participant,pn);assert.equal(ctx?.quotedMessage?.extendedTextMessage?.text,request.message?.extendedTextMessage?.text)
+  assert.equal(JSON.parse(replies[0]).coverage.complete,false);assert.equal(ev.listenerCount("messages.upsert"),0)
+  // Replaying the same notify after process restart cannot run the command again.
+  let delivered=0
+  const restart=makeWhatsAppDriver({ stateDir:root,allowedChats:[room] },{connect(){ const {sock,ev}=fakeSocket(me);setImmediate(()=>{ev.emit("connection.update",{connection:"open"});notify(ev,[request]);close(ev,DisconnectReason.connectionReplaced)});return sock }})
+  await assert.rejects(Effect.runPromise(restart.run(()=>delivered++)),/replaced/);assert.equal(delivered,0)
+})
+
+test("month pagination seeds from request, stops at lower bound; unknown response ID cannot advance the request", async t => {
+  const {root}=await profile(t)
+  const store=new HistoryStore(root,me.id); t.after(()=>store.close())
+  const request=messageFrom(mention(),me,false)!, {sock,ev}=fakeSocket(me)
+  ev.on("messaging-history.set",(e:{messages:WAMessage[]})=>e.messages.forEach(m=>{const n=messageFrom(m,me,true);if(n)store.remember(n)}))
+  const anchors: string[]=[]
+  sock.fetchMessageHistory=async(_count,key)=>{
+    anchors.push(key.id!);const i=anchors.length
+    sync(ev,[raw("page"+i,i===1?200:80,"historical "+i)],"id"+i);return "id"+i
+  }
+  const read=(query:{since?:number;limit:number})=>readHistory(store,sock,request,mention().key,query,new AbortController().signal,25)
+  const page=await read({since:100_000,limit:501});assert.deepEqual(anchors,["command","page1"]);assert.deepEqual(page.messages.map(m=>m.id),["page1"])
+  let attempts=0
+  sock.fetchMessageHistory=async()=>{attempts++;sync(ev,[raw("more",40,"also stored")],"unrelated");return "unanswered"}
+  const partial=await read({limit:50});assert.equal(attempts,1);assert.equal(partial.complete,false);assert.match(partial.coverage!,/unavailable/)
+  // A socket that never acknowledges the fetch must not block the rest of the bot.
+  sock.fetchMessageHistory=()=>new Promise(()=>{})
+  assert.equal((await read({limit:50})).messages.length,3)
+  const other=new HistoryStore(root,"3333@s.whatsapp.net");try { assert.deepEqual(other.select(request,{limit:5}),[]) }finally {other.close()}
+})
+
+test("interrupting the running driver removes listeners and closes the socket without logging out", async t => {
+  const { root }=await profile(t,true), stop=new AbortController(), {sock,ev}=fakeSocket(me)
+  let ended=0;sock.end=async()=>{ended++}
+  const driver=makeWhatsAppDriver({stateDir:root,allowedChats:[room]},{connect(){ setImmediate(()=>stop.abort());return sock }})
+  await assert.rejects(Effect.runPromise(driver.run((_m: ChatMessage)=>{}),{signal:stop.signal}));assert.equal(ended,1);assert.equal(ev.eventNames().length,0)
+})

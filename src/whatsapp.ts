@@ -1,169 +1,189 @@
 import { Effect } from "effect"
-import makeWASocket, { DisconnectReason, useMultiFileAuthState, type WAMessage } from "@whiskeysockets/baileys"
+import { DisconnectReason, jidNormalizedUser, useMultiFileAuthState, type BaileysEventMap, type WAMessage } from "@whiskeysockets/baileys"
 import qrcode from "qrcode-terminal"
-import { DatabaseSync } from "node:sqlite"
-import { chmodSync, mkdirSync } from "node:fs"
+import { chmod, mkdir } from "node:fs/promises"
 import { homedir } from "node:os"
 import { join } from "node:path"
-import type { ChatDriver, ChatMessage, HistoryPage } from "./core.js"
+import { setTimeout as delay } from "node:timers/promises"
+import type { ChatDriver, ChatMessage } from "./core.js"
+import { HistoryStore, readHistory } from "./whatsapp/history.js"
+import { messageFrom, supportedChat } from "./whatsapp/messages.js"
+import { connect, type Socket } from "./whatsapp/socket.js"
 
-const textOf = (m: WAMessage): string => {
-  const content = m.message
-  if (!content) return ""
-  return content.conversation ?? content.extendedTextMessage?.text ?? content.imageMessage?.caption ?? content.videoMessage?.caption ?? content.documentMessage?.caption ?? ""
+export interface WhatsAppOptions {
+  readonly stateDir?: string
+  readonly allowedChats?: readonly string[]
+  readonly allowAllChats?: boolean
+  /** Optional alternative to a QR; international digits without '+' or separators. */
+  readonly pairingPhone?: string
 }
-const timestampOf = (m: WAMessage): number => Number(m.messageTimestamp ?? 0) * 1000
-
-export interface WhatsAppOptions { readonly stateDir?: string; readonly allowAllChats?: boolean; readonly allowedChats?: readonly string[]; readonly setup?: boolean }
-export const makeWhatsAppDriver = (options: WhatsAppOptions = {}): ChatDriver => {
-  const root = options.stateDir ?? join(homedir(), ".chat-summarizer")
-  const accountDir = join(root, "account-default")
-  mkdirSync(accountDir, { recursive: true, mode: 0o700 })
-  chmodSync(root, 0o700)
-  chmodSync(accountDir, 0o700)
-  const dbPath = join(accountDir, "history.sqlite")
-  const db = new DatabaseSync(dbPath)
-  chmodSync(dbPath, 0o600)
-  db.exec("PRAGMA journal_mode=WAL; CREATE TABLE IF NOT EXISTS messages(chat TEXT NOT NULL, thread TEXT NOT NULL, id TEXT NOT NULL, ts INTEGER NOT NULL, speaker TEXT NOT NULL, text TEXT NOT NULL, PRIMARY KEY(chat,thread,id));")
-  const insert = db.prepare("INSERT OR IGNORE INTO messages VALUES(?,?,?,?,?,?)")
-  const allowed = new Set(options.allowedChats ?? (process.env.WHATSAPP_ALLOWED_CHATS ?? "").split(",").filter(Boolean))
-  const isAllowed = (chat: string) => options.allowAllChats === true || allowed.has(chat)
-  let sock: ReturnType<typeof makeWASocket> | undefined
-  let selfId = ""
-  const selfAliases = new Set<string>()
-  const historyWaiters = new Map<string, () => void>()
-  const normalize = (m: WAMessage, historical: boolean): ChatMessage | undefined => {
-    const chat = m.key.remoteJid
-    const id = m.key.id
-    if (!chat || !id || chat === "status@broadcast" || !isAllowed(chat)) return
-    const sender = m.key.participant ?? chat
-    const self = Boolean(m.key.fromMe)
-    const text = textOf(m)
-    if (!text) return
-    // Only metadata-verified self mentions are routable. Baileys v7 exposes mention JIDs here.
-    const mentioned = m.message?.extendedTextMessage?.contextInfo?.mentionedJid ?? []
-    const canonical = (jid: string) => jid.split("@")[0]?.split(":")[0]
-    const mentionsSelf = !self && mentioned.some((jid) => selfAliases.has(jid) || [...selfAliases].some((alias) => canonical(alias) === canonical(jid)))
-    const token = mentionsSelf ? `@${selfId.split("@")[0]?.split(":")[0]}` : undefined
-    return { chatId: chat, threadId: chat, id, timestamp: timestampOf(m), speaker: self ? "You" : sender.split("@")[0] ?? sender, text, fromSelf: self, isDirect: !chat.endsWith("@g.us"), mentionsSelf, commandText: token ? text.replace(token, " ").trim() : undefined, historical }
+interface Runtime {
+  readonly connect: typeof connect
+  readonly auth: typeof useMultiFileAuthState
+  readonly display: (kind: "qr" | "code", value: string) => void
+  readonly historyWaitMs: number
+  readonly retryMs: number
+}
+const defaults: Runtime = {
+  connect, auth: useMultiFileAuthState, historyWaitMs: 5000, retryMs: 1000,
+  display(kind, value) {
+    if (!process.stdout.isTTY) throw new Error("Pair in a private interactive terminal")
+    if (kind === "qr") qrcode.generate(value, { small: true })
+    else console.log("WhatsApp linking code:", value)
   }
-  return {
-    run: (onMessage) => Effect.tryPromise({
-      try: async () => {
-        let shuttingDown = false
-        const onStop = () => { shuttingDown = true; sock?.end(undefined) }
-        process.once("SIGINT", onStop)
-        process.once("SIGTERM", onStop)
-        try {
-        const authDir = join(accountDir, "auth")
-        mkdirSync(authDir, { recursive: true, mode: 0o700 })
-        chmodSync(authDir, 0o700)
-        const { state, saveCreds } = await useMultiFileAuthState(authDir)
-        let backoff = 1_000
-        while (!shuttingDown) {
-          sock = makeWASocket({ auth: state, printQRInTerminal: false, logger: { level: "silent" } as never, markOnlineOnConnect: false })
-          const current = sock
-          current.ev.on("creds.update", saveCreds)
-          current.ev.on("messages.upsert", ({ messages, type }) => {
-            for (const raw of messages) {
-              const item = normalize(raw, type !== "notify")
-              if (!item) continue
-              insert.run(item.chatId, item.threadId, item.id, item.timestamp, item.speaker, item.text)
-              if (type === "notify") onMessage(item)
-            }
-          })
-          current.ev.on("messaging-history.set", ({ messages }) => {
-            const changed = new Set<string>()
-            for (const raw of messages) {
-              const item = normalize(raw, true)
-              if (item) {
-                insert.run(item.chatId, item.threadId, item.id, item.timestamp, item.speaker, item.text)
-                changed.add(item.chatId)
-              }
-            }
-            for (const chat of changed) historyWaiters.get(chat)?.()
-          })
-          let openedResolve!: () => void
-          let closedResolve!: (loggedOut: boolean) => void
-          const opened = new Promise<void>((resolve) => { openedResolve = resolve })
-          const closed = new Promise<boolean>((resolve) => { closedResolve = resolve })
-          current.ev.on("connection.update", async (update) => {
-            if (update.qr) {
-              if (options.setup ?? process.env.WHATSAPP_SETUP === "1") qrcode.generate(update.qr, { small: true })
-              else console.error("WhatsApp needs interactive setup; run npm start -- --setup in a terminal.")
-            }
-            if (update.connection === "open") {
-              selfId = current.user?.id ?? ""
-              if (selfId) {
-                selfAliases.add(selfId)
-                try {
-                  const mapping = current.signalRepository.lidMapping
-                  const lid = await mapping.getLIDForPN(selfId)
-                  const pn = await mapping.getPNForLID(selfId)
-                  if (lid) selfAliases.add(lid)
-                  if (pn) selfAliases.add(pn)
-                } catch { /* use the current account JID if mappings are unavailable */ }
-              }
-              openedResolve()
-            }
-            if (update.connection === "close") {
-              const code = (update.lastDisconnect?.error as { output?: { statusCode?: number } } | undefined)?.output?.statusCode
-              closedResolve(code === DisconnectReason.loggedOut)
-            }
-          })
-          await Promise.race([opened, closed.then((loggedOut) => { throw new Error(loggedOut ? "WhatsApp authorization was revoked; remove the local auth directory and run setup again." : "WhatsApp connection ended before opening.") })])
-          backoff = 1_000
-          const loggedOut = await closed
-          if (shuttingDown) break
-          if (loggedOut) throw new Error("WhatsApp authorization was revoked; remove the local auth directory and run setup again.")
-          await new Promise((resolve) => setTimeout(resolve, backoff))
-          backoff = Math.min(backoff * 2, 30_000)
+}
+const needsSetup = "WhatsApp needs linking. Run npm start -- --setup in a private terminal."
+function fatalClose(code: number | undefined): string | undefined {
+  switch (code) {
+    case DisconnectReason.loggedOut: return "WhatsApp session was revoked. Stop the bot, reset its auth directory and run setup again."
+    case DisconnectReason.badSession:
+    case DisconnectReason.multideviceMismatch: return "WhatsApp session is invalid. Reset its auth directory and run setup again."
+    case DisconnectReason.connectionReplaced: return "Another WhatsApp connection replaced this one. Stop the other instance before restarting."
+    case DisconnectReason.forbidden: return "WhatsApp refused this account's connection. Check account access before retrying."
+  }
+}
+interface Live { socket: Socket; store: HistoryStore; signal: AbortSignal }
+interface End { kind: "stop" | "retry" | "restart" | "fatal"; reason?: string }
+
+export function makeWhatsAppDriver(options: WhatsAppOptions = {}, overrides: Partial<Runtime> = {}): ChatDriver & { readonly setup: Effect.Effect<void, Error> } {
+  const runtime = { ...defaults, ...overrides }
+  const allowed = new Set(options.allowedChats)
+  const permits = (chat: string) => supportedChat(chat) && (options.allowAllChats === true || allowed.has(chat))
+  const accountDir = join(options.stateDir ?? join(homedir(), ".chat-summarizer"), "account-default")
+  // The originating message object is the reply capability. No unbounded global raw-message cache.
+  const receipts = new WeakMap<ChatMessage, { live: Live; raw: WAMessage }>()
+  let active: Live | undefined
+  function receipt(request: ChatMessage) {
+    const stored = receipts.get(request)
+    if (!stored || stored.live !== active || stored.live.signal.aborted || !permits(request.chatId) ||
+        request.threadId !== request.chatId || stored.raw.key.remoteJid !== request.chatId || stored.raw.key.id !== request.id) {
+      throw new Error("WhatsApp request no longer belongs to an active chat")
+    }
+    return stored
+  }
+
+  async function listen(setup: boolean, emit: (message: ChatMessage) => void, signal: AbortSignal) {
+    const phone = setup ? options.pairingPhone : undefined
+    if (phone !== undefined && !/^[1-9]\d{6,14}$/.test(phone)) throw new Error("Pairing requires setup and an international phone number (digits only)")
+    if (!setup && !options.allowAllChats && !allowed.size) throw new Error("No WhatsApp chats authorized")
+    await mkdir(accountDir, { recursive: true, mode: 0o700 })
+    await chmod(accountDir, 0o700)
+    const authDir = join(accountDir, "auth")
+    await mkdir(authDir, { recursive: true, mode: 0o700 })
+    await chmod(authDir, 0o700)
+    const { state, saveCreds } = await runtime.auth(authDir)
+    const identity = state.creds.me?.id && jidNormalizedUser(state.creds.me.id)
+    if (!setup && !identity) throw new Error(needsSetup)
+    const store = !setup && identity ? new HistoryStore(accountDir, identity) : undefined
+    let attempts = 0
+    try {
+      while (!signal.aborted) {
+        const socket = runtime.connect(state)
+        const lifetime = new AbortController()
+        const live = store && { socket, store, signal: lifetime.signal }
+        let finish!: (end: End) => void
+        const ended = new Promise<End>(r => { finish = r })
+        let settled = false, opened = false, pairing = false, saveFailed = false
+        let saves = Promise.resolve()
+        function end(end: End) {
+          if (settled) return
+          settled = true
+          lifetime.abort()
+          finish(end)
         }
-        } finally {
-          process.removeListener("SIGINT", onStop)
-          process.removeListener("SIGTERM", onStop)
-          sock?.end(undefined)
-          db.close()
-        }
-      }, catch: (e) => e instanceof Error ? e : new Error("WhatsApp driver failed")
-    }),
-    history: (request, { limit }) => Effect.tryPromise({
-      try: async () => {
-        const { chatId, threadId, timestamp: before } = request
-        if (!isAllowed(chatId) || chatId !== threadId) throw new Error("History access denied")
-        const query = () => db.prepare("SELECT chat,thread,id,ts,speaker,text FROM messages WHERE chat=? AND thread=? AND ts<? ORDER BY ts DESC LIMIT ?").all(chatId, threadId, before, limit) as Array<{ chat: string; thread: string; id: string; ts: number; speaker: string; text: string }>
-        let rows = query()
-        let coverage = "stored sync/live history; server history may be unavailable"
-        const oldest = rows.at(-1)
-        if (rows.length < limit && oldest && sock) {
-          const count = Math.min(limit - rows.length, 200)
-          const batch = new Promise<void>((resolve) => {
-            const timer = setTimeout(() => { if (historyWaiters.get(chatId) === finish) historyWaiters.delete(chatId); resolve() }, 5_000)
-            const finish = () => { clearTimeout(timer); historyWaiters.delete(chatId); resolve() }
-            historyWaiters.set(chatId, finish)
+        const abort = () => end({ kind: "stop" })
+        const persist = () => {
+          saves = saves.then(saveCreds).catch(() => {
+            saveFailed = true
+            end({ kind: "fatal", reason: "Could not save WhatsApp credentials" })
           })
+        }
+        const ingest = (batch: WAMessage[], historical: boolean) => {
+          const me = socket.user ?? state.creds.me
+          if (settled || !live || !me?.id || jidNormalizedUser(me.id) !== identity) return
           try {
-            // Baileys v7 accepts this timestamp in milliseconds (same unit as our normalized store).
-            const requestId = await sock.fetchMessageHistory(count, { remoteJid: chatId, id: oldest.id, fromMe: oldest.speaker === "You" }, oldest.ts)
-            if (requestId) {
-              await batch
-              const expanded = query()
-              if (expanded.length > rows.length) rows = expanded
-              else coverage = "older-message request made no progress; server history is partial"
-            } else coverage = "server did not accept an older-message request"
-          } catch { coverage = "older-message request failed; stored history is partial" }
-          finally { historyWaiters.get(chatId)?.() }
+            for (const raw of batch) {
+              if (!raw.key.remoteJid || !permits(raw.key.remoteJid)) continue
+              const message = messageFrom(raw, me, historical || !opened)
+              if (!message || !live.store.remember(message) || message.historical) continue
+              receipts.set(message, { raw, live })
+              emit(message)
+            }
+          } catch { end({ kind: "fatal", reason: "Could not process WhatsApp history" }) }
         }
-        const messages = rows.reverse().map((r): ChatMessage => ({ chatId: r.chat, threadId: r.thread, id: r.id, timestamp: r.ts, speaker: r.speaker, text: r.text, fromSelf: r.speaker === "You", isDirect: !r.chat.endsWith("@g.us"), mentionsSelf: false, historical: true }))
-        return { messages, complete: false, coverage } satisfies HistoryPage
-      }, catch: (e) => e instanceof Error ? e : new Error("History unavailable")
+        const upsert = (e: BaileysEventMap["messages.upsert"]) => ingest(e.messages, e.type !== "notify" || e.requestId !== undefined)
+        const sync = (e: BaileysEventMap["messaging-history.set"]) => ingest(e.messages, true)
+        const update = (e: BaileysEventMap["connection.update"]) => {
+          if (settled) return
+          if (e.connection === "close") {
+            const err = e.lastDisconnect?.error
+            const code = err && "output" in err ? err.output.statusCode : undefined
+            const reason = fatalClose(code)
+            end(reason ? { kind: "fatal", reason } : { kind: code === DisconnectReason.restartRequired ? "restart" : "retry" })
+          } else if (e.connection === "open") {
+            opened = true
+            if (setup) { persist(); end({ kind: "stop" }) }
+            else if (!socket.user?.id || jidNormalizedUser(socket.user.id) !== identity) end({ kind: "fatal", reason: "WhatsApp account identity changed. Restart after verifying the linked device." })
+            else active = live
+          } else if (e.qr) {
+            if (!setup) { end({ kind: "fatal", reason: needsSetup }); return }
+            if (phone) {
+              if (pairing) return
+              pairing = true
+              socket.requestPairingCode(phone).then(code => { if (!settled) runtime.display("code", code) })
+                .catch(() => end({ kind: "fatal", reason: "Pairing code failed. Retry setup in a private terminal." }))
+            } else {
+              try { runtime.display("qr", e.qr) } catch { end({ kind: "fatal", reason: "Could not display WhatsApp QR in a private terminal" }) }
+            }
+          }
+        }
+        socket.ev.on("creds.update", persist)
+        socket.ev.on("connection.update", update)
+        socket.ev.on("messages.upsert", upsert)
+        socket.ev.on("messaging-history.set", sync)
+        signal.addEventListener("abort", abort, { once: true })
+        if (signal.aborted) abort()
+        let outcome: End
+        try { outcome = await ended } finally {
+          active = undefined
+          signal.removeEventListener("abort", abort)
+          socket.ev.off("creds.update", persist)
+          socket.ev.off("connection.update", update)
+          socket.ev.off("messages.upsert", upsert)
+          socket.ev.off("messaging-history.set", sync)
+          try { await socket.end(undefined) } finally { await saves }
+        }
+        if (saveFailed) throw new Error("Could not save WhatsApp credentials")
+        if (signal.aborted || outcome.kind === "stop") return
+        if (outcome.kind === "fatal") throw new Error(outcome.reason)
+        attempts = opened ? 1 : attempts + 1
+        if (attempts > 8) throw new Error("WhatsApp reconnect limit reached. Check the network and linked devices, then restart.")
+        if (outcome.kind !== "restart" || attempts > 1) {
+          await delay(Math.min(30_000, runtime.retryMs * 2 ** (attempts - 1)), undefined, { signal })
+        }
+      }
+    } finally { store?.close() }
+  }
+
+  const session = (setup: boolean, emit: (message: ChatMessage) => void) => Effect.callback<void, Error>((resume) => {
+    const stop = new AbortController()
+    const done = listen(setup, emit, stop.signal).then(() => resume(Effect.void), err => resume(Effect.fail(err instanceof Error ? err : new Error("WhatsApp session failed"))))
+    return Effect.promise(async () => { stop.abort(); await done })
+  })
+  return {
+    setup: session(true, () => {}),
+    run: emit => session(false, emit),
+    history: (request, query) => Effect.tryPromise({
+      try: signal => {
+        const { raw, live } = receipt(request)
+        return readHistory(live.store, live.socket, request, raw.key, query, AbortSignal.any([signal, live.signal]), runtime.historyWaitMs)
+      }, catch: () => new Error("WhatsApp history unavailable")
     }),
     reply: (request, text) => Effect.tryPromise({
       try: async () => {
-        const { chatId, id: quotedMessageId } = request
-        if (!sock || !isAllowed(chatId)) throw new Error("Reply target is not authorized")
-        await sock.sendMessage(chatId, { text }, { quoted: { key: { remoteJid: chatId, id: quotedMessageId, fromMe: false } } })
-      }, catch: (e) => e instanceof Error ? e : new Error("Reply failed")
+        const { raw, live } = receipt(request)
+        await live.socket.sendMessage(request.chatId, { text, linkPreview: null }, { quoted: raw })
+      }, catch: () => new Error("WhatsApp reply unavailable")
     })
   }
 }

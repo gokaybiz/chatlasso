@@ -38,6 +38,8 @@ export interface HistoryPage {
   readonly coverage?: string
 }
 export interface ChatDriver {
+  /** Optional, operator-initiated one-time linking/login. Token-only drivers can omit it. */
+  readonly setup?: Effect.Effect<void, Error>
   /** Keep running while connected. Stop emitting and release the session when interrupted. */
   run(onMessage: (message: ChatMessage) => void): Effect.Effect<void, Error>
   history(request: ChatMessage, query: HistoryQuery): Effect.Effect<HistoryPage, Error>

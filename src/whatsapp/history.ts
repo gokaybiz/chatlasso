@@ -1,0 +1,101 @@
+import { createHash } from "node:crypto"
+import { chmodSync } from "node:fs"
+import { join } from "node:path"
+import { DatabaseSync, type StatementSync } from "node:sqlite"
+import { jidNormalizedUser, type BaileysEventMap, type WAMessageKey } from "@whiskeysockets/baileys"
+import type { ChatMessage, HistoryPage, HistoryQuery } from "../core.js"
+import { directChat } from "./messages.js"
+import type { Socket } from "./socket.js"
+
+interface Anchor { key: WAMessageKey; timestamp: number }
+
+export class HistoryStore {
+  private readonly db: DatabaseSync
+  private readonly insert: StatementSync
+  private readonly newest: StatementSync
+  private readonly oldest: StatementSync
+
+  constructor(directory: string, accountId: string) {
+    // Relinking another account in the same profile must never reuse the previous account's transcript.
+    const account = createHash("sha256").update(jidNormalizedUser(accountId)).digest("hex")
+    const file = join(directory, `history-${account}.sqlite`)
+    this.db = new DatabaseSync(file)
+    chmodSync(file, 0o600)
+    this.db.exec(`PRAGMA journal_mode=WAL;
+      CREATE TABLE IF NOT EXISTS messages(chat TEXT NOT NULL, id TEXT NOT NULL, ts INTEGER NOT NULL,
+        speaker TEXT NOT NULL, body TEXT NOT NULL, PRIMARY KEY(chat,id));
+      CREATE INDEX IF NOT EXISTS chat_time ON messages(chat,ts);`)
+    this.insert = this.db.prepare("INSERT OR IGNORE INTO messages VALUES(?,?,?,?,?)")
+    this.newest = this.db.prepare(`SELECT id,ts,speaker,body FROM messages WHERE chat=? AND ts>=? AND ts<? AND id<>?
+      ORDER BY ts DESC,rowid DESC LIMIT ?`)
+    this.oldest = this.db.prepare("SELECT ts,id FROM messages WHERE chat=? AND ts<? ORDER BY ts,rowid LIMIT 1")
+  }
+  remember(m: ChatMessage) {
+    return this.insert.run(m.chatId, m.id, m.timestamp, m.speaker, m.text).changes === 1
+  }
+  select(m: ChatMessage, { since = 0, limit }: HistoryQuery): ChatMessage[] {
+    return this.newest.all(m.chatId, since, m.timestamp, m.id, limit).reverse().map(row => ({
+      chatId: m.chatId, threadId: m.chatId, timestamp: Number(row.ts), id: String(row.id),
+      speaker: String(row.speaker), text: String(row.body), historical: true, isDirect: directChat(m.chatId), mentionsSelf: false, fromSelf: false
+    }))
+  }
+  anchor(m: ChatMessage, fallback: WAMessageKey): Anchor {
+    const row = this.oldest.get(m.chatId, m.timestamp)
+    return row ? { key: { remoteJid: m.chatId, id: String(row.id), fromMe: false }, timestamp: Number(row.ts) } :
+      { key: fallback, timestamp: m.timestamp }
+  }
+  close() { this.db.close() }
+}
+
+// Baileys returns a request ID, not rows. Register first because the phone's reply can race the acknowledgement.
+function requestPage(socket: Socket, anchor: Anchor, count: number, signal: AbortSignal, waitMs: number): Promise<boolean> {
+  if (signal.aborted) return Promise.resolve(false)
+  return new Promise(resolve => {
+    let expected: string | undefined, finished = false
+    const earlyIds = new Set<string>()
+    function received(event: BaileysEventMap["messaging-history.set"]) {
+      const id = event.peerDataRequestSessionId
+      if (!id || (event.messages.length && !event.messages.some(m => m.key.remoteJid === anchor.key.remoteJid))) return
+      if (id === expected) finish(true)
+      else if (!expected && earlyIds.size < 32) earlyIds.add(id)
+    }
+    function finish(ok: boolean) {
+      if (finished) return
+      finished = true
+      clearTimeout(timer)
+      signal.removeEventListener("abort", cancel)
+      socket.ev.off("messaging-history.set", received)
+      resolve(ok)
+    }
+    const cancel = () => finish(false)
+    const timer = setTimeout(cancel, waitMs)
+    socket.ev.on("messaging-history.set", received)
+    signal.addEventListener("abort", cancel, { once: true })
+    Promise.resolve().then(() => socket.fetchMessageHistory(count, anchor.key, anchor.timestamp)).then(id => {
+      expected = id
+      if (!id || earlyIds.has(id)) finish(Boolean(id))
+    }, cancel)
+  })
+}
+
+export async function readHistory(store: HistoryStore, socket: Socket, request: ChatMessage, key: WAMessageKey,
+  query: HistoryQuery, signal: AbortSignal, waitMs: number): Promise<HistoryPage> {
+  let messages = store.select(request, query)
+  let anchor = store.anchor(request, key)
+  let coverage = "Available WhatsApp text only; linked-device history can have gaps."
+  for (let page = 0; messages.length < query.limit && page < 5; page++) {
+    if (query.since !== undefined && anchor.timestamp <= query.since) break
+    const count = Math.min(128, query.limit - messages.length)
+    const confirmed = await requestPage(socket, anchor, count, signal, waitMs)
+    signal.throwIfAborted()
+    // History events are ingested independently, including uncorrelated sync batches.
+    messages = store.select(request, query)
+    const next = store.anchor(request, key)
+    if (!confirmed || next.key.id === anchor.key.id) {
+      coverage = "Only available WhatsApp text was included; older history was unavailable or made no progress."
+      break
+    }
+    anchor = next
+  }
+  return { messages, complete: false, coverage }
+}

@@ -1,5 +1,6 @@
 // A finite, in-memory chat driver. No platform SDK or Codex login needed for the demo.
 import { Effect } from "effect"
+import { pathToFileURL } from "node:url"
 import { runBot, type ChatDriver, type ChatMessage, type SummaryProvider } from "../src/core.js"
 import { makeCodexProvider } from "../src/codex.js"
 
@@ -25,4 +26,8 @@ const fixture: SummaryProvider = { summarize: () => Effect.succeed({
   participants: [{ speaker: "Lea", contributions: ["Proposed a Friday release"] }, { speaker: "Sam", contributions: ["Agreed if tests pass"] }],
   events: [], discussions: [{ topic: "Release date", points: ["Friday release", "Test results"], agreement: "Friday if tests pass", disagreementOrUncertainty: "Test results are not known" }]
 }) }
-await Effect.runPromise(runBot(driver, process.argv.includes("--codex") ? makeCodexProvider() : fixture))
+export default driver
+
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  await Effect.runPromise(runBot(driver, process.argv.includes("--codex") ? makeCodexProvider() : fixture))
+}
