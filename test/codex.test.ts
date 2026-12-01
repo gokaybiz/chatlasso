@@ -1,6 +1,8 @@
 import { test } from "node:test"
 import assert from "node:assert/strict"
-import { mkdtemp, writeFile, chmod, rm } from "node:fs/promises"
+import { mkdtemp, writeFile, readFile, access, chmod, rm } from "node:fs/promises"
+import { execFile } from "node:child_process"
+import { promisify } from "node:util"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { Effect } from "effect"
@@ -41,6 +43,27 @@ test("offline feed-to-Codex-to-quoted-reply path completes with structured JSON"
     assert.deepEqual(output.summary.participants[0]?.contributions, ["shared plan"])
     assert.deepEqual(output.summary.events, ["plan shared"])
   } finally { await rm(fixture.dir, { recursive: true, force: true }) }
+})
+
+test("a local driver module runs through the CLI without any WhatsApp configuration", async () => {
+  const fixture = await fakeCli(JSON.stringify({ participants: [], events: ["plugin test"], discussions: [] }))
+  try {
+    const env = { PATH: process.env.PATH, HOME: fixture.dir, CHAT_DRIVER_MODULE: "./examples/feed.ts", CODEX_BIN: fixture.script }
+    const { stdout, stderr } = await promisify(execFile)(process.execPath, ["--import", "tsx", "src/index.ts"], { env, timeout: 10_000 })
+    assert.match(stdout, /engineering\/release#3/); assert.match(stdout, /plugin test/)
+    assert.doesNotMatch(stderr, /SQLite|WhatsApp/)
+  } finally { await rm(fixture.dir, { recursive: true, force: true }) }
+})
+
+test("missing executable, timeout and excessive input fail without using an alternate model", async t => {
+  const dir = await mkdtemp(join(tmpdir(), "codex-boundary-test-")); t.after(() => rm(dir, { recursive: true, force: true }))
+  const bin = join(dir, "codex"), marker = join(dir, "cwd")
+  await assert.rejects(Effect.runPromise(makeCodexProvider({ executable: bin }).summarize("example")), /Could not start/)
+  await writeFile(bin, `#!/usr/bin/env node\nrequire('node:fs').writeFileSync(${JSON.stringify(marker)},process.cwd());setInterval(()=>{},1000)`, { mode: 0o700 })
+  await assert.rejects(Effect.runPromise(makeCodexProvider({ executable: bin, maxInputChars: 4 }).summarize("example")), /safe limit/)
+  await assert.rejects(access(marker))
+  await assert.rejects(Effect.runPromise(makeCodexProvider({ executable: bin, timeoutMs: 500 }).summarize("example")), /timed out/)
+  await assert.rejects(access(await readFile(marker, "utf8")), { code: "ENOENT" })
 })
 
 test("Codex boundary rejects invalid final result", async () => {
