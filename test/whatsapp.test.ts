@@ -106,6 +106,27 @@ test("operator can discover group IDs after linking without opening a history da
   assert.deepEqual(await readdir(join(root, "account-default")), ["auth"])
 })
 
+test("listen-only connects without ingesting, archiving, backfilling, or sending even an addressed command", async t => {
+  const { root } = await profile(t, true), { sock, ev } = fakeSocket(me)
+  const stop = new AbortController()
+  let reads = 0, sends = 0, ready = 0
+  sock.sendMessage = async () => { sends++ }
+  sock.fetchMessageHistory = async () => { reads++; return "unexpected" }
+  const driver = makeWhatsAppDriver({ stateDir: root, allowedChats: [room, "second@g.us"] }, { connect(_auth, passive) {
+    assert.equal(passive, true)
+    setImmediate(() => ev.emit("connection.update", { connection: "open" }))
+    return sock
+  } })
+  await assert.rejects(Effect.runPromise(driver.listenOnly!(() => {
+    ready++
+    notify(ev, [mention(), raw("b", 20, "another room", "second@g.us")])
+    sync(ev, [raw("a", 19, "history")])
+    setImmediate(() => stop.abort())
+  }), { signal: stop.signal }))
+  assert.deepEqual({ ready, reads, sends }, { ready: 1, reads: 0, sends: 0 })
+  assert.deepEqual(await readdir(join(root, "account-default")), ["auth"])
+})
+
 test("unattended saved QR auth retries transient pre-open close; replaced/revoked sessions stop", async t => {
   const { root }=await profile(t,true)
   for (const [terminal, expected] of [[DisconnectReason.connectionReplaced,/replaced/],[DisconnectReason.loggedOut,/revoked/],[DisconnectReason.badSession,/invalid/],[DisconnectReason.forbidden,/refused/]] as const) {

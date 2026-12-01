@@ -44,6 +44,8 @@ export interface ChatDriver {
   readonly setup?: Effect.Effect<void, Error>
   /** Optional, operator-only discovery of conversation IDs; never a chat command. */
   readonly listChats?: Effect.Effect<readonly { id: string; name: string }[], Error>
+  /** Optional passive session: no archive, model, or chat sends. Notify once connected. */
+  listenOnly?(onConnected: () => void): Effect.Effect<void, Error>
   /** Keep running while connected. Stop emitting and release the session when interrupted. */
   run(onMessage: (message: ChatMessage) => void): Effect.Effect<void, Error>
   history(request: ChatMessage, query: HistoryQuery): Effect.Effect<HistoryPage, Error>

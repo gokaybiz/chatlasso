@@ -13,8 +13,9 @@ export interface Socket {
   sendMessage(chat: string, content: { text: string; linkPreview: null }, options: { quoted: WAMessage }): Promise<unknown>
   end(reason: Error | undefined): Promise<void>
 }
-export function connect(auth: AuthenticationState): Socket {
+export function connect(auth: AuthenticationState, listenOnly = false): Socket {
   const logger = DEFAULT_CONNECTION_CONFIG.logger.child({})
   logger.level = "silent"
-  return makeWASocket({ auth, logger, markOnlineOnConnect: false })
+  return makeWASocket({ auth, logger, markOnlineOnConnect: false,
+    ...(listenOnly ? { syncFullHistory: false, shouldSyncHistoryMessage: () => false } : {}) })
 }

@@ -43,7 +43,7 @@ function fatalClose(code: number | undefined): string | undefined {
   }
 }
 interface Live { socket: Socket; store: HistoryStore; signal: AbortSignal }
-type Mode = "start" | "setup" | "list"
+type Mode = "start" | "setup" | "list" | "listen-only"
 type Chats = readonly { id: string; name: string }[]
 interface End { kind: "stop" | "retry" | "restart" | "fatal"; reason?: string }
 
@@ -64,12 +64,12 @@ export function makeWhatsAppDriver(options: WhatsAppOptions = {}, overrides: Par
     return stored
   }
 
-  async function listen(mode: Mode, emit: (message: ChatMessage) => void, signal: AbortSignal): Promise<Chats> {
+  async function listen(mode: Mode, emit: (message: ChatMessage) => void, signal: AbortSignal, onConnected?: () => void): Promise<Chats> {
     let chats: Chats = []
     const setup = mode === "setup"
     const phone = setup ? options.pairingPhone : undefined
     if (phone !== undefined && !/^[1-9]\d{6,14}$/.test(phone)) throw new Error("Pairing requires setup and an international phone number (digits only)")
-    if (mode === "start" && !options.allowAllChats && !allowed.size) throw new Error("No WhatsApp chats authorized")
+    if ((mode === "start" || mode === "listen-only") && !options.allowAllChats && !allowed.size) throw new Error("No WhatsApp chats authorized")
     await mkdir(accountDir, { recursive: true, mode: 0o700 })
     await chmod(accountDir, 0o700)
     const authDir = join(accountDir, "auth")
@@ -82,7 +82,7 @@ export function makeWhatsAppDriver(options: WhatsAppOptions = {}, overrides: Par
     let attempts = 0
     try {
       while (!signal.aborted) {
-        const socket = runtime.connect(state)
+        const socket = runtime.connect(state, mode === "listen-only")
         const lifetime = new AbortController()
         const live = store && { socket, store, signal: lifetime.signal }
         let finish!: (end: End) => void
@@ -138,7 +138,8 @@ export function makeWhatsAppDriver(options: WhatsAppOptions = {}, overrides: Par
                 chats = Object.values(groups).map(({ id, subject }) => ({ id, name: subject }))
                 end({ kind: "stop" })
               }).catch(() => end({ kind: "fatal", reason: "Could not list WhatsApp groups" }))
-            } else active = live
+            } else if (mode === "listen-only") onConnected?.()
+            else active = live
           } else if (e.qr) {
             if (!setup) { end({ kind: "fatal", reason: needsSetup }); return }
             if (phone) {
@@ -153,8 +154,10 @@ export function makeWhatsAppDriver(options: WhatsAppOptions = {}, overrides: Par
         }
         socket.ev.on("creds.update", persist)
         socket.ev.on("connection.update", update)
-        socket.ev.on("messages.upsert", upsert)
-        socket.ev.on("messaging-history.set", sync)
+        if (live) {
+          socket.ev.on("messages.upsert", upsert)
+          socket.ev.on("messaging-history.set", sync)
+        }
         signal.addEventListener("abort", abort, { once: true })
         if (signal.aborted) abort()
         let outcome: End
@@ -180,14 +183,15 @@ export function makeWhatsAppDriver(options: WhatsAppOptions = {}, overrides: Par
     return chats
   }
 
-  const session = (mode: Mode, emit: (message: ChatMessage) => void) => Effect.callback<Chats, Error>((resume) => {
+  const session = (mode: Mode, emit: (message: ChatMessage) => void, onConnected?: () => void) => Effect.callback<Chats, Error>((resume) => {
     const stop = new AbortController()
-    const done = listen(mode, emit, stop.signal).then(chats => resume(Effect.succeed(chats)), err => resume(Effect.fail(err instanceof Error ? err : new Error("WhatsApp session failed"))))
+    const done = listen(mode, emit, stop.signal, onConnected).then(chats => resume(Effect.succeed(chats)), err => resume(Effect.fail(err instanceof Error ? err : new Error("WhatsApp session failed"))))
     return Effect.promise(async () => { stop.abort(); await done })
   })
   return {
     setup: session("setup", () => {}).pipe(Effect.asVoid),
     listChats: session("list", () => {}),
+    listenOnly: onConnected => session("listen-only", () => {}, onConnected).pipe(Effect.asVoid),
     run: emit => session("start", emit).pipe(Effect.asVoid),
     history: (request, query) => Effect.tryPromise({
       try: signal => {

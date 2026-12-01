@@ -10,7 +10,8 @@ export * from "./codex.js"
 const help = `Chat Summarizer — default driver: WhatsApp (Baileys)
   npm start -- --setup    link once in a private terminal; exits after a successful connection
   npm start -- --list-chats  show linked group names and IDs privately, without reading chat history
-  npm start               listen using the saved account
+  npm start               use the saved account (.env is loaded by npm start)
+  CHAT_LISTEN_ONLY=1 npm start  connect without archiving, summarizing, or posting messages
   npm run demo            exercise a sample feed without credentials
 
 To use another driver, set CHAT_DRIVER_MODULE to a trusted local module exporting a ChatDriver as default.
@@ -23,7 +24,8 @@ Commands: /summarize 50 or /summarize 1month. In groups, natively mention the li
 function isDriver(value: unknown): value is ChatDriver {
   return Predicate.isObject(value) && Predicate.isFunction(value.run) && Predicate.isFunction(value.history) &&
     Predicate.isFunction(value.reply) && (value.setup === undefined || Effect.isEffect(value.setup)) &&
-    (value.listChats === undefined || Effect.isEffect(value.listChats))
+    (value.listChats === undefined || Effect.isEffect(value.listChats)) &&
+    (value.listenOnly === undefined || Predicate.isFunction(value.listenOnly))
 }
 
 async function selectDriver(mode: "setup" | "start" | "list"): Promise<ChatDriver> {
@@ -62,7 +64,14 @@ export async function main(args = process.argv.slice(2)): Promise<void> {
       await Effect.runPromise(driver.setup, { signal: stop.signal })
       if (!stop.signal.aborted) console.log("Driver setup complete. Configure the authorized chats, then run npm start.")
     } else {
-      await Effect.runPromise(runBot(driver, makeCodexProvider({ model: process.env.CODEX_MODEL })), { signal: stop.signal })
+      const modeFlag = process.env.CHAT_LISTEN_ONLY ?? "0"
+      if (modeFlag !== "0" && modeFlag !== "1") throw new Error("CHAT_LISTEN_ONLY must be 0 or 1.")
+      if (modeFlag === "1") {
+        if (!driver.listenOnly) throw new Error("This driver does not implement listen-only mode. Nothing started.")
+        await Effect.runPromise(driver.listenOnly(() => console.log("Connected in listen-only mode. No chat archive, model calls, or group posts.")), { signal: stop.signal })
+      } else {
+        await Effect.runPromise(runBot(driver, makeCodexProvider({ model: process.env.CODEX_MODEL })), { signal: stop.signal })
+      }
     }
   } catch (error) { if (!stop.signal.aborted) throw error } finally {
     process.off("SIGINT", onSignal)
@@ -71,8 +80,14 @@ export async function main(args = process.argv.slice(2)): Promise<void> {
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
-  main().catch((error: unknown) => {
+  try {
+    await main()
+  } catch (error) {
     console.error(error instanceof Error ? error.message : "Unable to start chat summarizer")
     process.exitCode = 1
-  })
+  }
+  // The command and its finalizers (including credential writes) are done. SDK timers
+  // must not hold the terminal open. Flush piped output before exiting this executable.
+  await Promise.all([process.stdout, process.stderr].map(stream => new Promise<void>(done => stream.write("", () => done()))))
+  process.exit(process.exitCode ?? 0)
 }

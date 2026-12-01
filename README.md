@@ -27,6 +27,8 @@ The demo runs a finite chat feed with two speakers and a fixture summary. It doe
    WHATSAPP_ALLOWED_CHATS='YOUR_TEST_GROUP_ID@g.us' npm start
    ```
 
+   To keep the settings between runs, copy `.env.example` to `.env`. Both `npm start` and `npm run dev` load `.env`; an existing shell variable takes precedence. Keep `CHAT_LISTEN_ONLY=1` for an initial connection to a real group. In this mode WhatsApp authenticates and stays connected, but the bot does not archive chat text, fetch history, call Codex, or post replies. Normal linked-device protocol traffic still occurs. Set `CHAT_LISTEN_ONLY=0` and restart **only when ready to collect messages and answer mentions**. Use `npm start -- --setup` for one-time linking, not the development watcher.
+
    The variable takes comma-separated, exact chat IDs. Listening is off until you set it or deliberately set `WHATSAPP_ALLOW_ALL=1`. Use the allowlist for a test: it controls which conversations are archived as well as which may request summaries. Anyone in an enabled group can invoke the bot.
 5. Have **another participant** post a few sample messages, select the linked account from WhatsApp's **@ mention picker**, then send `@bot /summarize 3`. Expect one quoted reply in that group. A bare group command, a typed lookalike mention, a history replay or a message sent by the linked account itself does not trigger a response. Stop with Ctrl+C; the link survives restarts.
 
@@ -72,6 +74,7 @@ For TypeScript during development, use `CHAT_DRIVER_MODULE=./examples/feed.ts np
 | --- | --- |
 | `setup?` | Optional Effect for interactive account linking, OTP/2FA or refreshing a saved session. Token-based clients can omit it. Never prompt for credentials via the chat feed. |
 | `listChats?` | Optional operator-only Effect returning `{ id, name }[]`. |
+| `listenOnly?(onConnected)` | Optional passive connection; signal readiness without reading history, archiving or posting. If unsupported, the CLI refuses listen-only startup. |
 | `run(emit)` | Connect or resume; map incoming SDK events into `ChatMessage`. Set `fromSelf`, `historical`, `isDirect`, and `mentionsSelf` using SDK metadata. Set `commandText` with only the verified self marker removed. Keep the Effect alive while listening and close subscriptions on interruption. |
 | `history(request, { limit, since? })` | Read **the requesting account, chat and thread only**. Return the newest eligible rows before the command, respecting an inclusive `since` in UTC epoch milliseconds. Implement pagination or local storage in the driver. Set `complete: false` when you cannot establish coverage. |
 | `reply(request, text)` | Deliver the text to that command in that conversation. Keep native quote/reply handles inside the driver. |
