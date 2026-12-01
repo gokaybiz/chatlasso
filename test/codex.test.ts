@@ -28,7 +28,7 @@ test("offline feed-to-Codex-to-quoted-reply path completes with structured JSON"
   const value = { participants: [{ speaker: "Alice", contributions: ["shared plan"] }], events: ["plan shared"], discussions: [{ topic: "plan", points: ["ship Friday"], agreement: "agreed", disagreementOrUncertainty: "none" }] }
   const fixture = await fakeCli(JSON.stringify(value))
   let reply = ""
-  const command: ChatMessage = { chatId: "chat", threadId: "chat", id: "command-1", timestamp: 10_000, speaker: "Alice", text: "/summarize 1", fromSelf: false, isDirect: true, mentionsSelf: false, historical: false }
+  const command: ChatMessage = { chatId: "chat", threadId: "chat", id: "command-1", timestamp: 10_000, speaker: "Alice", text: "/summarize 1", fromSelf: false, isDirect: false, mentionsSelf: false, historical: false }
   const history: ChatMessage = { ...command, id: "message-1", timestamp: 1_000, text: "We should ship Friday" }
   const driver: ChatDriver = {
     run: (emit) => Effect.sync(() => emit(command)),
@@ -78,6 +78,34 @@ test("Codex merge uses the same CLI boundary, consolidation prompt, and strict s
     assert.match(await readFile(captured, "utf8"), /chronological conversation batches/)
     await assert.rejects(Effect.runPromise(makeCodexProvider({ executable: script, maxInputChars: 20 }).merge!([value])), /safe limit/)
   } finally { await rm(dir, { recursive: true, force: true }) }
+})
+
+test("Codex answer uses JSON stdin and a distinct strict answer schema", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "fake-codex-answer-"))
+  const script = join(dir, "codex"), capturedInput = join(dir, "input.json"), capturedSchema = join(dir, "schema.json")
+  const result = { found:true, language:"en", answer:"They agreed on Friday.", evidence:[{ message:1, quote:"Agreed on Friday" }] }
+  await writeFile(script, `#!/usr/bin/env node\nconst fs=require('node:fs');const a=process.argv;const s=a[a.indexOf('--output-schema')+1],o=a[a.indexOf('--output-last-message')+1];let x='';process.stdin.setEncoding('utf8');process.stdin.on('data',d=>x+=d);process.stdin.on('end',()=>{fs.writeFileSync(${JSON.stringify(capturedInput)},x);fs.copyFileSync(s,${JSON.stringify(capturedSchema)});fs.writeFileSync(o,${JSON.stringify(JSON.stringify(result))})})\n`)
+  await chmod(script, 0o700)
+  try {
+    const provider = makeCodexProvider({ executable:script })
+    assert.deepEqual(await Effect.runPromise(provider.answer!({ question:"When?", messages:[{ time:"t", speaker:"A", text:"Agreed on Friday" }] })), result)
+    const input = await readFile(capturedInput, "utf8")
+    assert.match(input, /QUESTION AND RECORDS \(JSON\)/)
+    assert.ok(input.endsWith(JSON.stringify({ question:"When?", messages:[{ time:"t", speaker:"A", text:"Agreed on Friday" }] })))
+    const schema = JSON.parse(await readFile(capturedSchema, "utf8"))
+    assert.equal(schema.additionalProperties, false)
+    assert.deepEqual(new Set(schema.required), new Set(["found", "answer", "language", "evidence"]))
+    assert.ok(schema.properties.found && schema.properties.evidence); assert.ok(!schema.properties.participants)
+  } finally { await rm(dir, { recursive:true, force:true }) }
+})
+
+test("Codex rejects malformed or oversized Q&A instead of trusting arbitrary output", async () => {
+  const fixture = await fakeCli(JSON.stringify({ found: true, language: "en", answer: "x", evidence: [{ message: "one", quote: "x" }] }))
+  const input = { question: "Why?", messages: [{ time: "t", speaker: "A", text: "x" }] }
+  try {
+    await assert.rejects(Effect.runPromise(makeCodexProvider({ executable: fixture.script }).answer!(input)), /valid answer/)
+    await assert.rejects(Effect.runPromise(makeCodexProvider({ executable: "not-an-executable", maxInputChars: 4 }).answer!(input)), /safe limit/)
+  } finally { await rm(fixture.dir, { recursive: true, force: true }) }
 })
 
 test("Codex boundary rejects invalid final result", async () => {

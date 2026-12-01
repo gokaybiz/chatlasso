@@ -1,5 +1,7 @@
 import { Cause, Effect, Queue, Schema, Stream } from "effect"
 import { summarizeRecords } from "./summary-batches.js"
+import { answerQuestion, MAX_QUESTION_CHARS, type Answer, type AnswerInput } from "./questions.js"
+export { AnswerSchema, type Answer, type AnswerInput } from "./questions.js"
 
 export const SummarySchema = Schema.Struct({
   participants: Schema.Array(Schema.Struct({ speaker: Schema.String, contributions: Schema.Array(Schema.String) })),
@@ -47,7 +49,7 @@ export interface ChatDriver {
   readonly listChats?: Effect.Effect<readonly { id: string; name: string }[], Error>
   /** Optional passive session: no archive, model, or chat sends. Notify once connected. */
   listenOnly?(onConnected: () => void): Effect.Effect<void, Error>
-  /** Keep running while connected. Stop emitting and release the session when interrupted. */
+  /** Emit only authorized group messages; keep running while connected and stop emitting/release on interruption. */
   run(onMessage: (message: ChatMessage) => void): Effect.Effect<void, Error>
   history(request: ChatMessage, query: HistoryQuery): Effect.Effect<HistoryPage, Error>
   reply(request: ChatMessage, text: string): Effect.Effect<void, Error>
@@ -57,6 +59,8 @@ export interface SummaryProvider {
   summarize(transcript: string): Effect.Effect<Summary, Error>
   /** Combine summaries of adjacent transcript batches. */
   merge?(summaries: readonly Summary[]): Effect.Effect<Summary, Error>
+  /** Optional grounded answer over the exact supplied chronological records. */
+  answer?(input: AnswerInput): Effect.Effect<Answer, Error>
 }
 export interface BotOptions {
   readonly maxMessages?: number
@@ -64,20 +68,27 @@ export interface BotOptions {
   readonly maxTranscriptChars?: number
 }
 
-type Command = { kind: "count"; count: number } | { kind: "month" } | { kind: "usage" }
+type Command = { kind: "count"; count: number } | { kind: "month" } | { kind: "ask"; count: number; question: string } | { kind: "usage" }
 interface Job { message: ChatMessage; command: Command }
+function countArg(arg: string | undefined, max: number) {
+  if (!arg || !/^\d+$/.test(arg)) return
+  const n = Number(arg)
+  return Number.isSafeInteger(n) && n > 0 && n <= max ? n : undefined
+}
 const parseCommand = (message: ChatMessage, max: number): Command | undefined => {
-  if (message.fromSelf || message.historical || (!message.isDirect && !message.mentionsSelf)) return
+  if (message.fromSelf || message.historical || message.isDirect) return
   const text = (message.mentionsSelf ? message.commandText ?? message.text : message.text).trim()
   if (/^\/help$/i.test(text)) return { kind: "usage" }
+  if (/^\/ask(?:\s|$)/i.test(text)) {
+    const match = /^\/ask\s+(\S+)\s+([\s\S]+)$/i.exec(text)
+    const count = countArg(match?.[1], max), question = match?.[2]
+    return count && question && question.length <= MAX_QUESTION_CHARS ? { kind: "ask", count, question } : { kind: "usage" }
+  }
   if (!/^\/summarize(?:\s|$)/i.test(text)) return
   const arg = /^\/summarize\s+(\S+)$/i.exec(text)?.[1]?.toLowerCase()
   if (arg === "1month") return { kind: "month" }
-  if (arg && /^\d+$/.test(arg)) {
-    const count = Number(arg)
-    if (Number.isSafeInteger(count) && count > 0 && count <= max) return { kind: "count", count }
-  }
-  return { kind: "usage" }
+  const count = countArg(arg, max)
+  return count ? { kind: "count", count } : { kind: "usage" }
 }
 
 const previousMonth = (timestamp: number): number => {
@@ -97,18 +108,21 @@ const report = Effect.fn("ChatSummarizer.report")(function*(
 ) {
   if (command.kind === "usage") return [
     `Usage: /summarize <count from 1 to ${max}> or /summarize 1month`,
-    `/summarize ${Math.min(50, max)} — summarize the most recent messages, up to that count.`,
+    `/ask <count from 1 to ${max}> <question up to ${MAX_QUESTION_CHARS} characters>`,
+    `/summarize ${Math.min(50, max)} — summarize the most recent messages.`,
+    `/ask ${Math.min(50, max)} Did we agree on a date? — ask about recent messages.`,
     "/summarize 1month — summarize available messages since this time one calendar month ago (UTC).",
-    "In a group, select this account from the @mention picker and include the command. In a direct message, send just the command."
+    "Send the command in an allowed group. Mentioning the bot is optional. Direct messages are ignored."
   ].join("\n")
+  if (command.kind === "ask" && !provider.answer) return "Question answering is not supported by this summary provider."
   const before = message.timestamp
   const since = command.kind === "month" ? previousMonth(before) : undefined
   // One extra eligible row distinguishes an exactly-full month from an oversized month.
-  const limit = command.kind === "count" ? command.count : monthMax + 1
+  const limit = command.kind === "count" || command.kind === "ask" ? command.count : monthMax + 1
   const page = yield* driver.history(message, { limit, since })
   const unique = new Map<string, ChatMessage>()
   for (const item of page.messages) {
-    if (item.chatId !== message.chatId || item.threadId !== message.threadId || item.id === message.id ||
+    if (item.isDirect || item.chatId !== message.chatId || item.threadId !== message.threadId || item.id === message.id ||
         item.fromSelf || !item.text.trim() || !Number.isFinite(item.timestamp) ||
         item.timestamp > before || (item.timestamp === before && !(item.sequence !== undefined &&
           message.sequence !== undefined && item.sequence < message.sequence)) || (since !== undefined && item.timestamp < since)) continue
@@ -116,12 +130,14 @@ const report = Effect.fn("ChatSummarizer.report")(function*(
   }
   if (command.kind === "month" && unique.size > monthMax) return smallerRange
   const eligible = [...unique.values()].sort((a, b) => a.timestamp - b.timestamp || (a.sequence ?? 0) - (b.sequence ?? 0)).slice(-limit)
+  const records = eligible.map(({ timestamp, speaker, text }) => ({ time: new Date(timestamp).toISOString(), speaker, text }))
+  if (command.kind === "ask") return yield* answerQuestion(
+    input => provider.answer!(input), { question: command.question, messages: records }, command.count, max, maxChars)
   const requested = since === undefined ? `last ${limit} eligible messages before ${new Date(before).toISOString()}` :
     `${new Date(since).toISOString()} through ${new Date(before).toISOString()} (end exclusive)`
   const coverage = { complete: page.complete, note: page.coverage ?? (page.complete ? "" : "Only available history was included.") }
   const window = { requested, included: eligible.length }
   if (!eligible.length) return JSON.stringify({ window, coverage, summary: null })
-  const records = eligible.map(({ timestamp, speaker, text }) => ({ time: new Date(timestamp).toISOString(), speaker, text }))
   const summary = yield* summarizeRecords(records, provider, maxChars)
   return summary === undefined ? smallerRange : JSON.stringify({ window, coverage, summary })
 })
@@ -146,7 +162,7 @@ export const runBot = Effect.fn("ChatSummarizer.run")(function*(driver: ChatDriv
 
   const work = Stream.runForEach(Stream.fromQueue(jobs), (job) =>
     report(driver, provider, job, max, monthMax, maxChars).pipe(
-      Effect.catch(() => Effect.succeed(serviceFailure)),
+      Effect.catch(() => Effect.succeed(job.command.kind === "ask" ? "I couldn't check these messages for an answer. Please try again." : serviceFailure)),
       // Do not retry sends blindly: a rejected send may already have reached the chat.
       Effect.flatMap((text) => driver.reply(job.message, text)),
       Effect.catch(() => Effect.logWarning("Could not deliver a chat summary reply"))

@@ -1,8 +1,8 @@
 import { Effect } from "effect"
 import type { Summary, SummaryProvider } from "./core.js"
+import type { TranscriptRecord } from "./questions.js"
 
 const MAX_CALLS = 16
-interface TranscriptRecord { time: string; speaker: string; text: string }
 
 /** Pack whole records in order, accounting for both brackets and every JSON separator. */
 function pack<A>(items: readonly A[], size: (item: A) => number, maxChars: number, maxGroups: number) {

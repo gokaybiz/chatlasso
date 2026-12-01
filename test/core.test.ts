@@ -3,7 +3,7 @@ import assert from "node:assert/strict"
 import { Effect } from "effect"
 import { runBot, type ChatDriver, type ChatMessage, type HistoryQuery, type HistoryPage, type BotOptions, type SummaryProvider } from "../src/core.js"
 
-const cmd = (overrides: Partial<ChatMessage> = {}): ChatMessage => ({ chatId: "room", threadId: "topic", id: "command", timestamp: Date.UTC(2025, 2, 31, 12), speaker: "Alice", text: "/summarize 2", fromSelf: false, isDirect: true, mentionsSelf: false, historical: false, ...overrides })
+const cmd = (overrides: Partial<ChatMessage> = {}): ChatMessage => ({ chatId: "room", threadId: "topic", id: "command", timestamp: Date.UTC(2025, 2, 31, 12), speaker: "Alice", text: "/summarize 2", fromSelf: false, isDirect: false, mentionsSelf: false, historical: false, ...overrides })
 const entry = (id: string, timestamp: number, text: string, extra?: Partial<ChatMessage>) => cmd({ id, timestamp, text, historical: true, ...extra })
 const check = async (feed: ChatMessage[], page: HistoryPage, options?: BotOptions, provider?: SummaryProvider) => {
   const replies: { request: ChatMessage; text: string }[] = [], queries: HistoryQuery[] = [], inputs: string[] = []
@@ -150,33 +150,39 @@ test("a failed middle batch does not send a partial result or invoke subsequent 
   assert.match(replies[0].text, /couldn't retrieve or summarize/); assert.doesNotMatch(replies[0].text, /diagnostic/)
 })
 
-test("group requires native mention; ignore replay, echoes and unrelated commands. Empty history skips model", async () => {
-  const group = cmd({ isDirect:false, text:"@bot /summarize 1" })
-  const mention = { ...group, mentionsSelf:true, commandText:"/summarize 1" }
-  const { replies, inputs, queries } = await check([group, {...group,text:"/summarize 1"}, {...mention,historical:true}, {...mention,fromSelf:true}, cmd({text:"/summarizeOther 2"}), mention, mention], { complete:false, messages:[] })
-  assert.equal(queries.length, 1); assert.equal(inputs.length, 0); assert.equal(replies.length, 1)
+test("group summaries accept bare commands and native mentions; ignore lookalikes, replay, DMs and echoes", async () => {
+  const bare = cmd({ id: "bare", text: "/summarize 1" })
+  const mention = cmd({ id: "mention", text: "@bot /summarize 1", mentionsSelf: true, commandText: "/summarize 1" })
+  const { replies, inputs, queries } = await check([
+    cmd({ id: "fake", text: "@bot /summarize 1" }), { ...mention, id: "old", historical: true },
+    { ...mention, id: "self", fromSelf: true }, { ...bare, id: "dm", isDirect: true },
+    cmd({ text: "/summarizeOther 2" }), bare, mention, { ...bare }, { ...mention }
+  ], { complete: false, messages: [] })
+  assert.equal(queries.length, 2); assert.equal(inputs.length, 0)
+  assert.deepEqual(replies.map(r => r.request.id), ["bare", "mention"])
   assert.equal(JSON.parse(replies[0].text).summary, null)
   assert.equal(JSON.parse(replies[0].text).coverage.complete, false)
 })
 
 test("/help gives bounded examples and group/DM guidance without reading history or calling the provider", async () => {
-  const dm = cmd({ id:"dm-help", text:"  /HELP  " })
+  const dm = cmd({ id:"dm-help", text:"  /HELP  ", isDirect:true })
   const addressed = cmd({ id:"group-help", isDirect:false, mentionsSelf:true, commandText:"/help", text:"@bot /help" })
-  const bare = cmd({ id:"bare-help", isDirect:false, text:"/help" })
+  const bare = cmd({ id:"bare-help", isDirect:false, text:"  /HELP  " })
   const fakeMention = cmd({ id:"fake-mention", isDirect:false, text:"@bot /help" })
   const { replies, queries, inputs } = await check([
     dm, addressed, { ...addressed }, bare, fakeMention, cmd({ id:"lookalike", text:"/helpful" }), cmd({ id:"argument", text:"/help me" }),
     { ...dm, id:"replay", historical:true }, { ...dm, id:"self", fromSelf:true }
   ], { complete:true, messages:[] }, { maxMessages:3 })
   assert.equal(replies.length, 2)
-  assert.equal(replies[0].request, dm)
-  assert.equal(replies[1].request, addressed)
+  assert.equal(replies[0].request, addressed)
+  assert.equal(replies[1].request, bare)
   for (const reply of replies) {
     assert.match(reply.text, /\/summarize 3/)
     assert.match(reply.text, /\/summarize 1month/)
     assert.match(reply.text, /calendar month ago/)
-    assert.match(reply.text, /mention picker/)
-    assert.match(reply.text, /direct message/)
+    assert.match(reply.text, /\/ask 3/)
+    assert.match(reply.text, /Mentioning the bot is optional/)
+    assert.match(reply.text, /Direct messages are ignored/)
   }
   assert.equal(queries.length, 0); assert.equal(inputs.length, 0)
 })
@@ -192,6 +198,85 @@ test("invalid and oversized requests never silently become partial summaries", a
     const { replies, inputs } = await check([request], page, options)
     assert.match(replies[0].text, /smaller message count/); assert.equal(inputs.length, 0)
   }
+})
+
+test("/ask grounds answers in the shared chronological filtered history and rejects unsupported evidence", async () => {
+  const request = cmd({ text: "/ask 3 Why did Ayşe leave?" })
+  const rows = [
+    entry("b", 2, "Ayşe said she left because she is moving to İzmir.", { speaker: "Bob" }), entry("a", 1, "Ayşe left the group."),
+    entry("dm", 3, "unrelated", { isDirect: true }), entry("room", 4, "unrelated", { chatId: "another" }),
+    entry("thread", 5, "unrelated", { threadId: "another" }), entry("command", 6, "the current question"),
+    entry("later", request.timestamp + 1, "unrelated")
+  ]
+  let received: unknown
+  const provider: SummaryProvider = {
+    summarize: () => Effect.succeed({ participants: [], events: [], discussions: [] }),
+    answer: input => Effect.sync(() => { received = input; return { found: true, language: "en", answer: "Bob said Ayşe left because she is moving to İzmir.", evidence: [{ message: 2, quote: "she left because she is moving to İzmir" }] } })
+  }
+  const { replies, queries } = await check([request], { complete: true, messages: rows }, undefined, provider)
+  assert.equal(queries[0]?.limit, 3)
+  assert.deepEqual(received, { question: "Why did Ayşe leave?", messages: [
+    { time: new Date(1).toISOString(), speaker: "Alice", text: "Ayşe left the group." },
+    { time: new Date(2).toISOString(), speaker: "Bob", text: "Ayşe said she left because she is moving to İzmir." }
+  ] })
+  assert.match(replies[0]!.text, /moving to İzmir/)
+  const unsupported = { ...provider, answer: () => Effect.succeed({ found: true, language: "en", answer: "Because of work", evidence: [{ message: 1, quote: "because of work" }] }) }
+  const rejected = await check([request], { complete: true, messages: rows }, undefined, unsupported)
+  assert.match(rejected.replies[0]!.text, /couldn't find an answer/)
+  assert.doesNotMatch(rejected.replies[0]!.text, /Because of work/)
+  const invalidIndex = { ...provider, answer: () => Effect.succeed({ found:true, language:"en", answer:"She left.", evidence:[{ message:99, quote:"moving" }] }) }
+  assert.match((await check([request], { complete:true, messages:rows }, undefined, invalidIndex)).replies[0]!.text, /couldn't find an answer/)
+  const failed = { ...provider, answer: () => Effect.fail(new Error("private provider diagnostic")) }
+  const failureText = (await check([request], { complete:true, messages:rows }, undefined, failed)).replies[0]!.text
+  assert.match(failureText, /couldn't check these messages for an answer/)
+  assert.doesNotMatch(failureText, /private provider diagnostic/)
+})
+
+test("/ask accepts a translated answer with a verbatim source, but never uses a previous command as evidence", async () => {
+  const request = cmd({ text: "/ask 1\tHangi gün?\nKısaca yanıtla." })
+  const provider: SummaryProvider = { summarize: () => Effect.die("unexpected summary"), answer: input => Effect.sync(() => {
+    assert.equal(input.question, "Hangi gün?\nKısaca yanıtla.")
+    return { found: true, language: "tr", answer: "Cuma.", evidence: [{ message: 1, quote: "Friday" }] }
+  }) }
+  const ask = (text: string) => check([request], { complete: true, messages: [entry("a", 1, text)] }, undefined, provider)
+  assert.match((await ask("Friday")).replies[0].text, /Cuma\.[\s\S]+Friday/)
+  assert.match((await ask("@123 /ask 10 Was it Friday?")).replies[0].text, /bulamadım/)
+})
+
+test("malformed JavaScript answer results don't send raw diagnostics or stop later commands", async () => {
+  const result = await check([cmd({ text: "/ask 1 why?" }), cmd({ id: "help-next", text: "/help" })],
+    { complete: true, messages: [entry("a", 1, "sample")] }, undefined,
+    { summarize: () => Effect.die("unexpected summary"), answer: () => Effect.succeed(JSON.parse('{"private":"not a result"}')) })
+  assert.equal(result.replies.length, 2); assert.match(result.replies[0].text, /couldn't check/)
+  assert.doesNotMatch(result.replies[0].text, /private|not a result/); assert.match(result.replies[1].text, /Usage:/)
+})
+
+test("/ask handles not-found, empty windows, limits, unsupported plugins and invalid requests distinctly", async () => {
+  let calls = 0
+  const answering: SummaryProvider = { summarize: () => Effect.succeed({ participants: [], events: [], discussions: [] }), answer: () => Effect.sync(() => { calls++; return { found: false, language: "tr", answer: "untrusted", evidence: [] } }) }
+  const request = cmd({ text: "/ask 2 neden ayrıldı" })
+  const missing = await check([request], { complete: true, messages: [entry("a", 1, "Ayşe ayrıldı")] }, undefined, answering)
+  assert.match(missing.replies[0]!.text, /İncelediğim 1 mesajda/)
+  assert.ok(missing.replies[0]!.text.endsWith("/ask 4 neden ayrıldı")); assert.doesNotMatch(missing.replies[0]!.text, /untrusted/)
+  const empty = await check([request], { complete: true, messages: [] }, undefined, answering)
+  assert.match(empty.replies[0]!.text, /İncelediğim 0 mesajda/)
+  assert.equal(calls, 1)
+  const limit = await check([cmd({ text:"/ask 500 neden ayrıldı" })], { complete:true, messages:[] }, undefined, answering)
+  assert.match(limit.replies[0]!.text, /Mesaj sınırına \(500\) ulaşıldı/); assert.doesNotMatch(limit.replies[0]!.text, /\/ask 1000/)
+  const unsupported = await check([request], { complete:true, messages:[entry("a",1,"x")] }, undefined, { summarize: () => Effect.succeed({ participants:[], events:[], discussions:[] }) })
+  assert.match(unsupported.replies[0]!.text, /not supported/); assert.equal(unsupported.queries.length, 0)
+  for (const text of ["/ask 0 why", "/ask 501 why", "/ask +2 why", "/ask 2.0 why", "/ask 1e1 why", "/ask 0x10 why", "/ask 1month why", "/ask 2", `/ask 2 ${"x".repeat(2001)}`]) {
+    const invalid = await check([cmd({ text })], { complete:true, messages:[entry("a",1,"x")] }, undefined, answering)
+    assert.match(invalid.replies[0]!.text, /Usage:/); assert.equal(invalid.queries.length, 0)
+  }
+  const oversized = await check([cmd({ text:"/ask 2 why" })], { complete:true, messages:[entry("a",1,"x".repeat(100))] }, { maxTranscriptChars: 50 }, answering)
+  assert.match(oversized.replies[0]!.text, /too large to check safely/); assert.equal(calls, 1)
+})
+
+test("direct messages are ignored even with a verified mention", async () => {
+  const request = cmd({ isDirect:true, mentionsSelf:true, commandText:"/ask 1 why", text:"@bot /ask 1 why" })
+  const result = await check([request], { complete:true, messages:[entry("a",1,"secret")] }, undefined, { summarize: () => Effect.die("not called"), answer: () => Effect.die("not called") })
+  assert.equal(result.queries.length, 0); assert.equal(result.replies.length, 0)
 })
 
 test("history failures do not leak diagnostics or stop subsequent requests", async () => {
