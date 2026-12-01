@@ -45,7 +45,7 @@ export const makeWhatsAppDriver = (options: WhatsAppOptions = {}): ChatDriver =>
     const canonical = (jid: string) => jid.split("@")[0]?.split(":")[0]
     const mentionsSelf = !self && mentioned.some((jid) => selfAliases.has(jid) || [...selfAliases].some((alias) => canonical(alias) === canonical(jid)))
     const token = mentionsSelf ? `@${selfId.split("@")[0]?.split(":")[0]}` : undefined
-    return { chatId: chat, threadId: chat, id, timestamp: timestampOf(m), speaker: self ? "You" : sender.split("@")[0] ?? sender, text, fromSelf: self, isDirect: !chat.endsWith("@g.us"), mentionsSelf, selfMentionToken: token, historical }
+    return { chatId: chat, threadId: chat, id, timestamp: timestampOf(m), speaker: self ? "You" : sender.split("@")[0] ?? sender, text, fromSelf: self, isDirect: !chat.endsWith("@g.us"), mentionsSelf, commandText: token ? text.replace(token, " ").trim() : undefined, historical }
   }
   return {
     run: (onMessage) => Effect.tryPromise({
@@ -127,8 +127,9 @@ export const makeWhatsAppDriver = (options: WhatsAppOptions = {}): ChatDriver =>
         }
       }, catch: (e) => e instanceof Error ? e : new Error("WhatsApp driver failed")
     }),
-    history: (chatId, threadId, before, limit) => Effect.tryPromise({
+    history: (request, { limit }) => Effect.tryPromise({
       try: async () => {
+        const { chatId, threadId, timestamp: before } = request
         if (!isAllowed(chatId) || chatId !== threadId) throw new Error("History access denied")
         const query = () => db.prepare("SELECT chat,thread,id,ts,speaker,text FROM messages WHERE chat=? AND thread=? AND ts<? ORDER BY ts DESC LIMIT ?").all(chatId, threadId, before, limit) as Array<{ chat: string; thread: string; id: string; ts: number; speaker: string; text: string }>
         let rows = query()
@@ -157,8 +158,9 @@ export const makeWhatsAppDriver = (options: WhatsAppOptions = {}): ChatDriver =>
         return { messages, complete: false, coverage } satisfies HistoryPage
       }, catch: (e) => e instanceof Error ? e : new Error("History unavailable")
     }),
-    reply: (chatId, quotedMessageId, text) => Effect.tryPromise({
+    reply: (request, text) => Effect.tryPromise({
       try: async () => {
+        const { chatId, id: quotedMessageId } = request
         if (!sock || !isAllowed(chatId)) throw new Error("Reply target is not authorized")
         await sock.sendMessage(chatId, { text }, { quoted: { key: { remoteJid: chatId, id: quotedMessageId, fromMe: false } } })
       }, catch: (e) => e instanceof Error ? e : new Error("Reply failed")

@@ -32,7 +32,7 @@ test("offline feed-to-Codex-to-quoted-reply path completes with structured JSON"
   const driver: ChatDriver = {
     run: (cb) => Effect.sync(() => { notify = cb }),
     history: () => Effect.succeed({ messages: [history], complete: true }),
-    reply: (_chat, quoted, text) => Effect.sync(() => { reply = `${quoted}:${text}` })
+    reply: ({ id: quoted }, text) => Effect.sync(() => { reply = `${quoted}:${text}` })
   }
   try {
     await Effect.runPromise(runBot(driver, makeCodexProvider({ executable: fixture.script })))

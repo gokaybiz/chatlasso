@@ -18,29 +18,29 @@ export interface ChatMessage {
   readonly isDirect: boolean
   /** True only when the platform's native mention metadata targets this account. */
   readonly mentionsSelf: boolean
-  /** Adapter-extracted exact self mention token; removed only after verification. */
-  readonly selfMentionToken?: string
+  /** Command candidate with the native self mention removed by the driver. History retains text. */
+  readonly commandText?: string
   readonly historical: boolean
 }
 export interface HistoryPage { readonly messages: readonly ChatMessage[]; readonly complete: boolean; readonly coverage?: string }
+export interface HistoryQuery {
+  /** Newest eligible rows up to this limit, prior to the request. */
+  readonly limit: number
+  /** Inclusive UTC epoch milliseconds, set for a time-window request. */
+  readonly since?: number
+}
 export interface ChatDriver {
   run(onMessage: (message: ChatMessage) => void): Effect.Effect<void, Error>
-  history(chatId: string, threadId: string, before: number, limit: number): Effect.Effect<HistoryPage, Error>
-  reply(chatId: string, quotedMessageId: string, text: string): Effect.Effect<void, Error>
+  history(request: ChatMessage, query: HistoryQuery): Effect.Effect<HistoryPage, Error>
+  reply(request: ChatMessage, text: string): Effect.Effect<void, Error>
 }
 export interface SummaryProvider { summarize(transcript: string): Effect.Effect<Summary, Error> }
 export interface BotOptions { readonly now?: () => number; readonly maxMessages?: number; readonly maxTranscriptChars?: number }
 
 const parseCommand = (m: ChatMessage): { count?: number; month?: true } | "usage" | undefined => {
   if (m.fromSelf || m.historical) return
-  const text = m.text.trim()
-  let body: string
-  if (m.isDirect) body = text
-  else {
-    if (!m.mentionsSelf || !m.selfMentionToken) return
-    const token = m.selfMentionToken.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
-    body = text.replace(new RegExp(token, "i"), " ").trim()
-  }
+  if (!m.isDirect && !m.mentionsSelf) return
+  const body = ((m.mentionsSelf && m.commandText !== undefined) ? m.commandText : m.text).trim()
   if (!/^\/summarize(?:\s|$)/i.test(body)) return
   const match = body.match(/^\/summarize(?:\s+(\S+))?\s*$/i)
   if (!match) return "usage"
@@ -78,11 +78,11 @@ export const runBot = (driver: ChatDriver, provider: SummaryProvider, options: B
     const command = parseCommand(message)
     if (!command) return
     const process = Effect.gen(function*() {
-      if (command === "usage") return yield* driver.reply(message.chatId, message.id, usage)
+      if (command === "usage") return yield* driver.reply(message, usage)
       const limit = command.month ? maxMessages : Math.min(command.count!, maxMessages)
       const before = message.timestamp
       const start = command.month ? monthStart(before) : Number.NEGATIVE_INFINITY
-      const page = yield* driver.history(message.chatId, message.threadId, before, limit)
+      const page = yield* driver.history(message, { limit, since: command.month ? start : undefined })
       const boundary = start
       const unique = new Map<string, ChatMessage>()
       for (const item of page.messages) {
@@ -92,9 +92,9 @@ export const runBot = (driver: ChatDriver, provider: SummaryProvider, options: B
       const allEligible = [...unique.values()].sort((a, b) => a.timestamp - b.timestamp || a.id.localeCompare(b.id))
       const history = allEligible.slice(command.month ? -maxMessages : -limit)
       const range = command.month ? `${new Date(start).toISOString()} through ${new Date(before).toISOString()} (end exclusive)` : `last ${command.count} eligible messages before ${new Date(before).toISOString()}`
-      if (history.length === 0) return yield* driver.reply(message.chatId, message.id, JSON.stringify({ window: { requested: range, included: 0 }, coverage: { complete: page.complete, note: page.coverage ?? "no eligible messages available" }, summary: null }))
+      if (history.length === 0) return yield* driver.reply(message, JSON.stringify({ window: { requested: range, included: 0 }, coverage: { complete: page.complete, note: page.coverage ?? "no eligible messages available" }, summary: null }))
       const transcript = history.map((item) => `[${new Date(item.timestamp).toISOString()}] ${item.speaker}: ${item.text}`).join("\n")
-      if (transcript.length > maxChars) return yield* driver.reply(message.chatId, message.id, "That history window is too large to summarize safely. Try a smaller count or date range.")
+      if (transcript.length > maxChars) return yield* driver.reply(message, "That history window is too large to summarize safely. Try a smaller count or date range.")
       const result = yield* provider.summarize(transcript).pipe(Effect.catch(() => Effect.fail(new Error("Summary provider failed"))))
       const complete = page.complete && !(command.month && allEligible.length > maxMessages)
       const text = JSON.stringify({
@@ -102,8 +102,8 @@ export const runBot = (driver: ChatDriver, provider: SummaryProvider, options: B
         coverage: { complete, note: complete ? "" : (page.coverage ?? "history could be incomplete or exceed the configured retrieval cap") },
         summary: result
       })
-      yield* driver.reply(message.chatId, message.id, text)
-    }).pipe(Effect.catch(() => driver.reply(message.chatId, message.id, "Unable to complete this summary request. Check local service configuration and try again.")))
+      yield* driver.reply(message, text)
+    }).pipe(Effect.catch(() => driver.reply(message, "Unable to complete this summary request. Check local service configuration and try again.")))
     commandQueue = commandQueue.then(() => Effect.runPromise(process)).catch(() => undefined)
   })
 })

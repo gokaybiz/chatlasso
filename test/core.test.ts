@@ -16,8 +16,8 @@ test("routes direct count command to isolated chronological history and quotes s
   ]
   const driver: ChatDriver = {
     run: (cb) => Effect.sync(() => { notify = cb }),
-    history: (chatId, threadId, before, limit) => Effect.succeed({ messages: messages.filter((m) => m.chatId === chatId && m.threadId === threadId && m.timestamp < before).slice(-limit), complete: true } satisfies HistoryPage),
-    reply: (_chat, quote, text) => Effect.sync(() => { quoted = quote + ":" + text })
+    history: ({ chatId, threadId, timestamp: before }, { limit }) => Effect.succeed({ messages: messages.filter((m) => m.chatId === chatId && m.threadId === threadId && m.timestamp < before).slice(-limit), complete: true } satisfies HistoryPage),
+    reply: ({ id: quote }, text) => Effect.sync(() => { quoted = quote + ":" + text })
   }
   const provider: SummaryProvider = { summarize: (input) => Effect.sync(() => { transcript = input; return { participants: [{ speaker: "alice", contributions: ["first"] }], events: ["event"], discussions: [] } }) }
   await Effect.runPromise(runBot(driver, provider))
@@ -43,8 +43,8 @@ test("1month selects previous UTC month at clamped request time and reports cove
   let transcript = ""
   const driver: ChatDriver = {
     run: (cb) => Effect.sync(() => { notify = cb }),
-    history: (_chat, _thread, before, limit) => Effect.succeed({ messages: available.filter((m) => m.timestamp < before).slice(-limit), complete: false, coverage: "sync incomplete" }),
-    reply: (_chat, _quote, text) => Effect.sync(() => { reply = text })
+    history: ({ timestamp: before }, { limit }) => Effect.succeed({ messages: available.filter((m) => m.timestamp < before).slice(-limit), complete: false, coverage: "sync incomplete" }),
+    reply: (_request, text) => Effect.sync(() => { reply = text })
   }
   const provider: SummaryProvider = { summarize: (text) => Effect.sync(() => { transcript = text; return { participants: [], events: [], discussions: [] } }) }
   await Effect.runPromise(runBot(driver, provider))
@@ -66,7 +66,7 @@ test("group requires verified native self mention and ignores historical command
   await Effect.runPromise(runBot(driver, provider))
   notify(msg({ isDirect: false, text: "/summarize 5" }))
   notify(msg({ id: "past", isDirect: true, historical: true }))
-  notify(msg({ id: "mentioned", isDirect: false, text: "@self /summarize 5", mentionsSelf: true, selfMentionToken: "@self" }))
+  notify(msg({ id: "mentioned", isDirect: false, text: "@self /summarize 5", mentionsSelf: true, commandText: "/summarize 5" }))
   await new Promise((resolve) => setTimeout(resolve, 30))
   assert.equal(called, 1)
 })
