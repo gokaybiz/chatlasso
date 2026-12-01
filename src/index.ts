@@ -2,19 +2,20 @@ import { Effect, Predicate } from "effect"
 import { resolve } from "node:path"
 import { pathToFileURL } from "node:url"
 import { makeCodexProvider } from "./codex.js"
-import { runBot, type ChatDriver } from "./core.js"
+import { runBot, type ChatDriver, type SummaryProvider } from "./core.js"
 
 export * from "./core.js"
 export * from "./codex.js"
 
 const help = `Chat Summarizer — default driver: WhatsApp (Baileys)
+  npm start -- --session-info  show the WhatsApp session path and credential-file presence (offline)
   npm start -- --setup    link once in a private terminal; exits after a successful connection
   npm start -- --list-chats  show linked group names and IDs privately, without reading chat history
   npm start               use the saved account (.env is loaded by npm start)
   CHAT_LISTEN_ONLY=1 npm start  connect without archiving, summarizing, or posting messages
   npm run demo            exercise a sample feed without credentials
 
-To use another driver, set CHAT_DRIVER_MODULE to a trusted local module exporting a ChatDriver as default.
+Use CHAT_DRIVER_MODULE or CHAT_PROVIDER_MODULE for a trusted local default export (ChatDriver or SummaryProvider).
 For WhatsApp, use WHATSAPP_ALLOWED_CHATS (comma-separated chat JIDs) or explicitly WHATSAPP_ALLOW_ALL=1 before listening.
 Use WHATSAPP_PAIRING_PHONE during setup for phone-code linking instead of QR (international digits only).
 State: ~/.chat-summarizer/account-default/; override the parent directory with CHAT_SUMMARIZER_STATE_DIR.
@@ -44,7 +45,28 @@ async function selectDriver(mode: "setup" | "start" | "list"): Promise<ChatDrive
     pairingPhone: process.env.WHATSAPP_PAIRING_PHONE })
 }
 
+function isProvider(value: unknown): value is SummaryProvider {
+  return Predicate.isObject(value) && Predicate.isFunction(value.summarize) &&
+    (value.merge === undefined || Predicate.isFunction(value.merge))
+}
+
+async function selectProvider(): Promise<SummaryProvider> {
+  const modulePath = process.env.CHAT_PROVIDER_MODULE
+  if (!modulePath) return makeCodexProvider({ model: process.env.CODEX_MODEL })
+  const provider: unknown = (await import(pathToFileURL(resolve(modulePath)).href)).default
+  if (!isProvider(provider)) {
+    throw new Error("CHAT_PROVIDER_MODULE must default-export a SummaryProvider with a summarize method.")
+  }
+  return provider
+}
+
 export async function main(args = process.argv.slice(2)): Promise<void> {
+  if (args.length === 1 && args[0] === "--session-info") {
+    if (process.env.CHAT_DRIVER_MODULE) throw new Error("--session-info is for the built-in WhatsApp driver; custom drivers manage their own credentials.")
+    const { inspectWhatsAppProfile } = await import("./whatsapp/profile.js")
+    console.log(JSON.stringify(await inspectWhatsAppProfile(process.env.CHAT_SUMMARIZER_STATE_DIR), null, 2))
+    return
+  }
   if (args.length === 1 && ["--help", "-h", "help"].includes(args[0])) { console.log(help); return }
   const arg = args[0] ?? "start"
   if (args.length > 1 || !["start", "setup", "--setup", "--list-chats"].includes(arg)) throw new Error("Unknown arguments. See --help.")
@@ -70,7 +92,7 @@ export async function main(args = process.argv.slice(2)): Promise<void> {
         if (!driver.listenOnly) throw new Error("This driver does not implement listen-only mode. Nothing started.")
         await Effect.runPromise(driver.listenOnly(() => console.log("Connected in listen-only mode. No chat archive, model calls, or group posts.")), { signal: stop.signal })
       } else {
-        await Effect.runPromise(runBot(driver, makeCodexProvider({ model: process.env.CODEX_MODEL })), { signal: stop.signal })
+        await Effect.runPromise(runBot(driver, await selectProvider()), { signal: stop.signal })
       }
     }
   } catch (error) { if (!stop.signal.aborted) throw error } finally {

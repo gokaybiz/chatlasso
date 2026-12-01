@@ -2,8 +2,7 @@ import { Effect } from "effect"
 import { DisconnectReason, jidNormalizedUser, useMultiFileAuthState, type BaileysEventMap, type WAMessage } from "@whiskeysockets/baileys"
 import qrcode from "qrcode-terminal"
 import { chmod, mkdir } from "node:fs/promises"
-import { homedir } from "node:os"
-import { join } from "node:path"
+import { whatsAppProfile } from "./whatsapp/profile.js"
 import { setTimeout as delay } from "node:timers/promises"
 import type { ChatDriver, ChatMessage } from "./core.js"
 import { HistoryStore, readHistory } from "./whatsapp/history.js"
@@ -51,7 +50,7 @@ export function makeWhatsAppDriver(options: WhatsAppOptions = {}, overrides: Par
   const runtime = { ...defaults, ...overrides }
   const allowed = new Set(options.allowedChats)
   const permits = (chat: string) => supportedChat(chat) && (options.allowAllChats === true || allowed.has(chat))
-  const accountDir = join(options.stateDir ?? join(homedir(), ".chat-summarizer"), "account-default")
+  const { accountDir, authDir } = whatsAppProfile(options.stateDir)
   // The originating message object is the reply capability. No unbounded global raw-message cache.
   const receipts = new WeakMap<ChatMessage, { live: Live; raw: WAMessage }>()
   let active: Live | undefined
@@ -72,7 +71,6 @@ export function makeWhatsAppDriver(options: WhatsAppOptions = {}, overrides: Par
     if ((mode === "start" || mode === "listen-only") && !options.allowAllChats && !allowed.size) throw new Error("No WhatsApp chats authorized")
     await mkdir(accountDir, { recursive: true, mode: 0o700 })
     await chmod(accountDir, 0o700)
-    const authDir = join(accountDir, "auth")
     await mkdir(authDir, { recursive: true, mode: 0o700 })
     await chmod(authDir, 0o700)
     const { state, saveCreds } = await runtime.auth(authDir)
