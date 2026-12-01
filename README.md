@@ -6,13 +6,14 @@ The bot has two independent interfaces: a **chat driver** supplies messages and 
 
 ## Try it without an account
 
-Use Node.js 24+ and npm:
+From a fresh Git clone, use Node.js 24+ and npm:
 
 ```sh
-npm ci
-npm run build
-npm run demo
+npm ci            # installs the locked versions and compiles dist/
+npm run demo      # synthetic feed, no WhatsApp or model account
 ```
+
+Install development dependencies when building from source (the compiler is a dev dependency). For a production checkout, you can run `npm prune --omit=dev --ignore-scripts` after the build.
 
 The demo runs a finite chat feed with two speakers and a fixture summary. It doesn't connect to WhatsApp or a model. After logging in to Codex, `npm run demo -- --codex` sends that **synthetic** transcript to the real model.
 
@@ -27,7 +28,7 @@ The demo runs a finite chat feed with two speakers and a fixture summary. It doe
    WHATSAPP_ALLOWED_CHATS='YOUR_TEST_GROUP_ID@g.us' npm start
    ```
 
-   To keep the settings between runs, copy `.env.example` to `.env`. Both `npm start` and `npm run dev` load `.env`; an existing shell variable takes precedence. Keep `CHAT_LISTEN_ONLY=1` for an initial connection to a real group. In this mode WhatsApp authenticates and stays connected, but the bot does not archive chat text, fetch history, call Codex, or post replies. Normal linked-device protocol traffic still occurs. Set `CHAT_LISTEN_ONLY=0` and restart **only when ready to collect messages and answer mentions**. Use `npm start -- --setup` for one-time linking, not the development watcher.
+   On a fresh checkout, copy `.env.example` to `.env` and set `WHATSAPP_ALLOWED_CHATS` there to keep the settings between runs. Don't overwrite an existing `.env`. Both `npm start` and `npm run dev` load `.env`; an existing shell variable takes precedence. Keep `CHAT_LISTEN_ONLY=1` for an initial connection to a real group. In this mode WhatsApp authenticates and stays connected, but the bot does not archive chat text, fetch history, call Codex, or post replies. Normal linked-device protocol traffic still occurs. Set `CHAT_LISTEN_ONLY=0` and restart **only when ready to collect messages and answer mentions**. Use `npm start -- --setup` for one-time linking, not the development watcher.
 
    The variable takes comma-separated, exact chat IDs. Listening is off until you set it or deliberately set `WHATSAPP_ALLOW_ALL=1`. Use the allowlist for a test: it controls which conversations are archived as well as which may request summaries. Anyone in an enabled group can invoke the bot.
 5. Have **another participant** post a few sample messages, select the linked account from WhatsApp's **@ mention picker**, then send `@bot /summarize 3`. Expect one quoted reply in that group. A bare group command, a typed lookalike mention, a history replay or a message sent by the linked account itself does not trigger a response. Stop with Ctrl+C; the link survives restarts.
@@ -85,21 +86,32 @@ For [Teleproto](https://github.com/sanyok12345/teleproto), setup can collect an 
 
 The default provider serializes the selected records (timestamps, speaker labels, text) and sends them to `codex exec` **over stdin**, not as shell arguments. It requests JSON Schema output, validates the final message with Effect Schema, and ignores CLI chatter. Each call uses a private temporary directory, read-only sandbox and a two-minute timeout. Shell, search and integration tools are disabled for the summary request. Treat generated summaries as model interpretations, not a verbatim record.
 
-Set `CODEX_BIN` or `CODEX_MODEL` to change the executable or model; there is no fallback to another model. To use a dedicated Codex login, set the same `CODEX_HOME` for `codex login` and for the bot. To replace Codex entirely, implement `SummaryProvider.summarize(transcript)` and pass the provider to `runBot(driver, provider)`, as in the demo.
+Set `CODEX_BIN` or `CODEX_MODEL` to change the executable or model; there is no fallback to another model. For a dedicated login, set the same `CODEX_HOME` for `codex login` and the bot.
+
+To replace Codex without editing the CLI, default-export a `SummaryProvider` from a local module and set `CHAT_PROVIDER_MODULE` to its path. This is separate from `CHAT_DRIVER_MODULE`: use either, both, or neither. Setup, chat discovery and listen-only mode do not load the provider. The following runs through the actual CLI with two example plugins and no accounts; its only reply goes to stdout:
+
+```sh
+CHAT_DRIVER_MODULE=./examples/feed.ts CHAT_PROVIDER_MODULE=./examples/fixture-provider.ts \\
+  CHAT_LISTEN_ONLY=0 node --import tsx src/index.ts
+```
+
+For an external TypeScript driver or provider, install this package from its Git URL and import the contracts from `chat-summarizer/core`. The built-in adapters are exported as `chat-summarizer/whatsapp` and `chat-summarizer/codex`. In an embedded app, call `runBot(driver, provider)` directly.
 
 ## Local data and recovery
 
-By default, `~/.chat-summarizer/account-default/` contains the Baileys `auth/` directory and one SQLite history file per linked identity. Set `CHAT_SUMMARIZER_STATE_DIR` to choose another private parent directory. Run **one process per profile**; this single-operator adapter is not a shared credential store. Normal shutdown closes the socket without logging out. Transient errors reconnect with backoff; revoked, invalid or replaced sessions stop rather than repeatedly prompting for a QR.
+**Where is my Baileys session?** From the same checkout and OS user that ran setup, run `npm start -- --session-info`. It prints the absolute auth directory and whether `creds.json` exists. It doesn't connect, interrupt an existing listener, create files, list chats, or read credential contents. Presence alone does not prove a session is still valid.
+
+The default is `~/.chat-summarizer/account-default/auth/`; Baileys needs **the entire directory**, not just `creds.json`. The parent also holds a SQLite history file per linked identity when active collection is enabled. Set `CHAT_SUMMARIZER_STATE_DIR` to choose another private parent directory. Use an absolute path for services and mount the same private directory across container restarts. Different users, homes, containers, or relative working directories can see different sessions even with the same code. Never paste or commit session files. Run **one process per profile**; this single-operator adapter is not a shared credential store. Normal shutdown closes the socket without logging out. Transient errors reconnect with backoff; revoked, invalid or replaced sessions stop rather than repeatedly prompting for a QR.
 
 For a revoked or broken link, stop the bot, remove the old linked device on the phone if present, move the local profile's `auth/` aside, then run setup again. If a second process replaced this one, stop the competing instance first. The archive is local plaintext, not end-to-end encrypted storage. It persists across restarts and does not mirror later message edits or deletions. To erase it, stop the process and remove that account's `history-*.sqlite` file and any matching `-wal` / `-shm` files. Protect backups and keep state outside Git. Operator-selected messages and speaker labels leave the machine when sent to Codex, even though chat routing IDs aren't part of the transcript.
 
 ## Checks
 
 ```sh
-npm run typecheck
-npm test
-npm run build
+npm run check              # type-checks source, tests and examples; runs tests; builds
 node dist/index.js --help
+node dist/index.js --session-info
+npm run demo
 ```
 
 Tests run offline with temporary profiles, fake sockets and a fixture Codex executable. They exercise native mention routing, real Baileys quoted-message encoding, history pagination and isolation, first linking, reconnects, and shutdown. An actual account is still needed to verify what history WhatsApp will supply for a particular group.
