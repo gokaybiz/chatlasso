@@ -21,8 +21,8 @@ const raw = (id: string, sec: number, text: string, chat = room): WAMessage => (
   key: { remoteJid: chat, participant: pn, id, fromMe: false }, pushName: "Sample speaker",
   messageTimestamp: sec, message: { conversation: text }
 })
-const mention = (id = "command", sec = 300): WAMessage => ({ ...raw(id,sec,""),
-  message: { extendedTextMessage: { text: "@9999 /summarize 3", contextInfo: { mentionedJid: [lid] } } }
+const mention = (id = "command", sec = 300, command = "/summarize 3"): WAMessage => ({ ...raw(id,sec,""),
+  message: { extendedTextMessage: { text: `@9999 ${command}`, contextInfo: { mentionedJid: [lid] } } }
 })
 function fakeSocket(user?: Contact) {
   const ev = new EventEmitter()
@@ -52,6 +52,7 @@ test("only native PN/LID mentions address the linked account; captions and both 
     const m = candidate(text,[...ids]); assert.ok(m.mentionsSelf); assert.equal(m.commandText,"/summarize 3")
   }
   assert.equal(candidate("@1111 /summarize 3",["1111@lid"]).mentionsSelf,false)
+  assert.equal(candidate("@9999 /help",[]).mentionsSelf,false)
   assert.equal(candidate("@99990 /summarize 3",[lid]).commandText,"@99990 /summarize 3")
   assert.equal(candidate("@9999 /summarize 3",[]).mentionsSelf,false)
   for (const chat of ["status@broadcast","abc@newsletter","123@broadcast"]) assert.equal(messageFrom(raw("x",10,"x",chat),me,false),undefined)
@@ -119,7 +120,7 @@ test("listen-only connects without ingesting, archiving, backfilling, or sending
   } })
   await assert.rejects(Effect.runPromise(driver.listenOnly!(() => {
     ready++
-    notify(ev, [mention(), raw("b", 20, "another room", "second@g.us")])
+    notify(ev, [mention(), mention("help", 301, "/help"), raw("b", 20, "another room", "second@g.us")])
     sync(ev, [raw("a", 19, "history")])
     setImmediate(() => stop.abort())
   }), { signal: stop.signal }))
@@ -138,6 +139,30 @@ test("unattended saved QR auth retries transient pre-open close; replaced/revoke
       }
     }); await assert.rejects(Effect.runPromise(driver.run(()=>{})),expected);assert.equal(connections,2)
   }
+})
+
+test("addressed /help uses the real adapter sendMessage with native quote and no history/provider calls", { timeout:5000 }, async t => {
+  const { root } = await profile(t, true), stop = new AbortController()
+  const { sock, ev } = fakeSocket(me), request = mention("help", 300, "/help")
+  const sent: Parameters<Socket["sendMessage"]>[] = []
+  let reads = 0, providerCalls = 0
+  sock.fetchMessageHistory = async () => { reads++; throw Error("Help must not fetch history") }
+  sock.sendMessage = async (...args) => { sent.push(args); setImmediate(() => stop.abort()) }
+  const driver = makeWhatsAppDriver({ stateDir: root, allowedChats: [room] }, { connect() {
+    setImmediate(() => { ev.emit("connection.update", { connection:"open" }); notify(ev, [request]) })
+    return sock
+  } })
+  const bot = runBot(driver, { summarize: () => Effect.sync(() => { providerCalls++; return { participants:[], events:[], discussions:[] } }) })
+  await assert.rejects(Effect.runPromise(bot, { signal: AbortSignal.any([stop.signal, t.signal]) }))
+  assert.equal(reads, 0); assert.equal(providerCalls, 0); assert.equal(sent.length, 1)
+  const [chat, content, options] = sent[0]!
+  assert.equal(chat, room); assert.equal(options.quoted, request); assert.equal(content.linkPreview, null)
+  assert.match(content.text, /\/summarize 50/); assert.match(content.text, /\/summarize 1month/)
+  const envelope = generateWAMessageFromContent(chat, { extendedTextMessage: { text: content.text } }, { userJid: me.id, ...options })
+  const ctx = envelope.message?.extendedTextMessage?.contextInfo
+  assert.equal(ctx?.stanzaId, "help"); assert.equal(ctx?.participant, pn)
+  assert.equal(ctx?.quotedMessage?.extendedTextMessage?.text, "@9999 /help")
+  assert.equal(ev.listenerCount("messages.upsert"), 0)
 })
 
 test("real adapter: sync/notify, correlated older page, duplicate suppression and actual Baileys quote encoding", { timeout:5000 }, async t => {

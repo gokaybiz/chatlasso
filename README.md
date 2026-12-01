@@ -31,14 +31,21 @@ The demo runs a finite chat feed with two speakers and a fixture summary. It doe
    On a fresh checkout, copy `.env.example` to `.env` and set `WHATSAPP_ALLOWED_CHATS` there to keep the settings between runs. Don't overwrite an existing `.env`. Both `npm start` and `npm run dev` load `.env`; an existing shell variable takes precedence. Keep `CHAT_LISTEN_ONLY=1` for an initial connection to a real group. In this mode WhatsApp authenticates and stays connected, but the bot does not archive chat text, fetch history, call Codex, or post replies. Normal linked-device protocol traffic still occurs. Set `CHAT_LISTEN_ONLY=0` and restart **only when ready to collect messages and answer mentions**. Use `npm start -- --setup` for one-time linking, not the development watcher.
 
    The variable takes comma-separated, exact chat IDs. Listening is off until you set it or deliberately set `WHATSAPP_ALLOW_ALL=1`. Use the allowlist for a test: it controls which conversations are archived as well as which may request summaries. Anyone in an enabled group can invoke the bot.
-5. Have **another participant** post a few sample messages, select the linked account from WhatsApp's **@ mention picker**, then send `@bot /summarize 3`. Expect one quoted reply in that group. A bare group command, a typed lookalike mention, a history replay or a message sent by the linked account itself does not trigger a response. Stop with Ctrl+C; the link survives restarts.
+   For a live sending test, stop any other listener using this profile first. Start the bot for **only a test group with synthetic messages**, without changing `.env`:
+
+   ```sh
+   WHATSAPP_ALLOW_ALL=0 WHATSAPP_ALLOWED_CHATS='YOUR_TEST_GROUP_ID@g.us' CHAT_LISTEN_ONLY=0 npm start
+   ```
+
+5. Have **another participant** post a few sample messages, select the linked account from WhatsApp's **@ mention picker**, then send `@bot /help` to see chat-command examples or `@bot /summarize 3` for a summary. Expect one quoted reply in that group. A bare group command, a typed lookalike mention, a history replay or a message sent by the linked account itself does not trigger a response. In a direct message, send `/help` or `/summarize 3` without a mention. Stop with Ctrl+C; the link survives restarts.
 
 Baileys is an unofficial WhatsApp Web client. Use an account and conversations you have permission to link, store and send to a model. Prefer a test-only group with synthetic messages.
 
 ## What the commands select
 
-| Command | Selection |
+| Command | What it does |
 | --- | --- |
+| `/help` | Replies with examples. It doesn't request chat history or call the model. |
 | `/summarize 50` | Up to the last 50 eligible messages before the command, in the same conversation and thread. Accepts counts from 1 to 500 by default. |
 | `/summarize 1month` | From one calendar month before the command's UTC time to the command. March 31 at noon starts February 28 (29 in a leap year) at noon. |
 

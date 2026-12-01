@@ -159,6 +159,28 @@ test("group requires native mention; ignore replay, echoes and unrelated command
   assert.equal(JSON.parse(replies[0].text).coverage.complete, false)
 })
 
+test("/help gives bounded examples and group/DM guidance without reading history or calling the provider", async () => {
+  const dm = cmd({ id:"dm-help", text:"  /HELP  " })
+  const addressed = cmd({ id:"group-help", isDirect:false, mentionsSelf:true, commandText:"/help", text:"@bot /help" })
+  const bare = cmd({ id:"bare-help", isDirect:false, text:"/help" })
+  const fakeMention = cmd({ id:"fake-mention", isDirect:false, text:"@bot /help" })
+  const { replies, queries, inputs } = await check([
+    dm, addressed, { ...addressed }, bare, fakeMention, cmd({ id:"lookalike", text:"/helpful" }), cmd({ id:"argument", text:"/help me" }),
+    { ...dm, id:"replay", historical:true }, { ...dm, id:"self", fromSelf:true }
+  ], { complete:true, messages:[] }, { maxMessages:3 })
+  assert.equal(replies.length, 2)
+  assert.equal(replies[0].request, dm)
+  assert.equal(replies[1].request, addressed)
+  for (const reply of replies) {
+    assert.match(reply.text, /\/summarize 3/)
+    assert.match(reply.text, /\/summarize 1month/)
+    assert.match(reply.text, /calendar month ago/)
+    assert.match(reply.text, /mention picker/)
+    assert.match(reply.text, /direct message/)
+  }
+  assert.equal(queries.length, 0); assert.equal(inputs.length, 0)
+})
+
 test("invalid and oversized requests never silently become partial summaries", async () => {
   for (const arg of ["", "-1", "0", "NaN", "3.5", "501", "5 extra", "1year"]) {
     const { replies, queries } = await check([cmd({ text:`/summarize ${arg}` })], { complete:true, messages:[] })

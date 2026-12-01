@@ -20,7 +20,7 @@ For WhatsApp, use WHATSAPP_ALLOWED_CHATS (comma-separated chat JIDs) or explicit
 Use WHATSAPP_PAIRING_PHONE during setup for phone-code linking instead of QR (international digits only).
 State: ~/.chat-summarizer/account-default/; override the parent directory with CHAT_SUMMARIZER_STATE_DIR.
 Codex CLI must be installed and logged in. Default: gpt-6-luna, medium reasoning (CODEX_MODEL/CODEX_BIN overrides).
-Commands: /summarize 50 or /summarize 1month. In groups, natively mention the linked account.`
+Chat commands: /help, /summarize 50 or /summarize 1month. In groups, natively mention the linked account; /help shows examples.`
 
 function isDriver(value: unknown): value is ChatDriver {
   return Predicate.isObject(value) && Predicate.isFunction(value.run) && Predicate.isFunction(value.history) &&

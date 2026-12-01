@@ -69,6 +69,7 @@ interface Job { message: ChatMessage; command: Command }
 const parseCommand = (message: ChatMessage, max: number): Command | undefined => {
   if (message.fromSelf || message.historical || (!message.isDirect && !message.mentionsSelf)) return
   const text = (message.mentionsSelf ? message.commandText ?? message.text : message.text).trim()
+  if (/^\/help$/i.test(text)) return { kind: "usage" }
   if (!/^\/summarize(?:\s|$)/i.test(text)) return
   const arg = /^\/summarize\s+(\S+)$/i.exec(text)?.[1]?.toLowerCase()
   if (arg === "1month") return { kind: "month" }
@@ -94,7 +95,12 @@ const serviceFailure = "I couldn't retrieve or summarize these messages. Check t
 const report = Effect.fn("ChatSummarizer.report")(function*(
   driver: ChatDriver, provider: SummaryProvider, { message, command }: Job, max: number, monthMax: number, maxChars: number
 ) {
-  if (command.kind === "usage") return `Usage: /summarize <1-${max}|1month>. In groups, mention this account.`
+  if (command.kind === "usage") return [
+    `Usage: /summarize <count from 1 to ${max}> or /summarize 1month`,
+    `/summarize ${Math.min(50, max)} — summarize the most recent messages, up to that count.`,
+    "/summarize 1month — summarize available messages since this time one calendar month ago (UTC).",
+    "In a group, select this account from the @mention picker and include the command. In a direct message, send just the command."
+  ].join("\n")
   const before = message.timestamp
   const since = command.kind === "month" ? previousMonth(before) : undefined
   // One extra eligible row distinguishes an exactly-full month from an oversized month.
