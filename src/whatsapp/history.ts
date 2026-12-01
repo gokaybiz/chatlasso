@@ -13,6 +13,7 @@ export class HistoryStore {
   private readonly db: DatabaseSync
   private readonly insert: StatementSync
   private readonly newest: StatementSync
+  private readonly countMatching: StatementSync
   private readonly oldest: StatementSync
 
   constructor(directory: string, accountId: string) {
@@ -27,16 +28,24 @@ export class HistoryStore {
       CREATE INDEX IF NOT EXISTS chat_time ON messages(chat,ts);`)
     this.insert = this.db.prepare("INSERT OR IGNORE INTO messages VALUES(?,?,?,?,?)")
     const prior = "chat=? AND (ts<? OR (ts=? AND rowid<?))"
-    this.newest = this.db.prepare(`SELECT rowid AS seq,id,ts,speaker,body FROM messages WHERE ${prior} AND ts>=? AND id<>?
+    const eligible = `${prior} AND ts>=? AND id<>?`
+    this.newest = this.db.prepare(`SELECT rowid AS seq,id,ts,speaker,body FROM messages WHERE ${eligible}
       ORDER BY ts DESC,rowid DESC LIMIT ?`)
+    this.countMatching = this.db.prepare(`SELECT count(*) AS n FROM (SELECT 1 FROM messages WHERE ${eligible} LIMIT ?)`)
     this.oldest = this.db.prepare(`SELECT ts,id FROM messages WHERE ${prior} ORDER BY ts,rowid LIMIT 1`)
   }
   remember(m: ChatMessage) {
     const { changes, lastInsertRowid } = this.insert.run(m.chatId, m.id, m.timestamp, m.speaker, m.text)
     return changes === 1 ? Number(lastInsertRowid) : undefined
   }
-  select(m: ChatMessage, { since = 0, limit }: HistoryQuery): ChatMessage[] {
-    return this.newest.all(m.chatId, m.timestamp, m.timestamp, m.sequence ?? 0, since, m.id, limit).reverse().map(row => ({
+  private bounds(m: ChatMessage, { since = 0, limit }: HistoryQuery) {
+    return [m.chatId, m.timestamp, m.timestamp, m.sequence ?? 0, since, m.id, limit] as const
+  }
+  count(m: ChatMessage, query: HistoryQuery): number {
+    return Number(this.countMatching.get(...this.bounds(m, query))!.n)
+  }
+  select(m: ChatMessage, query: HistoryQuery): ChatMessage[] {
+    return this.newest.all(...this.bounds(m, query)).reverse().map(row => ({
       chatId: m.chatId, threadId: m.chatId, timestamp: Number(row.ts), sequence: Number(row.seq), id: String(row.id),
       speaker: String(row.speaker), text: String(row.body), historical: true, isDirect: directChat(m.chatId), mentionsSelf: false, fromSelf: false
     }))
@@ -82,16 +91,24 @@ function requestPage(socket: Socket, anchor: Anchor, count: number, signal: Abor
 
 export async function readHistory(store: HistoryStore, socket: Socket, request: ChatMessage, key: WAMessageKey,
   query: HistoryQuery, signal: AbortSignal, waitMs: number): Promise<HistoryPage> {
-  let messages = store.select(request, query)
+  signal.throwIfAborted()
+  let rows = store.count(request, query)
   let anchor = store.anchor(request, key)
   let coverage = "Available WhatsApp text only; linked-device history can have gaps."
-  for (let page = 0; messages.length < query.limit && page < 5; page++) {
+  const maxPages = query.since === undefined ? 5 : 40
+  const deadline = performance.now() + 5 * waitMs
+  for (let page = 0; rows < query.limit; page++) {
     if (query.since !== undefined && anchor.timestamp <= query.since) break
-    const count = Math.min(128, query.limit - messages.length)
-    const confirmed = await requestPage(socket, anchor, count, signal, waitMs)
+    const timeLeft = deadline - performance.now()
+    if (timeLeft <= 0 || page >= maxPages) {
+      coverage = "Only available WhatsApp text was included; the history retrieval budget was reached."
+      break
+    }
+    const count = Math.min(128, query.limit - rows)
+    const confirmed = await requestPage(socket, anchor, count, signal, Math.min(waitMs, timeLeft))
     signal.throwIfAborted()
     // History events are ingested independently, including uncorrelated sync batches.
-    messages = store.select(request, query)
+    rows = store.count(request, query)
     const next = store.anchor(request, key)
     if (!confirmed || next.key.id === anchor.key.id) {
       coverage = "Only available WhatsApp text was included; older history was unavailable or made no progress."
@@ -99,5 +116,5 @@ export async function readHistory(store: HistoryStore, socket: Socket, request: 
     }
     anchor = next
   }
-  return { messages, complete: false, coverage }
+  return { messages: store.select(request, query), complete: false, coverage }
 }

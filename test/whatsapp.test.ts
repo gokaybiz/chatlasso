@@ -197,6 +197,23 @@ test("month pagination seeds from request, stops at lower bound; unknown respons
   const other=new HistoryStore(root,"3333@s.whatsapp.net");try { assert.deepEqual(other.select(request,{limit:5}),[]) }finally {other.close()}
 })
 
+test("month backfill follows available pages beyond the count-command budget", async t => {
+  const { root } = await profile(t)
+  const store = new HistoryStore(root, me.id); t.after(() => store.close())
+  const rawCommand = mention("month", 2000), request = messageFrom(rawCommand, me, false)!, { sock, ev } = fakeSocket(me)
+  ev.on("messaging-history.set", (e: { messages: WAMessage[] }) => e.messages.forEach(m => store.remember(messageFrom(m, me, true)!)))
+  let pages = 0
+  sock.fetchMessageHistory = async (count, _key, timestamp) => {
+    const before = Number(timestamp) / 1000, id = "page-" + ++pages
+    sync(ev, Array.from({ length: count }, (_, i) => raw(String(before - i - 1), before - i - 1, "fixture")), id)
+    return id
+  }
+  const page = await readHistory(store, sock, request, rawCommand.key, { since: 800_000, limit: 5001 }, new AbortController().signal, 1000)
+  assert.equal(pages, 10); assert.equal(page.messages.length, 1200)
+  assert.equal(page.messages[0].timestamp, 800_000); assert.equal(page.messages.at(-1)?.timestamp, 1_999_000)
+  assert.equal(page.complete, false)
+})
+
 test("interrupting the running driver removes listeners and closes the socket without logging out", async t => {
   const { root }=await profile(t,true), stop=new AbortController(), {sock,ev}=fakeSocket(me)
   let ended=0;sock.end=async()=>{ended++}
