@@ -1,9 +1,11 @@
-import { Effect, Schema } from "effect"
+import { Cause, Effect, Queue, Schema, Stream } from "effect"
 
 export const SummarySchema = Schema.Struct({
   participants: Schema.Array(Schema.Struct({ speaker: Schema.String, contributions: Schema.Array(Schema.String) })),
   events: Schema.Array(Schema.String),
-  discussions: Schema.Array(Schema.Struct({ topic: Schema.String, points: Schema.Array(Schema.String), agreement: Schema.String, disagreementOrUncertainty: Schema.String }))
+  discussions: Schema.Array(Schema.Struct({
+    topic: Schema.String, points: Schema.Array(Schema.String), agreement: Schema.String, disagreementOrUncertainty: Schema.String
+  }))
 })
 export type Summary = typeof SummarySchema.Type
 
@@ -11,99 +13,126 @@ export interface ChatMessage {
   readonly chatId: string
   readonly threadId: string
   readonly id: string
+  /** UTC epoch milliseconds, not seconds. */
   readonly timestamp: number
   readonly speaker: string
   readonly text: string
   readonly fromSelf: boolean
   readonly isDirect: boolean
-  /** True only when the platform's native mention metadata targets this account. */
+  /** Only true for a platform-verified mention of the authenticated identity. */
   readonly mentionsSelf: boolean
-  /** Command candidate with the native self mention removed by the driver. History retains text. */
+  /** With that native mention removed. The original text remains available for history. */
   readonly commandText?: string
   readonly historical: boolean
 }
-export interface HistoryPage { readonly messages: readonly ChatMessage[]; readonly complete: boolean; readonly coverage?: string }
 export interface HistoryQuery {
   /** Newest eligible rows up to this limit, prior to the request. */
   readonly limit: number
   /** Inclusive UTC epoch milliseconds, set for a time-window request. */
   readonly since?: number
 }
+export interface HistoryPage {
+  readonly messages: readonly ChatMessage[]
+  /** True only when the requested slice is known to have no gaps. */
+  readonly complete: boolean
+  readonly coverage?: string
+}
 export interface ChatDriver {
+  /** Keep running while connected. Stop emitting and release the session when interrupted. */
   run(onMessage: (message: ChatMessage) => void): Effect.Effect<void, Error>
   history(request: ChatMessage, query: HistoryQuery): Effect.Effect<HistoryPage, Error>
   reply(request: ChatMessage, text: string): Effect.Effect<void, Error>
 }
-export interface SummaryProvider { summarize(transcript: string): Effect.Effect<Summary, Error> }
-export interface BotOptions { readonly now?: () => number; readonly maxMessages?: number; readonly maxTranscriptChars?: number }
+export interface SummaryProvider {
+  /** JSON array of chronological { time, speaker, text } records; no platform credentials or routing IDs. */
+  summarize(transcript: string): Effect.Effect<Summary, Error>
+}
+export interface BotOptions {
+  readonly maxMessages?: number
+  readonly maxTranscriptChars?: number
+}
 
-const parseCommand = (m: ChatMessage): { count?: number; month?: true } | "usage" | undefined => {
-  if (m.fromSelf || m.historical) return
-  if (!m.isDirect && !m.mentionsSelf) return
-  const body = ((m.mentionsSelf && m.commandText !== undefined) ? m.commandText : m.text).trim()
-  if (!/^\/summarize(?:\s|$)/i.test(body)) return
-  const match = body.match(/^\/summarize(?:\s+(\S+))?\s*$/i)
-  if (!match) return "usage"
-  const arg = match[1]
-  if (!arg) return "usage"
-  if (/^1month$/i.test(arg)) return { month: true }
-  if (/^\d+$/.test(arg)) {
+type Command = { kind: "count"; count: number } | { kind: "month" } | { kind: "usage" }
+interface Job { message: ChatMessage; command: Command }
+const parseCommand = (message: ChatMessage, max: number): Command | undefined => {
+  if (message.fromSelf || message.historical || (!message.isDirect && !message.mentionsSelf)) return
+  const text = (message.mentionsSelf ? message.commandText ?? message.text : message.text).trim()
+  if (!/^\/summarize(?:\s|$)/i.test(text)) return
+  const arg = /^\/summarize\s+(\S+)$/i.exec(text)?.[1]?.toLowerCase()
+  if (arg === "1month") return { kind: "month" }
+  if (arg && /^\d+$/.test(arg)) {
     const count = Number(arg)
-    return count >= 1 && count <= 500 ? { count } : "usage"
+    if (Number.isSafeInteger(count) && count > 0 && count <= max) return { kind: "count", count }
   }
-  return "usage"
+  return { kind: "usage" }
 }
 
-const monthStart = (request: number): number => {
-  const date = new Date(request)
-  const year = date.getUTCFullYear()
-  const month = date.getUTCMonth()
-  const previousMonth = new Date(Date.UTC(year, month - 1, 1))
-  const day = Math.min(date.getUTCDate(), new Date(Date.UTC(previousMonth.getUTCFullYear(), previousMonth.getUTCMonth() + 1, 0)).getUTCDate())
-  return Date.UTC(previousMonth.getUTCFullYear(), previousMonth.getUTCMonth(), day, date.getUTCHours(), date.getUTCMinutes(), date.getUTCSeconds(), date.getUTCMilliseconds())
+const previousMonth = (timestamp: number): number => {
+  const date = new Date(timestamp)
+  const day = date.getUTCDate()
+  // Day 0 of this month is the last day of the previous month; this preserves UTC time of day.
+  date.setUTCDate(0)
+  date.setUTCDate(Math.min(day, date.getUTCDate()))
+  return date.getTime()
 }
-const usage = "Usage: /summarize <1-500|1month>. In groups, mention this account using its native mention."
 
-export const runBot = (driver: ChatDriver, provider: SummaryProvider, options: BotOptions = {}): Effect.Effect<void, Error> => Effect.gen(function*() {
-  const seen = new Set<string>()
-  const maxMessages = options.maxMessages ?? 500
+const smallerRange = "That window is too large to summarize in one request. Try /summarize with a smaller message count."
+const serviceFailure = "I couldn't retrieve or summarize these messages. Check the service configuration and try again."
+
+const report = Effect.fn("ChatSummarizer.report")(function*(
+  driver: ChatDriver, provider: SummaryProvider, { message, command }: Job, max: number, maxChars: number
+) {
+  if (command.kind === "usage") return `Usage: /summarize <1-${max}|1month>. In groups, mention this account.`
+  const before = message.timestamp
+  const since = command.kind === "month" ? previousMonth(before) : undefined
+  // One extra eligible row distinguishes an exactly-full month from an oversized month.
+  const limit = command.kind === "count" ? command.count : max + 1
+  const page = yield* driver.history(message, { limit, since })
+  const unique = new Map<string, ChatMessage>()
+  for (const item of page.messages) {
+    if (item.chatId !== message.chatId || item.threadId !== message.threadId || item.id === message.id ||
+        item.fromSelf || !item.text.trim() || !Number.isFinite(item.timestamp) ||
+        item.timestamp >= before || (since !== undefined && item.timestamp < since)) continue
+    unique.set(item.id, item)
+  }
+  if (command.kind === "month" && unique.size > max) return smallerRange
+  const eligible = [...unique.values()].sort((a, b) => a.timestamp - b.timestamp).slice(-limit)
+  const requested = since === undefined ? `last ${limit} eligible messages before ${new Date(before).toISOString()}` :
+    `${new Date(since).toISOString()} through ${new Date(before).toISOString()} (end exclusive)`
+  const coverage = { complete: page.complete, note: page.coverage ?? (page.complete ? "" : "Only available history was included.") }
+  const window = { requested, included: eligible.length }
+  if (!eligible.length) return JSON.stringify({ window, coverage, summary: null })
+  const records = eligible.map(({ timestamp, speaker, text }) => ({ time: new Date(timestamp).toISOString(), speaker, text }))
+  const transcript = JSON.stringify(records)
+  if (transcript.length > maxChars) return smallerRange
+  const summary = yield* provider.summarize(transcript)
+  return JSON.stringify({ window, coverage, summary })
+})
+
+export const runBot = Effect.fn("ChatSummarizer.run")(function*(driver: ChatDriver, provider: SummaryProvider, options: BotOptions = {}) {
+  const max = options.maxMessages ?? 500
   const maxChars = options.maxTranscriptChars ?? 60_000
-  let commandQueue: Promise<void> = Promise.resolve()
-  yield* driver.run((message) => {
-    if (message.fromSelf || message.historical) return
-    const key = `${message.chatId}\0${message.threadId}\0${message.id}`
-    if (seen.has(key)) return
-    seen.add(key)
-    if (seen.size > 20_000) seen.clear()
-    const command = parseCommand(message)
+  if (!Number.isSafeInteger(max) || max < 1 || max >= Number.MAX_SAFE_INTEGER || !Number.isSafeInteger(maxChars) || maxChars < 1) {
+    return yield* Effect.fail(new Error("Bot limits must be positive safe integers"))
+  }
+  const jobs = yield* Queue.make<Job, Cause.Done>({ capacity: 32, strategy: "dropping" })
+  const seen = new Set<string>()
+  const feed = driver.run((message) => {
+    const command = parseCommand(message, max)
     if (!command) return
-    const process = Effect.gen(function*() {
-      if (command === "usage") return yield* driver.reply(message, usage)
-      const limit = command.month ? maxMessages : Math.min(command.count!, maxMessages)
-      const before = message.timestamp
-      const start = command.month ? monthStart(before) : Number.NEGATIVE_INFINITY
-      const page = yield* driver.history(message, { limit, since: command.month ? start : undefined })
-      const boundary = start
-      const unique = new Map<string, ChatMessage>()
-      for (const item of page.messages) {
-        if (item.chatId !== message.chatId || item.threadId !== message.threadId || item.fromSelf || item.timestamp >= before || item.timestamp < boundary) continue
-        unique.set(item.id, item)
-      }
-      const allEligible = [...unique.values()].sort((a, b) => a.timestamp - b.timestamp || a.id.localeCompare(b.id))
-      const history = allEligible.slice(command.month ? -maxMessages : -limit)
-      const range = command.month ? `${new Date(start).toISOString()} through ${new Date(before).toISOString()} (end exclusive)` : `last ${command.count} eligible messages before ${new Date(before).toISOString()}`
-      if (history.length === 0) return yield* driver.reply(message, JSON.stringify({ window: { requested: range, included: 0 }, coverage: { complete: page.complete, note: page.coverage ?? "no eligible messages available" }, summary: null }))
-      const transcript = history.map((item) => `[${new Date(item.timestamp).toISOString()}] ${item.speaker}: ${item.text}`).join("\n")
-      if (transcript.length > maxChars) return yield* driver.reply(message, "That history window is too large to summarize safely. Try a smaller count or date range.")
-      const result = yield* provider.summarize(transcript).pipe(Effect.catch(() => Effect.fail(new Error("Summary provider failed"))))
-      const complete = page.complete && !(command.month && allEligible.length > maxMessages)
-      const text = JSON.stringify({
-        window: { requested: range, included: history.length },
-        coverage: { complete, note: complete ? "" : (page.coverage ?? "history could be incomplete or exceed the configured retrieval cap") },
-        summary: result
-      })
-      yield* driver.reply(message, text)
-    }).pipe(Effect.catch(() => driver.reply(message, "Unable to complete this summary request. Check local service configuration and try again.")))
-    commandQueue = commandQueue.then(() => Effect.runPromise(process)).catch(() => undefined)
-  })
+    const key = JSON.stringify([message.chatId, message.threadId, message.id])
+    if (seen.has(key) || !Queue.offerUnsafe(jobs, { message, command })) return
+    seen.add(key)
+    if (seen.size > 4096) seen.delete(seen.values().next().value!)
+  }).pipe(Effect.tap(() => Queue.end(jobs)))
+
+  const work = Stream.runForEach(Stream.fromQueue(jobs), (job) =>
+    report(driver, provider, job, max, maxChars).pipe(
+      Effect.catch(() => Effect.succeed(serviceFailure)),
+      // Do not retry sends blindly: a rejected send may already have reached the chat.
+      Effect.flatMap((text) => driver.reply(job.message, text)),
+      Effect.catch(() => Effect.logWarning("Could not deliver a chat summary reply"))
+    ))
+  // Finite feeds drain on success. A disconnect error or interruption cancels both sides.
+  yield* Effect.all([feed, work], { concurrency: 2, discard: true })
 })

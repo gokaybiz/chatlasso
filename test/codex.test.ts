@@ -25,19 +25,16 @@ test("Codex boundary takes only validated output-last-message JSON", async () =>
 test("offline feed-to-Codex-to-quoted-reply path completes with structured JSON", async () => {
   const value = { participants: [{ speaker: "Alice", contributions: ["shared plan"] }], events: ["plan shared"], discussions: [{ topic: "plan", points: ["ship Friday"], agreement: "agreed", disagreementOrUncertainty: "none" }] }
   const fixture = await fakeCli(JSON.stringify(value))
-  let notify!: (message: ChatMessage) => void
   let reply = ""
   const command: ChatMessage = { chatId: "chat", threadId: "chat", id: "command-1", timestamp: 10_000, speaker: "Alice", text: "/summarize 1", fromSelf: false, isDirect: true, mentionsSelf: false, historical: false }
   const history: ChatMessage = { ...command, id: "message-1", timestamp: 1_000, text: "We should ship Friday" }
   const driver: ChatDriver = {
-    run: (cb) => Effect.sync(() => { notify = cb }),
+    run: (emit) => Effect.sync(() => emit(command)),
     history: () => Effect.succeed({ messages: [history], complete: true }),
     reply: ({ id: quoted }, text) => Effect.sync(() => { reply = `${quoted}:${text}` })
   }
   try {
     await Effect.runPromise(runBot(driver, makeCodexProvider({ executable: fixture.script })))
-    notify(command)
-    for (let attempt = 0; attempt < 100 && reply.length === 0; attempt++) await new Promise((resolve) => setTimeout(resolve, 10))
     assert.ok(reply.startsWith("command-1:"))
     const output = JSON.parse(reply.slice("command-1:".length)) as { summary: { participants: Array<{ speaker: string; contributions: string[] }>; events: string[] } }
     assert.equal(output.summary.participants[0]?.speaker, "Alice")
@@ -47,7 +44,7 @@ test("offline feed-to-Codex-to-quoted-reply path completes with structured JSON"
 })
 
 test("Codex boundary rejects invalid final result", async () => {
-  const fixture = await fakeCli("{\\\"oops\\\":true}")
+  const fixture = await fakeCli(JSON.stringify({ participants: [], events: 42, discussions: [] }))
   try {
     await assert.rejects(Effect.runPromise(makeCodexProvider({ executable: fixture.script }).summarize("transcript")))
   } finally { await rm(fixture.dir, { recursive: true, force: true }) }
