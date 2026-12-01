@@ -53,9 +53,10 @@ test("only native PN/LID mentions address the linked account; captions and both 
   }
   assert.equal(candidate("@1111 /summarize 3",["1111@lid"]).mentionsSelf,false)
   assert.equal(candidate("@9999 /help",[]).mentionsSelf,false)
+  assert.equal(candidate("@9999 /ask 3 Neden?\n  Ne zaman?", [lid]).commandText, "/ask 3 Neden?\n  Ne zaman?")
   assert.equal(candidate("@99990 /summarize 3",[lid]).commandText,"@99990 /summarize 3")
   assert.equal(candidate("@9999 /summarize 3",[]).mentionsSelf,false)
-  for (const chat of ["status@broadcast","abc@newsletter","123@broadcast"]) assert.equal(messageFrom(raw("x",10,"x",chat),me,false),undefined)
+  for (const chat of [pn, lid, "status@broadcast","abc@newsletter","123@broadcast"]) assert.equal(messageFrom(raw("x",10,"x",chat),me,false),undefined)
   assert.equal(messageFrom({ ...mention(), message:{ viewOnceMessage:{ message:{ imageMessage:{caption:"private"} } } } },me,false),undefined)
 })
 
@@ -94,6 +95,41 @@ test("phone-code setup is optional; missing unattended auth fails without openin
     }, display(kind,value){ seen.push(kind+":"+value) }
   })
   await Effect.runPromise(driver.setup); assert.deepEqual(seen,["code:private-code"])
+})
+
+test("active and passive listeners require explicit group IDs before opening a profile", async t => {
+  const { root } = await profile(t)
+  for (const opts of [{}, { allowedChats: [pn] }, { allowedChats: [room, lid] }, { allowedChats: [room], allowAllChats: true }]) {
+    const driver = makeWhatsAppDriver({ stateDir: root, ...opts }, { connect() { throw Error("unexpected connection") } })
+    for (const effect of [driver.run(() => {}), driver.listenOnly!(() => {})]) {
+      await assert.rejects(Effect.runPromise(effect), /WHATSAPP_ALLOWED_CHATS/)
+    }
+  }
+  assert.deepEqual(await readdir(root), [])
+})
+
+test("only allowlisted groups enter the live feed or archive, including synced history", async t => {
+  const { root } = await profile(t, true), { sock, ev } = fakeSocket(me)
+  const stop = new AbortController(), seen: ChatMessage[] = []
+  const foreign = "765432@g.us"
+  const driver = makeWhatsAppDriver({ stateDir: root, allowedChats: [room] }, { connect() {
+    setImmediate(() => {
+      ev.emit("connection.update", { connection: "open" })
+      for (const chat of [room, pn, lid, foreign]) {
+        sync(ev, [raw("old", 100, "older fixture", chat)])
+        notify(ev, [raw("ask", 200, "/ask 50 neden ayse gruptan ayrildi", chat)])
+      }
+      stop.abort()
+    })
+    return sock
+  } })
+  await assert.rejects(Effect.runPromise(driver.run(m => seen.push(m)), { signal: stop.signal }))
+  assert.deepEqual(seen.map(m => [m.chatId, m.id, m.mentionsSelf]), [[room, "ask", false]])
+  const db = new HistoryStore(join(root, "account-default"), me.id)
+  try {
+    const count = (chat: string) => db.count({ ...seen[0]!, id: "after", timestamp: 300_000, chatId: chat }, { limit: 50 })
+    assert.deepEqual([room, pn, lid, foreign].map(count), [2, 0, 0, 0])
+  } finally { db.close() }
 })
 
 test("operator can discover group IDs after linking without opening a history database", async t => {

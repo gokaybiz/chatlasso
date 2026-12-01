@@ -35,6 +35,13 @@ test("--session-info resolves the active profile offline, without creating or re
   assert.deepEqual(await readdir(dir), ["creds.json"])
 })
 
+test("a legacy allow-all flag cannot activate WhatsApp, even with one listed group", async t => {
+  const cwd = await temp(t)
+  await assert.rejects(cli(cwd, [], { WHATSAPP_ALLOW_ALL: "1", WHATSAPP_ALLOWED_CHATS: "123456@g.us" }),
+    { code: 1, stderr: /WHATSAPP_ALLOW_ALL is no longer supported/ })
+  assert.deepEqual(await readdir(cwd), [])
+})
+
 test("CLI accepts a provider independently of its driver and never loads providers for passive commands", async t => {
   const cwd = await temp(t)
   const file = join(cwd, "provider.mjs")
@@ -46,6 +53,8 @@ test("CLI accepts a provider independently of its driver and never loads provide
   assert.doesNotMatch(stderr, /SQLite|WhatsApp/)
   const invalid = { ...env, CHAT_PROVIDER_MODULE: join(cwd, "broken.mjs") }
   await writeFile(invalid.CHAT_PROVIDER_MODULE, "export default { summarize: false }")
+  await assert.rejects(cli(cwd, [], invalid), { code: 1, stderr: /SummaryProvider/ })
+  await writeFile(invalid.CHAT_PROVIDER_MODULE, "export default { summarize() {}, answer: true }")
   await assert.rejects(cli(cwd, [], invalid), { code: 1, stderr: /SummaryProvider/ })
   const result = await cli(cwd, ["setup"], { ...invalid, CHAT_PROVIDER_MODULE: "./not-installed.mjs" })
   assert.match(result.stdout, /does not require interactive setup/)

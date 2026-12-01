@@ -1,17 +1,19 @@
 import { Effect } from "effect"
-import { DisconnectReason, jidNormalizedUser, useMultiFileAuthState, type BaileysEventMap, type WAMessage } from "@whiskeysockets/baileys"
+import { DisconnectReason, isJidGroup, jidNormalizedUser, useMultiFileAuthState, type BaileysEventMap, type WAMessage } from "@whiskeysockets/baileys"
 import qrcode from "qrcode-terminal"
 import { chmod, mkdir } from "node:fs/promises"
 import { whatsAppProfile } from "./whatsapp/profile.js"
 import { setTimeout as delay } from "node:timers/promises"
 import type { ChatDriver, ChatMessage } from "./core.js"
 import { HistoryStore, readHistory } from "./whatsapp/history.js"
-import { messageFrom, supportedChat } from "./whatsapp/messages.js"
+import { messageFrom } from "./whatsapp/messages.js"
 import { connect, type Socket } from "./whatsapp/socket.js"
 
 export interface WhatsAppOptions {
   readonly stateDir?: string
+  /** Exact WhatsApp group IDs. Direct chats are not supported. */
   readonly allowedChats?: readonly string[]
+  /** @deprecated Wildcard access is no longer supported; true prevents listener startup. */
   readonly allowAllChats?: boolean
   /** Optional alternative to a QR; international digits without '+' or separators. */
   readonly pairingPhone?: string
@@ -49,7 +51,7 @@ interface End { kind: "stop" | "retry" | "restart" | "fatal"; reason?: string }
 export function makeWhatsAppDriver(options: WhatsAppOptions = {}, overrides: Partial<Runtime> = {}): ChatDriver & { readonly setup: Effect.Effect<void, Error>; readonly listChats: Effect.Effect<Chats, Error> } {
   const runtime = { ...defaults, ...overrides }
   const allowed = new Set(options.allowedChats)
-  const permits = (chat: string) => supportedChat(chat) && (options.allowAllChats === true || allowed.has(chat))
+  const permits = (chat: string) => isJidGroup(chat) && allowed.has(chat)
   const { accountDir, authDir } = whatsAppProfile(options.stateDir)
   // The originating message object is the reply capability. No unbounded global raw-message cache.
   const receipts = new WeakMap<ChatMessage, { live: Live; raw: WAMessage }>()
@@ -68,7 +70,12 @@ export function makeWhatsAppDriver(options: WhatsAppOptions = {}, overrides: Par
     const setup = mode === "setup"
     const phone = setup ? options.pairingPhone : undefined
     if (phone !== undefined && !/^[1-9]\d{6,14}$/.test(phone)) throw new Error("Pairing requires setup and an international phone number (digits only)")
-    if ((mode === "start" || mode === "listen-only") && !options.allowAllChats && !allowed.size) throw new Error("No WhatsApp chats authorized")
+    if (mode === "start" || mode === "listen-only") {
+      if (options.allowAllChats) throw new Error("WHATSAPP_ALLOW_ALL is no longer supported. Configure exact group IDs in WHATSAPP_ALLOWED_CHATS.")
+      if (!allowed.size || [...allowed].some(id => !isJidGroup(id))) {
+        throw new Error("WHATSAPP_ALLOWED_CHATS must contain only explicit WhatsApp group IDs (@g.us).")
+      }
+    }
     await mkdir(accountDir, { recursive: true, mode: 0o700 })
     await chmod(accountDir, 0o700)
     await mkdir(authDir, { recursive: true, mode: 0o700 })

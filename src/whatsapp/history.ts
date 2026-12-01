@@ -4,7 +4,6 @@ import { join } from "node:path"
 import { DatabaseSync, type StatementSync } from "node:sqlite"
 import { jidNormalizedUser, type BaileysEventMap, type WAMessageKey } from "@whiskeysockets/baileys"
 import type { ChatMessage, HistoryPage, HistoryQuery } from "../core.js"
-import { directChat } from "./messages.js"
 import type { Socket } from "./socket.js"
 
 interface Anchor { key: WAMessageKey; timestamp: number }
@@ -47,7 +46,7 @@ export class HistoryStore {
   select(m: ChatMessage, query: HistoryQuery): ChatMessage[] {
     return this.newest.all(...this.bounds(m, query)).reverse().map(row => ({
       chatId: m.chatId, threadId: m.chatId, timestamp: Number(row.ts), sequence: Number(row.seq), id: String(row.id),
-      speaker: String(row.speaker), text: String(row.body), historical: true, isDirect: directChat(m.chatId), mentionsSelf: false, fromSelf: false
+      speaker: String(row.speaker), text: String(row.body), historical: true, isDirect: m.isDirect, mentionsSelf: false, fromSelf: false
     }))
   }
   anchor(m: ChatMessage, fallback: WAMessageKey): Anchor {

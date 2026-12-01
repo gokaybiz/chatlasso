@@ -16,11 +16,11 @@ const help = `Chat Summarizer — default driver: WhatsApp (Baileys)
   npm run demo            exercise a sample feed without credentials
 
 Use CHAT_DRIVER_MODULE or CHAT_PROVIDER_MODULE for a trusted local default export (ChatDriver or SummaryProvider).
-For WhatsApp, use WHATSAPP_ALLOWED_CHATS (comma-separated chat JIDs) or explicitly WHATSAPP_ALLOW_ALL=1 before listening.
+Set WHATSAPP_ALLOWED_CHATS to comma-separated group IDs (@g.us). DMs and unlisted groups are ignored.
 Use WHATSAPP_PAIRING_PHONE during setup for phone-code linking instead of QR (international digits only).
 State: ~/.chat-summarizer/account-default/; override the parent directory with CHAT_SUMMARIZER_STATE_DIR.
 Codex CLI must be installed and logged in. Default: gpt-6-luna, medium reasoning (CODEX_MODEL/CODEX_BIN overrides).
-Chat commands: /help, /summarize 50 or /summarize 1month. In groups, natively mention the linked account; /help shows examples.`
+Commands in allowed groups: /help, /summarize 50, /summarize 1month, /ask 50 <question>. No mention needed.`
 
 function isDriver(value: unknown): value is ChatDriver {
   return Predicate.isObject(value) && Predicate.isFunction(value.run) && Predicate.isFunction(value.history) &&
@@ -38,7 +38,6 @@ async function selectDriver(mode: "setup" | "start" | "list"): Promise<ChatDrive
   }
   const allowAllChats = process.env.WHATSAPP_ALLOW_ALL === "1"
   const allowedChats = (process.env.WHATSAPP_ALLOWED_CHATS ?? "").split(",").map(x => x.trim()).filter(Boolean)
-  if (mode === "start" && !allowAllChats && !allowedChats.length) throw new Error("Configure WHATSAPP_ALLOWED_CHATS or explicitly set WHATSAPP_ALLOW_ALL=1.")
   if (mode !== "start" && !process.stdout.isTTY) throw new Error("Run setup or chat discovery in a private interactive terminal, not a redirected log.")
   const { makeWhatsAppDriver } = await import("./whatsapp.js")
   return makeWhatsAppDriver({ allowAllChats, allowedChats, stateDir: process.env.CHAT_SUMMARIZER_STATE_DIR,
@@ -47,7 +46,8 @@ async function selectDriver(mode: "setup" | "start" | "list"): Promise<ChatDrive
 
 function isProvider(value: unknown): value is SummaryProvider {
   return Predicate.isObject(value) && Predicate.isFunction(value.summarize) &&
-    (value.merge === undefined || Predicate.isFunction(value.merge))
+    (value.merge === undefined || Predicate.isFunction(value.merge)) &&
+    (value.answer === undefined || Predicate.isFunction(value.answer))
 }
 
 async function selectProvider(): Promise<SummaryProvider> {
@@ -55,7 +55,7 @@ async function selectProvider(): Promise<SummaryProvider> {
   if (!modulePath) return makeCodexProvider({ model: process.env.CODEX_MODEL })
   const provider: unknown = (await import(pathToFileURL(resolve(modulePath)).href)).default
   if (!isProvider(provider)) {
-    throw new Error("CHAT_PROVIDER_MODULE must default-export a SummaryProvider with a summarize method.")
+    throw new Error("CHAT_PROVIDER_MODULE must export a default SummaryProvider: summarize is required; merge and answer must be methods if provided.")
   }
   return provider
 }
