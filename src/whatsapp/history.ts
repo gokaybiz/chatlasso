@@ -26,16 +26,24 @@ export class HistoryStore {
         speaker TEXT NOT NULL, body TEXT NOT NULL, PRIMARY KEY(chat,id));
       CREATE INDEX IF NOT EXISTS chat_time ON messages(chat,ts);`)
     this.insert = this.db.prepare("INSERT OR IGNORE INTO messages VALUES(?,?,?,?,?)")
-    const prior = "chat=? AND (ts<? OR (ts=? AND rowid<?))"
+    // Empty bodies are ID receipts, not chat history (including for pagination anchors).
+    const prior = "chat=? AND (ts<? OR (ts=? AND rowid<?)) AND body<>''"
     const eligible = `${prior} AND ts>=? AND id<>?`
     this.newest = this.db.prepare(`SELECT rowid AS seq,id,ts,speaker,body FROM messages WHERE ${eligible}
       ORDER BY ts DESC,rowid DESC LIMIT ?`)
     this.countMatching = this.db.prepare(`SELECT count(*) AS n FROM (SELECT 1 FROM messages WHERE ${eligible} LIMIT ?)`)
     this.oldest = this.db.prepare(`SELECT ts,id FROM messages WHERE ${prior} ORDER BY ts,rowid LIMIT 1`)
   }
-  remember(m: ChatMessage) {
-    const { changes, lastInsertRowid } = this.insert.run(m.chatId, m.id, m.timestamp, m.speaker, m.text)
+  private insertOnce(chatId: string, id: string, timestamp: number, speaker: string, body: string) {
+    const { changes, lastInsertRowid } = this.insert.run(chatId, id, timestamp, speaker, body)
     return changes === 1 ? Number(lastInsertRowid) : undefined
+  }
+  remember(m: ChatMessage) {
+    return this.insertOnce(m.chatId, m.id, m.timestamp, m.speaker, m.text)
+  }
+  /** Reserve a message ID in arrival order without retaining its speaker or text. */
+  reserveId(chatId: string, id: string, timestamp: number) {
+    return this.insertOnce(chatId, id, timestamp, "", "")
   }
   private bounds(m: ChatMessage, { since = 0, limit }: HistoryQuery) {
     return [m.chatId, m.timestamp, m.timestamp, m.sequence ?? 0, since, m.id, limit] as const

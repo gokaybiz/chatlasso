@@ -10,7 +10,7 @@ export interface Socket {
   groupFetchAllParticipating(): Promise<Record<string, { id: string; subject: string }>>
   readonly fetchMessageHistory: WASocket["fetchMessageHistory"]
   readonly requestPairingCode: WASocket["requestPairingCode"]
-  sendMessage(chat: string, content: { text: string; linkPreview: null }, options: { quoted: WAMessage }): Promise<unknown>
+  sendMessage(chat: string, content: { text: string; linkPreview: null }, options: { quoted: WAMessage; messageId: string }): Promise<unknown>
   end(reason: Error | undefined): Promise<void>
 }
 export function connect(auth: AuthenticationState, listenOnly = false): Socket {

@@ -1,5 +1,5 @@
 import { Effect } from "effect"
-import { DisconnectReason, isJidGroup, jidNormalizedUser, useMultiFileAuthState, type BaileysEventMap, type WAMessage } from "@whiskeysockets/baileys"
+import { DisconnectReason, generateMessageIDV2, isJidGroup, jidNormalizedUser, useMultiFileAuthState, type BaileysEventMap, type WAMessage } from "@whiskeysockets/baileys"
 import qrcode from "qrcode-terminal"
 import { chmod, mkdir } from "node:fs/promises"
 import { whatsAppProfile } from "./whatsapp/profile.js"
@@ -115,9 +115,10 @@ export function makeWhatsAppDriver(options: WhatsAppOptions = {}, overrides: Par
               if (!raw.key.remoteJid || !permits(raw.key.remoteJid)) continue
               const message = messageFrom(raw, me, historical || !opened)
               if (!message) continue
-              const sequence = live.store.remember(message)
+              const sequence = message.fromSelf ? live.store.reserveId(message.chatId, message.id, message.timestamp) : live.store.remember(message)
               if (sequence === undefined || message.historical) continue
-              const event = { ...message, sequence }
+              // Only now is a live account-sent command known not to be a reply we reserved.
+              const event: ChatMessage = { ...message, sequence, selfOrigin: message.fromSelf ? "operator" : undefined }
               receipts.set(event, { raw, live })
               emit(event)
             }
@@ -207,7 +208,10 @@ export function makeWhatsAppDriver(options: WhatsAppOptions = {}, overrides: Par
     reply: (request, text) => Effect.tryPromise({
       try: async () => {
         const { raw, live } = receipt(request)
-        await live.socket.sendMessage(request.chatId, { text, linkPreview: null }, { quoted: raw })
+        const messageId = generateMessageIDV2(live.socket.user?.id)
+        // Reserve before send: an echo can beat its acknowledgement, or the acknowledgement can be lost.
+        if (live.store.reserveId(request.chatId, messageId, Date.now()) === undefined) throw new Error("WhatsApp reply ID reservation failed")
+        await live.socket.sendMessage(request.chatId, { text, linkPreview: null }, { quoted: raw, messageId })
       }, catch: () => new Error("WhatsApp reply unavailable")
     })
   }

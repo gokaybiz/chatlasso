@@ -273,6 +273,20 @@ test("/ask handles not-found, empty windows, limits, unsupported plugins and inv
   assert.match(oversized.replies[0]!.text, /too large to check safely/); assert.equal(calls, 1)
 })
 
+test("only explicitly operator-originated live group commands are accepted from the linked identity", async () => {
+  const accepted = cmd({ fromSelf: true, selfOrigin: "operator", text: "/help" })
+  const ignored = [
+    cmd({ id: "unknown", fromSelf: true, text: "/help" }),
+    cmd({ id: "bot", fromSelf: true, selfOrigin: "bot", text: "/help" }),
+    cmd({ id: "misflagged", fromSelf: false, selfOrigin: "bot", text: "/help" }),
+    cmd({ id: "history", fromSelf: true, selfOrigin: "operator", historical: true, text: "/help" }),
+    cmd({ id: "direct", fromSelf: true, selfOrigin: "operator", isDirect: true, text: "/help" })
+  ]
+  const { replies } = await check([accepted, ...ignored], { complete: true, messages: [] })
+  assert.equal(replies.length, 1)
+  assert.equal(replies[0]!.request, accepted)
+})
+
 test("direct messages are ignored even with a verified mention", async () => {
   const request = cmd({ isDirect:true, mentionsSelf:true, commandText:"/ask 1 why", text:"@bot /ask 1 why" })
   const result = await check([request], { complete:true, messages:[entry("a",1,"secret")] }, undefined, { summarize: () => Effect.die("not called"), answer: () => Effect.die("not called") })

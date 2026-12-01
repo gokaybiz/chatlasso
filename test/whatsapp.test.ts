@@ -44,6 +44,18 @@ async function profile(t: TestContext, linked = false) {
   return { root, authDir }
 }
 
+test("account slash commands preserve fromMe for origin checks; non-commands and DMs stay excluded", () => {
+  const command: WAMessage = { ...raw("operator", 10, "/help"), key: { remoteJid: room, id: "operator", fromMe: true } }
+  const parsed = messageFrom(command, me, false)!
+  assert.equal(parsed.fromSelf, true)
+  assert.equal(parsed.selfOrigin, undefined) // Normalization alone cannot distinguish the owner from a bot echo.
+  assert.equal(parsed.text, "/help")
+  assert.equal(messageFrom({ ...command, key: { ...command.key, id: "old" } }, me, true)?.historical, true)
+  const nonCommand: WAMessage = { ...command, message: { conversation: "ordinary self text" } }
+  assert.equal(messageFrom(nonCommand, me, false), undefined)
+  assert.equal(messageFrom({ ...command, key: { ...command.key, remoteJid: pn } }, me, false), undefined)
+})
+
 test("only native PN/LID mentions address the linked account; captions and both token positions work", () => {
   const candidate = (text: string, mentionedJid: string[]) => messageFrom({ ...mention(),
     message: { documentWithCaptionMessage: { message: { documentMessage: { caption:text, contextInfo:{ mentionedJid } } } } }
@@ -201,6 +213,50 @@ test("addressed /help uses the real adapter sendMessage with native quote and no
   assert.equal(ev.listenerCount("messages.upsert"), 0)
 })
 
+test("manual self commands work while synchronously echoed slash replies are suppressed durably", { timeout: 5000 }, async t => {
+  const { root } = await profile(t, true), stop = new AbortController()
+  const { sock, ev } = fakeSocket(me)
+  const owner = (id: string): WAMessage => ({ ...raw(id, 300, "/help"), key: { remoteJid: room, id, fromMe: true } })
+  const sent: Parameters<Socket["sendMessage"]>[] = [], echoes: WAMessage[] = []
+  sock.sendMessage = async (...args) => {
+    sent.push(args)
+    if (sent.length > 2) { stop.abort(); return } // Make a regression fail promptly, not spin.
+    const [chat, content, options] = args
+    const echo = generateWAMessageFromContent(chat, { extendedTextMessage: { text: content.text } }, { userJid: me.id, ...options })
+    echoes.push(echo)
+    notify(ev, [echo, { ...echo, key: { ...echo.key, fromMe: false } }]) // Both arrive before send resolves.
+    if (sent.length === 1) setImmediate(() => notify(ev, [owner("H2")]))
+    else { setImmediate(() => stop.abort()); throw Error("synthetic acknowledgement lost") }
+  }
+  const driver = makeWhatsAppDriver({ stateDir: root, allowedChats: [room] }, { connect() {
+    setImmediate(() => { ev.emit("connection.update", { connection: "open" }); notify(ev, [owner("H1"), owner("H1")]) })
+    return sock
+  } })
+  // Deliberately send an actual, executable command using the production adapter's reply method.
+  const slashReplies = { ...driver, reply: (request: ChatMessage) => driver.reply(request, "/help") }
+  await assert.rejects(Effect.runPromise(runBot(slashReplies, { summarize: () => Effect.die("unexpected summary") }),
+    { signal: AbortSignal.any([stop.signal, t.signal]) }))
+  assert.deepEqual(sent.map(([, content, opts]) => [content.text, opts.quoted.key.id]), [["/help", "H1"], ["/help", "H2"]])
+  assert.deepEqual(echoes.map(m => m.key.id), sent.map(([, , opts]) => opts.messageId))
+  assert.ok(sent.every(([, , opts]) => !!opts.messageId))
+  assert.notEqual(sent[0]![2].messageId, sent[1]![2].messageId)
+
+  const restart = makeWhatsAppDriver({ stateDir: root, allowedChats: [room] }, { connect() {
+    const { sock: reopened, ev: bus } = fakeSocket(me)
+    setImmediate(() => {
+      notify(bus, [owner("pre-open")]); bus.emit("connection.update", { connection: "open" })
+      sync(bus, [owner("sync")]); bus.emit("messages.upsert", { type: "append", messages: [owner("append")] })
+      notify(bus, [...echoes, ...echoes.map(m => ({ ...m, key: { ...m.key, fromMe: false } })),
+        ...["pre-open", "sync", "append", "H1", "H2", "H3", "H3"].map(owner)])
+      close(bus, DisconnectReason.connectionReplaced)
+    })
+    return reopened
+  } })
+  const delivered: ChatMessage[] = []
+  await assert.rejects(Effect.runPromise(restart.run(m => delivered.push(m))), /replaced/)
+  assert.deepEqual(delivered.map(m => [m.id, m.fromSelf, m.selfOrigin]), [["H3", true, "operator"]])
+})
+
 test("bare /ask posts one quoted fallback or grounded answer in its allowed group", { timeout: 5000 }, async t => {
   const { root } = await profile(t, true), { sock, ev } = fakeSocket(me), stop = new AbortController()
   const question = "neden ayse gruptan ayrildi", command = `/ask 50 ${question}`
@@ -280,6 +336,28 @@ test("real adapter: sync/notify, correlated older page, duplicate suppression an
   let delivered=0
   const restart=makeWhatsAppDriver({ stateDir:root,allowedChats:[room] },{connect(){ const {sock,ev}=fakeSocket(me);setImmediate(()=>{ev.emit("connection.update",{connection:"open"});notify(ev,[request]);close(ev,DisconnectReason.connectionReplaced)});return sock }})
   await assert.rejects(Effect.runPromise(restart.run(()=>delivered++)),/replaced/);assert.equal(delivered,0)
+})
+
+test("durable receipts share row order but never become transcript text or older anchors", async t => {
+  const { root } = await profile(t)
+  const store = new HistoryStore(root, me.id)
+  t.after(() => store.close())
+  const first = messageFrom(raw("before", 100, "before receipt"), me, false)!
+  const last = messageFrom(raw("after", 100, "after receipt"), me, false)!
+  assert.ok(store.reserveId(room, "older-bot-reply", 50_000))
+  assert.ok(store.remember(first))
+  const receiptSequence = store.reserveId(room, "reserved", 100_000)
+  assert.ok(receiptSequence)
+  assert.equal(store.reserveId(room, "reserved", 100_000), undefined)
+  assert.ok(store.remember(last))
+  const request = messageFrom(raw("request", 200, "request"), me, false)!
+  const rows = store.select(request, { limit: 10 })
+  assert.deepEqual(rows.map(row => row.text), ["before receipt", "after receipt"])
+  assert.deepEqual(rows.map(row => row.sequence), [receiptSequence! - 1, receiptSequence! + 1])
+  const atCommand = { ...request, id: "reserved", timestamp: 100_000, sequence: receiptSequence }
+  assert.deepEqual(store.select(atCommand, { limit: 10 }).map(m => m.id), ["before"])
+  assert.equal(store.count(request, { limit: 10 }), 2)
+  assert.equal(store.anchor(request, { remoteJid: room, id: "fallback", fromMe: false }).key.id, "before")
 })
 
 test("month pagination seeds from request, stops at lower bound; unknown response ID cannot advance the request", async t => {

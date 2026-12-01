@@ -23,6 +23,8 @@ export interface ChatMessage {
   readonly speaker: string
   readonly text: string
   readonly fromSelf: boolean
+  /** Set "operator" only after the driver has ruled out its own automated sends by ID. */
+  readonly selfOrigin?: "operator" | "bot"
   readonly isDirect: boolean
   /** Only true for a platform-verified mention of the authenticated identity. */
   readonly mentionsSelf: boolean
@@ -76,7 +78,7 @@ function countArg(arg: string | undefined, max: number) {
   return Number.isSafeInteger(n) && n > 0 && n <= max ? n : undefined
 }
 const parseCommand = (message: ChatMessage, max: number): Command | undefined => {
-  if (message.fromSelf || message.historical || message.isDirect) return
+  if (message.historical || message.isDirect || message.selfOrigin === "bot" || (message.fromSelf && message.selfOrigin !== "operator")) return
   const text = (message.mentionsSelf ? message.commandText ?? message.text : message.text).trim()
   if (/^\/help$/i.test(text)) return { kind: "usage" }
   if (/^\/ask(?:\s|$)/i.test(text)) {
@@ -123,7 +125,7 @@ const report = Effect.fn("ChatSummarizer.report")(function*(
   const unique = new Map<string, ChatMessage>()
   for (const item of page.messages) {
     if (item.isDirect || item.chatId !== message.chatId || item.threadId !== message.threadId || item.id === message.id ||
-        item.fromSelf || !item.text.trim() || !Number.isFinite(item.timestamp) ||
+        item.fromSelf || item.selfOrigin === "bot" || !item.text.trim() || !Number.isFinite(item.timestamp) ||
         item.timestamp > before || (item.timestamp === before && !(item.sequence !== undefined &&
           message.sequence !== undefined && item.sequence < message.sequence)) || (since !== undefined && item.timestamp < since)) continue
     unique.set(item.id, item)

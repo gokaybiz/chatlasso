@@ -6,8 +6,9 @@ import type { ChatMessage } from "../core.js"
 
 export function messageFrom(raw: WAMessage, me: Contact, historical: boolean): ChatMessage | undefined {
   const { remoteJid: chatId, id, fromMe } = raw.key
+  const isSelf = fromMe === true
   const timestamp = Number(raw.messageTimestamp) * 1000
-  if (!id || !chatId || fromMe || !isJidGroup(chatId) || !Number.isSafeInteger(timestamp) || timestamp <= 0) return
+  if (!id || !chatId || !isJidGroup(chatId) || !Number.isSafeInteger(timestamp) || timestamp <= 0) return
   const outer = raw.message
   if (!outer || outer.ephemeralMessage || outer.viewOnceMessage || outer.viewOnceMessageV2 || outer.viewOnceMessageV2Extension || outer.editedMessage) return
   const content = normalizeMessageContent(outer)
@@ -20,12 +21,13 @@ export function messageFrom(raw: WAMessage, me: Contact, historical: boolean): C
   const aliases = new Set([me.id, me.lid, me.phoneNumber].filter((jid): jid is string => !!jid).map(jidNormalizedUser))
   const mentionsSelf = payload?.contextInfo?.mentionedJid?.some(jid => aliases.has(jidNormalizedUser(jid))) ?? false
   const selfTokens = new Set([...aliases].map(jid => "@" + jidDecode(jid)?.user))
-  const sender = raw.key.participant ?? raw.participant ?? chatId
+  const commandText = mentionsSelf ? text.replace(/\S+/g, word => selfTokens.has(word) ? "" : word).trim() : undefined
+  if (isSelf && !(commandText ?? text).trimStart().startsWith("/")) return
+  const sender = isSelf ? me.id : raw.key.participant ?? raw.participant ?? chatId
   const tag = createHash("sha256").update(chatId + "\0" + jidNormalizedUser(sender)).digest("hex").slice(0, 8)
   return {
-    chatId, threadId: chatId, id, timestamp, fromSelf: false, historical, text,
+    chatId, threadId: chatId, id, timestamp, fromSelf: isSelf, historical, text,
     speaker: (raw.pushName?.trim() || "Participant") + " [" + tag + "]",
-    isDirect: false, mentionsSelf,
-    commandText: mentionsSelf ? text.replace(/\S+/g, word => selfTokens.has(word) ? "" : word).trim() : undefined
+    isDirect: false, mentionsSelf, commandText
   }
 }
