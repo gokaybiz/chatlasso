@@ -1,4 +1,5 @@
 import { Cause, Effect, Queue, Schema, Stream } from "effect"
+import { summarizeRecords } from "./summary-batches.js"
 
 export const SummarySchema = Schema.Struct({
   participants: Schema.Array(Schema.Struct({ speaker: Schema.String, contributions: Schema.Array(Schema.String) })),
@@ -115,52 +116,8 @@ const report = Effect.fn("ChatSummarizer.report")(function*(
   const window = { requested, included: eligible.length }
   if (!eligible.length) return JSON.stringify({ window, coverage, summary: null })
   const records = eligible.map(({ timestamp, speaker, text }) => ({ time: new Date(timestamp).toISOString(), speaker, text }))
-  const encoded = records.map((record) => JSON.stringify(record))
-  const batches: string[] = []
-  let batch: string[] = []
-  let batchChars = 2
-  for (const record of encoded) {
-    const nextChars = batchChars + record.length + (batch.length ? 1 : 0)
-    if (nextChars > maxChars) {
-      if (!batch.length) return smallerRange
-      batches.push(`[${batch.join(",")}]`)
-      batch = []
-      batchChars = 2
-      if (record.length + 2 > maxChars) return smallerRange
-    }
-    batch.push(record)
-    batchChars += record.length + (batch.length > 1 ? 1 : 0)
-  }
-  if (batch.length) batches.push(`[${batch.join(",")}]`)
-  if (batches.length > 16) return smallerRange
-  if (batches.length === 1) {
-    const summary = yield* provider.summarize(batches[0]!)
-    return JSON.stringify({ window, coverage, summary })
-  }
-  if (!provider.merge) return smallerRange
-  let summaries: Summary[] = []
-  for (const transcript of batches) summaries.push(yield* provider.summarize(transcript))
-  let calls = batches.length
-  while (summaries.length > 1) {
-    const groups: Summary[][] = []
-    let group: Summary[] = []
-    for (const summary of summaries) {
-      const candidate = [...group, summary]
-      if (JSON.stringify(candidate).length > maxChars) {
-        if (group.length < 2) return smallerRange
-        groups.push(group)
-        group = [summary]
-        if (JSON.stringify(group).length > maxChars) return smallerRange
-      } else group = candidate
-    }
-    if (group.length) groups.push(group)
-    if (groups.length === summaries.length || calls + groups.length > 16) return smallerRange
-    const merged: Summary[] = []
-    for (const items of groups) merged.push(yield* provider.merge(items))
-    calls += groups.length
-    summaries = merged
-  }
-  return JSON.stringify({ window, coverage, summary: summaries[0] })
+  const summary = yield* summarizeRecords(records, provider, maxChars)
+  return summary === undefined ? smallerRange : JSON.stringify({ window, coverage, summary })
 })
 
 export const runBot = Effect.fn("ChatSummarizer.run")(function*(driver: ChatDriver, provider: SummaryProvider, options: BotOptions = {}) {

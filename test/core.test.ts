@@ -123,6 +123,33 @@ test("small transcripts retain the single-call path and bounded unsupported or f
   assert.match(hard.replies[0]!.text, /too large to summarize safely/)
 })
 
+test("the 16-call budget includes final synthesis; impossible jobs make zero calls", async () => {
+  let calls = 0
+  const provider: SummaryProvider = {
+    summarize: () => Effect.sync(() => { calls++; return { participants: [], events: [], discussions: [] } }),
+    merge: () => Effect.sync(() => { calls++; return { participants: [], events: ["done"], discussions: [] } })
+  }
+  // One record per batch, but all 15 intermediate summaries fit in one final call.
+  const rows = Array.from({ length: 16 }, (_, i) => entry(String(i), i + 1, "x".repeat(600)))
+  const run = (messages: ChatMessage[]) => check([cmd({ text: "/summarize 16" })], { complete: true, messages }, { maxTranscriptChars: 1000 }, provider)
+  assert.match((await run(rows)).replies[0].text, /smaller message count/)
+  assert.equal(calls, 0)
+  assert.equal(JSON.parse((await run(rows.slice(1))).replies[0].text).window.included, 15)
+  assert.equal(calls, 16)
+})
+
+test("a failed middle batch does not send a partial result or invoke subsequent stages", async () => {
+  const messages = Array.from({ length: 4 }, (_, i) => entry(String(i), i + 1, "x".repeat(260)))
+  let calls = 0
+  const provider: SummaryProvider = {
+    summarize: () => ++calls === 2 ? Effect.fail(new Error("sensitive diagnostic")) : Effect.succeed({ participants: [], events: [], discussions: [] }),
+    merge: () => Effect.die("must not merge after failure")
+  }
+  const { replies } = await check([cmd({ text: "/summarize 4" })], { complete: true, messages }, { maxTranscriptChars: 400 }, provider)
+  assert.equal(calls, 2); assert.equal(replies.length, 1)
+  assert.match(replies[0].text, /couldn't retrieve or summarize/); assert.doesNotMatch(replies[0].text, /diagnostic/)
+})
+
 test("group requires native mention; ignore replay, echoes and unrelated commands. Empty history skips model", async () => {
   const group = cmd({ isDirect:false, text:"@bot /summarize 1" })
   const mention = { ...group, mentionsSelf:true, commandText:"/summarize 1" }

@@ -53,7 +53,7 @@ const invoke = (dir: string, executable: string, model: string, input: string, t
     return Effect.promise(async () => { stop(); await closed })
   })
 
-const runSummary = (options: CodexOptions, name: string, instruction: string, input: string) => Effect.fn(`Codex.${name}`)(function*() {
+const operation = (options: CodexOptions, name: string, instruction: string) => Effect.fn(`Codex.${name}`)(function*(input: string) {
   if (input.length > (options.maxInputChars ?? 60_000)) return yield* Effect.fail(new Error("Transcript exceeds safe limit"))
   return yield* Effect.acquireUseRelease(
     Effect.tryPromise(() => mkdtemp(join(tmpdir(), "chat-summary-"))), // mkdtemp creates mode 0700
@@ -72,7 +72,10 @@ const runSummary = (options: CodexOptions, name: string, instruction: string, in
   )
 })
 
-export const makeCodexProvider = (options: CodexOptions = {}): SummaryProvider => ({
-  summarize: (transcript) => runSummary(options, "summarize", prompt, transcript)(),
-  merge: (summaries) => runSummary(options, "merge", mergePrompt, JSON.stringify(summaries))()
-})
+export function makeCodexProvider(options: CodexOptions = {}): SummaryProvider {
+  const merge = operation(options, "merge", mergePrompt)
+  return {
+    summarize: operation(options, "summarize", prompt),
+    merge: summaries => merge(JSON.stringify(summaries))
+  }
+}
