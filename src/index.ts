@@ -9,6 +9,7 @@ export * from "./codex.js"
 
 const help = `Chat Summarizer — default driver: WhatsApp (Baileys)
   npm start -- --setup    link once in a private terminal; exits after a successful connection
+  npm start -- --list-chats  show linked group names and IDs privately, without reading chat history
   npm start               listen using the saved account
   npm run demo            exercise a sample feed without credentials
 
@@ -21,10 +22,11 @@ Commands: /summarize 50 or /summarize 1month. In groups, natively mention the li
 
 function isDriver(value: unknown): value is ChatDriver {
   return Predicate.isObject(value) && Predicate.isFunction(value.run) && Predicate.isFunction(value.history) &&
-    Predicate.isFunction(value.reply) && (value.setup === undefined || Effect.isEffect(value.setup))
+    Predicate.isFunction(value.reply) && (value.setup === undefined || Effect.isEffect(value.setup)) &&
+    (value.listChats === undefined || Effect.isEffect(value.listChats))
 }
 
-async function selectDriver(setup: boolean): Promise<ChatDriver> {
+async function selectDriver(mode: "setup" | "start" | "list"): Promise<ChatDriver> {
   const modulePath = process.env.CHAT_DRIVER_MODULE
   if (modulePath) {
     const driver: unknown = (await import(pathToFileURL(resolve(modulePath)).href)).default
@@ -33,8 +35,8 @@ async function selectDriver(setup: boolean): Promise<ChatDriver> {
   }
   const allowAllChats = process.env.WHATSAPP_ALLOW_ALL === "1"
   const allowedChats = (process.env.WHATSAPP_ALLOWED_CHATS ?? "").split(",").map(x => x.trim()).filter(Boolean)
-  if (!setup && !allowAllChats && !allowedChats.length) throw new Error("Configure WHATSAPP_ALLOWED_CHATS or explicitly set WHATSAPP_ALLOW_ALL=1.")
-  if (setup && !process.stdout.isTTY) throw new Error("Run setup in a private interactive terminal, not a redirected log.")
+  if (mode === "start" && !allowAllChats && !allowedChats.length) throw new Error("Configure WHATSAPP_ALLOWED_CHATS or explicitly set WHATSAPP_ALLOW_ALL=1.")
+  if (mode !== "start" && !process.stdout.isTTY) throw new Error("Run setup or chat discovery in a private interactive terminal, not a redirected log.")
   const { makeWhatsAppDriver } = await import("./whatsapp.js")
   return makeWhatsAppDriver({ allowAllChats, allowedChats, stateDir: process.env.CHAT_SUMMARIZER_STATE_DIR,
     pairingPhone: process.env.WHATSAPP_PAIRING_PHONE })
@@ -42,18 +44,26 @@ async function selectDriver(setup: boolean): Promise<ChatDriver> {
 
 export async function main(args = process.argv.slice(2)): Promise<void> {
   if (args.length === 1 && ["--help", "-h", "help"].includes(args[0])) { console.log(help); return }
-  const setup = args.length === 1 && ["--setup", "setup"].includes(args[0])
-  if (args.length && !setup && !(args.length === 1 && args[0] === "start")) throw new Error("Unknown arguments. See --help.")
-  const driver = await selectDriver(setup)
-  if (setup && !driver.setup) { console.log("This driver does not require interactive setup."); return }
+  const arg = args[0] ?? "start"
+  if (args.length > 1 || !["start", "setup", "--setup", "--list-chats"].includes(arg)) throw new Error("Unknown arguments. See --help.")
+  const mode = arg === "start" ? "start" : arg === "--list-chats" ? "list" : "setup"
+  const driver = await selectDriver(mode)
+  if (mode === "list" && !driver.listChats) throw new Error("This driver does not provide chat discovery.")
   const stop = new AbortController()
   const onSignal = () => stop.abort()
   process.once("SIGINT", onSignal)
   process.once("SIGTERM", onSignal)
   try {
-    const program = setup ? driver.setup! : runBot(driver, makeCodexProvider({ model: process.env.CODEX_MODEL }))
-    await Effect.runPromise(program, { signal: stop.signal })
-    if (setup && !stop.signal.aborted) console.log("Driver setup complete. Configure the authorized chats, then run npm start.")
+    if (mode === "list" && driver.listChats) {
+      const chats = await Effect.runPromise(driver.listChats, { signal: stop.signal })
+      console.log(JSON.stringify(chats, null, 2))
+    } else if (mode === "setup") {
+      if (!driver.setup) { console.log("This driver does not require interactive setup."); return }
+      await Effect.runPromise(driver.setup, { signal: stop.signal })
+      if (!stop.signal.aborted) console.log("Driver setup complete. Configure the authorized chats, then run npm start.")
+    } else {
+      await Effect.runPromise(runBot(driver, makeCodexProvider({ model: process.env.CODEX_MODEL })), { signal: stop.signal })
+    }
   } catch (error) { if (!stop.signal.aborted) throw error } finally {
     process.off("SIGINT", onSignal)
     process.off("SIGTERM", onSignal)

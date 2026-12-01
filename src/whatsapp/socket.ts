@@ -7,6 +7,7 @@ import makeWASocket, {
 export interface Socket {
   readonly ev: Pick<BaileysEventEmitter, "on" | "off">
   readonly user?: Contact
+  groupFetchAllParticipating(): Promise<Record<string, { id: string; subject: string }>>
   readonly fetchMessageHistory: WASocket["fetchMessageHistory"]
   readonly requestPairingCode: WASocket["requestPairingCode"]
   sendMessage(chat: string, content: { text: string; linkPreview: null }, options: { quoted: WAMessage }): Promise<unknown>

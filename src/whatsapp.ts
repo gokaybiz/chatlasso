@@ -43,9 +43,11 @@ function fatalClose(code: number | undefined): string | undefined {
   }
 }
 interface Live { socket: Socket; store: HistoryStore; signal: AbortSignal }
+type Mode = "start" | "setup" | "list"
+type Chats = readonly { id: string; name: string }[]
 interface End { kind: "stop" | "retry" | "restart" | "fatal"; reason?: string }
 
-export function makeWhatsAppDriver(options: WhatsAppOptions = {}, overrides: Partial<Runtime> = {}): ChatDriver & { readonly setup: Effect.Effect<void, Error> } {
+export function makeWhatsAppDriver(options: WhatsAppOptions = {}, overrides: Partial<Runtime> = {}): ChatDriver & { readonly setup: Effect.Effect<void, Error>; readonly listChats: Effect.Effect<Chats, Error> } {
   const runtime = { ...defaults, ...overrides }
   const allowed = new Set(options.allowedChats)
   const permits = (chat: string) => supportedChat(chat) && (options.allowAllChats === true || allowed.has(chat))
@@ -62,10 +64,12 @@ export function makeWhatsAppDriver(options: WhatsAppOptions = {}, overrides: Par
     return stored
   }
 
-  async function listen(setup: boolean, emit: (message: ChatMessage) => void, signal: AbortSignal) {
+  async function listen(mode: Mode, emit: (message: ChatMessage) => void, signal: AbortSignal): Promise<Chats> {
+    let chats: Chats = []
+    const setup = mode === "setup"
     const phone = setup ? options.pairingPhone : undefined
     if (phone !== undefined && !/^[1-9]\d{6,14}$/.test(phone)) throw new Error("Pairing requires setup and an international phone number (digits only)")
-    if (!setup && !options.allowAllChats && !allowed.size) throw new Error("No WhatsApp chats authorized")
+    if (mode === "start" && !options.allowAllChats && !allowed.size) throw new Error("No WhatsApp chats authorized")
     await mkdir(accountDir, { recursive: true, mode: 0o700 })
     await chmod(accountDir, 0o700)
     const authDir = join(accountDir, "auth")
@@ -74,7 +78,7 @@ export function makeWhatsAppDriver(options: WhatsAppOptions = {}, overrides: Par
     const { state, saveCreds } = await runtime.auth(authDir)
     const identity = state.creds.me?.id && jidNormalizedUser(state.creds.me.id)
     if (!setup && !identity) throw new Error(needsSetup)
-    const store = !setup && identity ? new HistoryStore(accountDir, identity) : undefined
+    const store = mode === "start" && identity ? new HistoryStore(accountDir, identity) : undefined
     let attempts = 0
     try {
       while (!signal.aborted) {
@@ -121,10 +125,17 @@ export function makeWhatsAppDriver(options: WhatsAppOptions = {}, overrides: Par
             const reason = fatalClose(code)
             end(reason ? { kind: "fatal", reason } : { kind: code === DisconnectReason.restartRequired ? "restart" : "retry" })
           } else if (e.connection === "open") {
+            if (opened) return
             opened = true
             if (setup) { persist(); end({ kind: "stop" }) }
             else if (!socket.user?.id || jidNormalizedUser(socket.user.id) !== identity) end({ kind: "fatal", reason: "WhatsApp account identity changed. Restart after verifying the linked device." })
-            else active = live
+            else if (mode === "list") {
+              socket.groupFetchAllParticipating().then(groups => {
+                if (settled) return
+                chats = Object.values(groups).map(({ id, subject }) => ({ id, name: subject }))
+                end({ kind: "stop" })
+              }).catch(() => end({ kind: "fatal", reason: "Could not list WhatsApp groups" }))
+            } else active = live
           } else if (e.qr) {
             if (!setup) { end({ kind: "fatal", reason: needsSetup }); return }
             if (phone) {
@@ -154,7 +165,7 @@ export function makeWhatsAppDriver(options: WhatsAppOptions = {}, overrides: Par
           try { await socket.end(undefined) } finally { await saves }
         }
         if (saveFailed) throw new Error("Could not save WhatsApp credentials")
-        if (signal.aborted || outcome.kind === "stop") return
+        if (signal.aborted || outcome.kind === "stop") return chats
         if (outcome.kind === "fatal") throw new Error(outcome.reason)
         attempts = opened ? 1 : attempts + 1
         if (attempts > 8) throw new Error("WhatsApp reconnect limit reached. Check the network and linked devices, then restart.")
@@ -163,16 +174,18 @@ export function makeWhatsAppDriver(options: WhatsAppOptions = {}, overrides: Par
         }
       }
     } finally { store?.close() }
+    return chats
   }
 
-  const session = (setup: boolean, emit: (message: ChatMessage) => void) => Effect.callback<void, Error>((resume) => {
+  const session = (mode: Mode, emit: (message: ChatMessage) => void) => Effect.callback<Chats, Error>((resume) => {
     const stop = new AbortController()
-    const done = listen(setup, emit, stop.signal).then(() => resume(Effect.void), err => resume(Effect.fail(err instanceof Error ? err : new Error("WhatsApp session failed"))))
+    const done = listen(mode, emit, stop.signal).then(chats => resume(Effect.succeed(chats)), err => resume(Effect.fail(err instanceof Error ? err : new Error("WhatsApp session failed"))))
     return Effect.promise(async () => { stop.abort(); await done })
   })
   return {
-    setup: session(true, () => {}),
-    run: emit => session(false, emit),
+    setup: session("setup", () => {}).pipe(Effect.asVoid),
+    listChats: session("list", () => {}),
+    run: emit => session("start", emit).pipe(Effect.asVoid),
     history: (request, query) => Effect.tryPromise({
       try: signal => {
         const { raw, live } = receipt(request)

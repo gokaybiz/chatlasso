@@ -26,7 +26,7 @@ const mention = (id = "command", sec = 300): WAMessage => ({ ...raw(id,sec,""),
 })
 function fakeSocket(user?: Contact) {
   const ev = new EventEmitter()
-  const sock: { -readonly [K in keyof Socket]: Socket[K] } = { user, ev, end: async () => {}, requestPairingCode: async () => "test-code",
+  const sock: { -readonly [K in keyof Socket]: Socket[K] } = { user, ev, groupFetchAllParticipating: async () => ({}), end: async () => {}, requestPairingCode: async () => "test-code",
     fetchMessageHistory: async () => { throw Error("No older history") }, sendMessage: async () => {} }
   return { sock, ev }
 }
@@ -93,6 +93,17 @@ test("phone-code setup is optional; missing unattended auth fails without openin
     }, display(kind,value){ seen.push(kind+":"+value) }
   })
   await Effect.runPromise(driver.setup); assert.deepEqual(seen,["code:private-code"])
+})
+
+test("operator can discover group IDs after linking without opening a history database", async t => {
+  const { root } = await profile(t, true)
+  const { sock, ev } = fakeSocket(me)
+  sock.groupFetchAllParticipating = async () => ({ [room]: { id: room, subject: "Fixture group" } })
+  const driver = makeWhatsAppDriver({ stateDir: root }, { connect() {
+    setImmediate(() => ev.emit("connection.update", { connection: "open" })); return sock
+  } })
+  assert.deepEqual(await Effect.runPromise(driver.listChats), [{ id: room, name: "Fixture group" }])
+  assert.deepEqual(await readdir(join(root, "account-default")), ["auth"])
 })
 
 test("unattended saved QR auth retries transient pre-open close; replaced/revoked sessions stop", async t => {
