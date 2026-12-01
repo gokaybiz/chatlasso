@@ -99,6 +99,20 @@ test("Codex answer uses JSON stdin and a distinct strict answer schema", async (
   } finally { await rm(dir, { recursive:true, force:true }) }
 })
 
+test("Codex support verification accepts only a strict boolean verdict", async () => {
+  const input = { question: "Why did Ayşe leave?", answer: "Because of work.", evidence: [
+    { time: "t", speaker: "A", text: "Ayşe left the group.", quote: "Ayşe left the group." }
+  ] }
+  for (const output of [{ supported: false }, { supported: "true" }, { supported: true, unexpected: 1 }]) {
+    const fixture = await fakeCli(JSON.stringify(output))
+    try {
+      const result = Effect.runPromise(makeCodexProvider({ executable: fixture.script }).verifyAnswer!(input))
+      if (output.supported === false) assert.equal(await result, false)
+      else await assert.rejects(result, /valid verification/)
+    } finally { await rm(fixture.dir, { recursive: true, force: true }) }
+  }
+})
+
 test("Codex rejects malformed or oversized Q&A instead of trusting arbitrary output", async () => {
   const fixture = await fakeCli(JSON.stringify({ found: true, language: "en", answer: "x", evidence: [{ message: "one", quote: "x" }] }))
   const input = { question: "Why?", messages: [{ time: "t", speaker: "A", text: "x" }] }

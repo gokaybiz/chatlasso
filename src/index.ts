@@ -47,7 +47,8 @@ async function selectDriver(mode: "setup" | "start" | "list"): Promise<ChatDrive
 function isProvider(value: unknown): value is SummaryProvider {
   return Predicate.isObject(value) && Predicate.isFunction(value.summarize) &&
     (value.merge === undefined || Predicate.isFunction(value.merge)) &&
-    (value.answer === undefined || Predicate.isFunction(value.answer))
+    (value.answer === undefined || Predicate.isFunction(value.answer)) &&
+    (value.verifyAnswer === undefined || Predicate.isFunction(value.verifyAnswer))
 }
 
 async function selectProvider(): Promise<SummaryProvider> {
@@ -55,7 +56,7 @@ async function selectProvider(): Promise<SummaryProvider> {
   if (!modulePath) return makeCodexProvider({ model: process.env.CODEX_MODEL })
   const provider: unknown = (await import(pathToFileURL(resolve(modulePath)).href)).default
   if (!isProvider(provider)) {
-    throw new Error("CHAT_PROVIDER_MODULE must export a default SummaryProvider: summarize is required; merge and answer must be methods if provided.")
+    throw new Error("CHAT_PROVIDER_MODULE must export a default SummaryProvider: summarize is required; merge, answer and verifyAnswer must be methods if provided.")
   }
   return provider
 }

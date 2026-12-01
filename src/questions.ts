@@ -9,6 +9,12 @@ export interface AnswerInput {
   readonly question: string
   readonly messages: readonly TranscriptRecord[]
 }
+export interface AnswerVerification {
+  readonly question: string
+  readonly answer: string
+  /** Whole source messages, not just excerpts: a quote can leave out a negation. */
+  readonly evidence: readonly (TranscriptRecord & { readonly quote: string })[]
+}
 export const AnswerSchema = Schema.Struct({
   found: Schema.Boolean,
   language: Schema.String,
@@ -41,27 +47,40 @@ function fitsInput(input: AnswerInput, maxChars: number) {
   return JSON.stringify(input).length <= maxChars
 }
 
-function citedAnswer(answer: Answer, records: readonly TranscriptRecord[]) {
+function citedSources(answer: Answer, records: readonly TranscriptRecord[]) {
   if (!answer.found || !answer.answer.trim() || answer.answer.length > 2000 ||
       !answer.evidence.length || answer.evidence.length > 3) return
-  const excerpts: string[] = []
+  const sources: (TranscriptRecord & { quote: string })[] = []
   for (const { message, quote } of answer.evidence) {
     const record = records[message - 1]
     if (!record || !quote.trim() || quote.length > 300 || !record.text.includes(quote)) return
     // A previous bot command is not evidence that the premise of its question is true.
     if (/^(?:@\S+\s+)*\/(?:ask|summarize|help)(?:\s|$)/i.test(record.text.trimStart())) return
-    excerpts.push(`“${quote}” — ${record.speaker.slice(0, 120)}`)
+    sources.push({ ...record, quote })
   }
-  return [answer.answer.trim(), ...excerpts].join("\n")
+  return sources
 }
 
 export const answerQuestion = Effect.fn("ChatSummarizer.answer")(function*(
   query: (input: AnswerInput) => Effect.Effect<Answer, Error>, input: AnswerInput,
-  count: number, max: number, maxChars: number
+  count: number, max: number, maxChars: number, verify?: (check: AnswerVerification) => Effect.Effect<boolean, Error>
 ) {
   if (!input.messages.length) return notFound(input, count, max)
   if (!fitsInput(input, maxChars)) return "That question window is too large to check safely. Try /ask with a smaller message count."
   // A JavaScript provider's result needs the same shape check as the default CLI's output.
   const result = yield* decodeAnswer(yield* query(input))
-  return citedAnswer(result, input.messages) ?? notFound(input, count, max, result.language)
+  const sources = citedSources(result, input.messages)
+  const missing = () => notFound(input, count, max, result.language)
+  if (!sources) return missing()
+  const answer = result.answer.trim()
+  const quotes = sources.map(s => `“${s.quote}” — ${s.speaker.slice(0, 120)}`)
+  if (!verify) {
+    // An extractive plugin can quote one whole message; unchecked prose must not introduce a new claim.
+    const direct = sources.findIndex(s => s.text.trim() === answer && s.quote.trim() === answer)
+    return direct < 0 ? missing() : quotes[direct]!
+  }
+  const check: AnswerVerification = { question: input.question, answer, evidence: sources }
+  if (JSON.stringify(check).length > maxChars) return "The cited messages are too large to verify safely. Try /ask with a smaller count."
+  if ((yield* verify(check)) !== true) return missing()
+  return [answer, ...quotes].join("\n")
 })

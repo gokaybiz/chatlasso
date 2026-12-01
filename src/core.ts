@@ -1,7 +1,7 @@
 import { Cause, Effect, Queue, Schema, Stream } from "effect"
 import { summarizeRecords } from "./summary-batches.js"
-import { answerQuestion, MAX_QUESTION_CHARS, type Answer, type AnswerInput } from "./questions.js"
-export { AnswerSchema, type Answer, type AnswerInput } from "./questions.js"
+import { answerQuestion, MAX_QUESTION_CHARS, type Answer, type AnswerInput, type AnswerVerification } from "./questions.js"
+export { AnswerSchema, type Answer, type AnswerInput, type AnswerVerification } from "./questions.js"
 
 export const SummarySchema = Schema.Struct({
   participants: Schema.Array(Schema.Struct({ speaker: Schema.String, contributions: Schema.Array(Schema.String) })),
@@ -63,6 +63,8 @@ export interface SummaryProvider {
   merge?(summaries: readonly Summary[]): Effect.Effect<Summary, Error>
   /** Optional grounded answer over the exact supplied chronological records. */
   answer?(input: AnswerInput): Effect.Effect<Answer, Error>
+  /** Certify that the cited messages directly support the proposed answer. Without this, only an exact whole-message quote can be posted. */
+  verifyAnswer?(check: AnswerVerification): Effect.Effect<boolean, Error>
 }
 export interface BotOptions {
   readonly maxMessages?: number
@@ -134,7 +136,7 @@ const report = Effect.fn("ChatSummarizer.report")(function*(
   const eligible = [...unique.values()].sort((a, b) => a.timestamp - b.timestamp || (a.sequence ?? 0) - (b.sequence ?? 0)).slice(-limit)
   const records = eligible.map(({ timestamp, speaker, text }) => ({ time: new Date(timestamp).toISOString(), speaker, text }))
   if (command.kind === "ask") return yield* answerQuestion(
-    input => provider.answer!(input), { question: command.question, messages: records }, command.count, max, maxChars)
+    input => provider.answer!(input), { question: command.question, messages: records }, command.count, max, maxChars, provider.verifyAnswer?.bind(provider))
   const requested = since === undefined ? `last ${limit} eligible messages before ${new Date(before).toISOString()}` :
     `${new Date(since).toISOString()} through ${new Date(before).toISOString()} (end exclusive)`
   const coverage = { complete: page.complete, note: page.coverage ?? (page.complete ? "" : "Only available history was included.") }

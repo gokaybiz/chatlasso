@@ -285,7 +285,7 @@ test("bare /ask posts one quoted fallback or grounded answer in its allowed grou
       const texts = input.messages.map(m => m.text), index = texts.indexOf(explanation)
       inputs.push(texts)
       return index < 0 ? { found: false, language: "tr", answer: "UNSUPPORTED GUESS", evidence: [] } :
-        { found: true, language: "tr", answer: "Ayşe taşındığı için ayrıldığını söyledi.", evidence: [{ message: index + 1, quote: explanation }] }
+        { found: true, language: "tr", answer: explanation, evidence: [{ message: index + 1, quote: explanation }] }
     })
   })
   await assert.rejects(Effect.runPromise(bot, { signal: AbortSignal.any([stop.signal, t.signal]) }))

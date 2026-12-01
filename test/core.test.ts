@@ -211,7 +211,11 @@ test("/ask grounds answers in the shared chronological filtered history and reje
   let received: unknown
   const provider: SummaryProvider = {
     summarize: () => Effect.succeed({ participants: [], events: [], discussions: [] }),
-    answer: input => Effect.sync(() => { received = input; return { found: true, language: "en", answer: "Bob said Ayşe left because she is moving to İzmir.", evidence: [{ message: 2, quote: "she left because she is moving to İzmir" }] } })
+    answer: input => Effect.sync(() => { received = input; return { found: true, language: "en", answer: "Bob said Ayşe left because she is moving to İzmir.", evidence: [{ message: 2, quote: "she left because she is moving to İzmir" }] } }),
+    verifyAnswer: check => Effect.sync(() => {
+      assert.deepEqual(check.evidence.map(e => [e.speaker, e.text]), [["Bob", "Ayşe said she left because she is moving to İzmir."]])
+      return true
+    })
   }
   const { replies, queries } = await check([request], { complete: true, messages: rows }, undefined, provider)
   assert.equal(queries[0]?.limit, 3)
@@ -237,10 +241,29 @@ test("/ask accepts a translated answer with a verbatim source, but never uses a 
   const provider: SummaryProvider = { summarize: () => Effect.die("unexpected summary"), answer: input => Effect.sync(() => {
     assert.equal(input.question, "Hangi gün?\nKısaca yanıtla.")
     return { found: true, language: "tr", answer: "Cuma.", evidence: [{ message: 1, quote: "Friday" }] }
-  }) }
+  }), verifyAnswer: check => Effect.succeed(check.answer === "Cuma." && check.evidence[0]?.text === "Friday") }
   const ask = (text: string) => check([request], { complete: true, messages: [entry("a", 1, text)] }, undefined, provider)
   assert.match((await ask("Friday")).replies[0].text, /Cuma\.[\s\S]+Friday/)
   assert.match((await ask("@123 /ask 10 Was it Friday?")).replies[0].text, /bulamadım/)
+})
+
+test("a real departure quote alone does not certify a proposed reason", async () => {
+  const request = cmd({ text: "/ask 50 why did Ayşe leave?" })
+  const fact = "Ayşe left the group.", invented = "She left because of work."
+  const page = { complete: false, messages: [entry("left", 1, fact)] }
+  const provider: SummaryProvider = { summarize: () => Effect.die("not a summary"), answer: () => Effect.succeed({
+    found: true, language: "en", answer: invented, evidence: [{ message: 1, quote: fact }]
+  }) }
+  let checks = 0
+  for (const service of [provider, { ...provider, verifyAnswer: (check) => Effect.sync(() => {
+    checks++; assert.equal(check.answer, invented); assert.equal(check.question, "why did Ayşe leave?")
+    assert.equal(check.evidence[0]?.text, fact); return false
+  }) } satisfies SummaryProvider]) {
+    const { replies } = await check([request], page, undefined, service)
+    assert.equal(replies.length, 1); assert.match(replies[0].text, /couldn't find an answer/)
+    assert.doesNotMatch(replies[0].text, /because of work/); assert.ok(replies[0].text.endsWith("/ask 100 why did Ayşe leave?"))
+  }
+  assert.equal(checks, 1)
 })
 
 test("malformed JavaScript answer results don't send raw diagnostics or stop later commands", async () => {
