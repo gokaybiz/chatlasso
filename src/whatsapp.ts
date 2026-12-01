@@ -109,9 +109,12 @@ export function makeWhatsAppDriver(options: WhatsAppOptions = {}, overrides: Par
             for (const raw of batch) {
               if (!raw.key.remoteJid || !permits(raw.key.remoteJid)) continue
               const message = messageFrom(raw, me, historical || !opened)
-              if (!message || !live.store.remember(message) || message.historical) continue
-              receipts.set(message, { raw, live })
-              emit(message)
+              if (!message) continue
+              const sequence = live.store.remember(message)
+              if (sequence === undefined || message.historical) continue
+              const event = { ...message, sequence }
+              receipts.set(event, { raw, live })
+              emit(event)
             }
           } catch { end({ kind: "fatal", reason: "Could not process WhatsApp history" }) }
         }

@@ -15,6 +15,8 @@ export interface ChatMessage {
   readonly id: string
   /** UTC epoch milliseconds, not seconds. */
   readonly timestamp: number
+  /** Optional per-chat tie-breaker when platform timestamps have coarse resolution. */
+  readonly sequence?: number
   readonly speaker: string
   readonly text: string
   readonly fromSelf: boolean
@@ -96,11 +98,12 @@ const report = Effect.fn("ChatSummarizer.report")(function*(
   for (const item of page.messages) {
     if (item.chatId !== message.chatId || item.threadId !== message.threadId || item.id === message.id ||
         item.fromSelf || !item.text.trim() || !Number.isFinite(item.timestamp) ||
-        item.timestamp >= before || (since !== undefined && item.timestamp < since)) continue
+        item.timestamp > before || (item.timestamp === before && !(item.sequence !== undefined &&
+          message.sequence !== undefined && item.sequence < message.sequence)) || (since !== undefined && item.timestamp < since)) continue
     unique.set(item.id, item)
   }
   if (command.kind === "month" && unique.size > max) return smallerRange
-  const eligible = [...unique.values()].sort((a, b) => a.timestamp - b.timestamp).slice(-limit)
+  const eligible = [...unique.values()].sort((a, b) => a.timestamp - b.timestamp || (a.sequence ?? 0) - (b.sequence ?? 0)).slice(-limit)
   const requested = since === undefined ? `last ${limit} eligible messages before ${new Date(before).toISOString()}` :
     `${new Date(since).toISOString()} through ${new Date(before).toISOString()} (end exclusive)`
   const coverage = { complete: page.complete, note: page.coverage ?? (page.complete ? "" : "Only available history was included.") }

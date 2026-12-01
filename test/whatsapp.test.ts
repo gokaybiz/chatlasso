@@ -138,9 +138,9 @@ test("real adapter: sync/notify, correlated older page, duplicate suppression an
   }
   const driver=makeWhatsAppDriver({stateDir:root,allowedChats:[room]},{connect(){
     setImmediate(()=>{
-      ev.emit("connection.update",{connection:"open"});sync(ev,[raw("a",100,"first statement")]);notify(ev,[raw("b",200,"second statement")]);
+      ev.emit("connection.update",{connection:"open"});sync(ev,[raw("a",100,"first statement")]);notify(ev,[raw("b",300,"second statement")]);
       notify(ev,[{...raw("echo",250,"bot response"),key:{remoteJid:room,id:"echo",fromMe:true}}]);
-      sync(ev,[mention("archive",500)]); notify(ev,[mention("archive",500),request,request]);
+      sync(ev,[mention("archive",500)]); notify(ev,[mention("archive",500),request,request,raw("after",300,"after command in same second")]);
     });return sock
   }})
   await assert.rejects(Effect.runPromise(runBot(driver,{summarize:s=>Effect.sync(()=>{transcripts.push(s);return {participants:[],events:["fixture"],discussions:[]}})}),{signal:stop.signal}))

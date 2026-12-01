@@ -26,21 +26,23 @@ export class HistoryStore {
         speaker TEXT NOT NULL, body TEXT NOT NULL, PRIMARY KEY(chat,id));
       CREATE INDEX IF NOT EXISTS chat_time ON messages(chat,ts);`)
     this.insert = this.db.prepare("INSERT OR IGNORE INTO messages VALUES(?,?,?,?,?)")
-    this.newest = this.db.prepare(`SELECT id,ts,speaker,body FROM messages WHERE chat=? AND ts>=? AND ts<? AND id<>?
+    const prior = "chat=? AND (ts<? OR (ts=? AND rowid<?))"
+    this.newest = this.db.prepare(`SELECT rowid AS seq,id,ts,speaker,body FROM messages WHERE ${prior} AND ts>=? AND id<>?
       ORDER BY ts DESC,rowid DESC LIMIT ?`)
-    this.oldest = this.db.prepare("SELECT ts,id FROM messages WHERE chat=? AND ts<? ORDER BY ts,rowid LIMIT 1")
+    this.oldest = this.db.prepare(`SELECT ts,id FROM messages WHERE ${prior} ORDER BY ts,rowid LIMIT 1`)
   }
   remember(m: ChatMessage) {
-    return this.insert.run(m.chatId, m.id, m.timestamp, m.speaker, m.text).changes === 1
+    const { changes, lastInsertRowid } = this.insert.run(m.chatId, m.id, m.timestamp, m.speaker, m.text)
+    return changes === 1 ? Number(lastInsertRowid) : undefined
   }
   select(m: ChatMessage, { since = 0, limit }: HistoryQuery): ChatMessage[] {
-    return this.newest.all(m.chatId, since, m.timestamp, m.id, limit).reverse().map(row => ({
-      chatId: m.chatId, threadId: m.chatId, timestamp: Number(row.ts), id: String(row.id),
+    return this.newest.all(m.chatId, m.timestamp, m.timestamp, m.sequence ?? 0, since, m.id, limit).reverse().map(row => ({
+      chatId: m.chatId, threadId: m.chatId, timestamp: Number(row.ts), sequence: Number(row.seq), id: String(row.id),
       speaker: String(row.speaker), text: String(row.body), historical: true, isDirect: directChat(m.chatId), mentionsSelf: false, fromSelf: false
     }))
   }
   anchor(m: ChatMessage, fallback: WAMessageKey): Anchor {
-    const row = this.oldest.get(m.chatId, m.timestamp)
+    const row = this.oldest.get(m.chatId, m.timestamp, m.timestamp, m.sequence ?? 0)
     return row ? { key: { remoteJid: m.chatId, id: String(row.id), fromMe: false }, timestamp: Number(row.ts) } :
       { key: fallback, timestamp: m.timestamp }
   }
