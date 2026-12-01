@@ -66,6 +66,20 @@ test("missing executable, timeout and excessive input fail without using an alte
   await assert.rejects(access(await readFile(marker, "utf8")), { code: "ENOENT" })
 })
 
+test("Codex merge uses the same CLI boundary, consolidation prompt, and strict schema", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "fake-codex-merge-"))
+  const script = join(dir, "codex"), captured = join(dir, "input")
+  const value = { participants: [], events: ["decision"], discussions: [] }
+  await writeFile(script, `#!/usr/bin/env node\nconst fs=require('node:fs');const a=process.argv;const i=a.indexOf('--output-last-message');let input='';process.stdin.setEncoding('utf8');process.stdin.on('data',x=>input+=x);process.stdin.on('end',()=>{fs.writeFileSync(${JSON.stringify(captured)},input);fs.writeFileSync(a[i+1],${JSON.stringify(JSON.stringify(value))})})\n`)
+  await chmod(script, 0o700)
+  try {
+    const result = await Effect.runPromise(makeCodexProvider({ executable: script, maxInputChars: 500 }).merge!([value, value]))
+    assert.deepEqual(result.events, ["decision"])
+    assert.match(await readFile(captured, "utf8"), /chronological conversation batches/)
+    await assert.rejects(Effect.runPromise(makeCodexProvider({ executable: script, maxInputChars: 20 }).merge!([value])), /safe limit/)
+  } finally { await rm(dir, { recursive: true, force: true }) }
+})
+
 test("Codex boundary rejects invalid final result", async () => {
   const fixture = await fakeCli(JSON.stringify({ participants: [], events: 42, discussions: [] }))
   try {

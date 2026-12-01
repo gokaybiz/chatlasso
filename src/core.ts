@@ -54,9 +54,12 @@ export interface ChatDriver {
 export interface SummaryProvider {
   /** JSON array of chronological { time, speaker, text } records; no platform credentials or routing IDs. */
   summarize(transcript: string): Effect.Effect<Summary, Error>
+  /** Combine summaries of adjacent transcript batches. */
+  merge?(summaries: readonly Summary[]): Effect.Effect<Summary, Error>
 }
 export interface BotOptions {
   readonly maxMessages?: number
+  readonly maxMonthMessages?: number
   readonly maxTranscriptChars?: number
 }
 
@@ -84,17 +87,17 @@ const previousMonth = (timestamp: number): number => {
   return date.getTime()
 }
 
-const smallerRange = "That window is too large to summarize in one request. Try /summarize with a smaller message count."
+const smallerRange = "That window is too large to summarize safely. Try /summarize with a smaller message count."
 const serviceFailure = "I couldn't retrieve or summarize these messages. Check the service configuration and try again."
 
 const report = Effect.fn("ChatSummarizer.report")(function*(
-  driver: ChatDriver, provider: SummaryProvider, { message, command }: Job, max: number, maxChars: number
+  driver: ChatDriver, provider: SummaryProvider, { message, command }: Job, max: number, monthMax: number, maxChars: number
 ) {
   if (command.kind === "usage") return `Usage: /summarize <1-${max}|1month>. In groups, mention this account.`
   const before = message.timestamp
   const since = command.kind === "month" ? previousMonth(before) : undefined
   // One extra eligible row distinguishes an exactly-full month from an oversized month.
-  const limit = command.kind === "count" ? command.count : max + 1
+  const limit = command.kind === "count" ? command.count : monthMax + 1
   const page = yield* driver.history(message, { limit, since })
   const unique = new Map<string, ChatMessage>()
   for (const item of page.messages) {
@@ -104,7 +107,7 @@ const report = Effect.fn("ChatSummarizer.report")(function*(
           message.sequence !== undefined && item.sequence < message.sequence)) || (since !== undefined && item.timestamp < since)) continue
     unique.set(item.id, item)
   }
-  if (command.kind === "month" && unique.size > max) return smallerRange
+  if (command.kind === "month" && unique.size > monthMax) return smallerRange
   const eligible = [...unique.values()].sort((a, b) => a.timestamp - b.timestamp || (a.sequence ?? 0) - (b.sequence ?? 0)).slice(-limit)
   const requested = since === undefined ? `last ${limit} eligible messages before ${new Date(before).toISOString()}` :
     `${new Date(since).toISOString()} through ${new Date(before).toISOString()} (end exclusive)`
@@ -112,16 +115,59 @@ const report = Effect.fn("ChatSummarizer.report")(function*(
   const window = { requested, included: eligible.length }
   if (!eligible.length) return JSON.stringify({ window, coverage, summary: null })
   const records = eligible.map(({ timestamp, speaker, text }) => ({ time: new Date(timestamp).toISOString(), speaker, text }))
-  const transcript = JSON.stringify(records)
-  if (transcript.length > maxChars) return smallerRange
-  const summary = yield* provider.summarize(transcript)
-  return JSON.stringify({ window, coverage, summary })
+  const encoded = records.map((record) => JSON.stringify(record))
+  const batches: string[] = []
+  let batch: string[] = []
+  let batchChars = 2
+  for (const record of encoded) {
+    const nextChars = batchChars + record.length + (batch.length ? 1 : 0)
+    if (nextChars > maxChars) {
+      if (!batch.length) return smallerRange
+      batches.push(`[${batch.join(",")}]`)
+      batch = []
+      batchChars = 2
+      if (record.length + 2 > maxChars) return smallerRange
+    }
+    batch.push(record)
+    batchChars += record.length + (batch.length > 1 ? 1 : 0)
+  }
+  if (batch.length) batches.push(`[${batch.join(",")}]`)
+  if (batches.length > 16) return smallerRange
+  if (batches.length === 1) {
+    const summary = yield* provider.summarize(batches[0]!)
+    return JSON.stringify({ window, coverage, summary })
+  }
+  if (!provider.merge) return smallerRange
+  let summaries: Summary[] = []
+  for (const transcript of batches) summaries.push(yield* provider.summarize(transcript))
+  let calls = batches.length
+  while (summaries.length > 1) {
+    const groups: Summary[][] = []
+    let group: Summary[] = []
+    for (const summary of summaries) {
+      const candidate = [...group, summary]
+      if (JSON.stringify(candidate).length > maxChars) {
+        if (group.length < 2) return smallerRange
+        groups.push(group)
+        group = [summary]
+        if (JSON.stringify(group).length > maxChars) return smallerRange
+      } else group = candidate
+    }
+    if (group.length) groups.push(group)
+    if (groups.length === summaries.length || calls + groups.length > 16) return smallerRange
+    const merged: Summary[] = []
+    for (const items of groups) merged.push(yield* provider.merge(items))
+    calls += groups.length
+    summaries = merged
+  }
+  return JSON.stringify({ window, coverage, summary: summaries[0] })
 })
 
 export const runBot = Effect.fn("ChatSummarizer.run")(function*(driver: ChatDriver, provider: SummaryProvider, options: BotOptions = {}) {
   const max = options.maxMessages ?? 500
+  const monthMax = options.maxMonthMessages ?? 5_000
   const maxChars = options.maxTranscriptChars ?? 60_000
-  if (!Number.isSafeInteger(max) || max < 1 || max >= Number.MAX_SAFE_INTEGER || !Number.isSafeInteger(maxChars) || maxChars < 1) {
+  if (!Number.isSafeInteger(max) || max < 1 || max >= Number.MAX_SAFE_INTEGER || !Number.isSafeInteger(monthMax) || monthMax < 1 || monthMax >= Number.MAX_SAFE_INTEGER || !Number.isSafeInteger(maxChars) || maxChars < 3) {
     return yield* Effect.fail(new Error("Bot limits must be positive safe integers"))
   }
   const jobs = yield* Queue.make<Job, Cause.Done>({ capacity: 32, strategy: "dropping" })
@@ -136,7 +182,7 @@ export const runBot = Effect.fn("ChatSummarizer.run")(function*(driver: ChatDriv
   }).pipe(Effect.tap(() => Queue.end(jobs)))
 
   const work = Stream.runForEach(Stream.fromQueue(jobs), (job) =>
-    report(driver, provider, job, max, maxChars).pipe(
+    report(driver, provider, job, max, monthMax, maxChars).pipe(
       Effect.catch(() => Effect.succeed(serviceFailure)),
       // Do not retry sends blindly: a rejected send may already have reached the chat.
       Effect.flatMap((text) => driver.reply(job.message, text)),
