@@ -1,5 +1,6 @@
-node_modules/
+node_modules
 dist/
+.serena/
 .llm-wiki/
 .env
 .env.*
