@@ -201,6 +201,51 @@ test("addressed /help uses the real adapter sendMessage with native quote and no
   assert.equal(ev.listenerCount("messages.upsert"), 0)
 })
 
+test("bare /ask posts one quoted fallback or grounded answer in its allowed group", { timeout: 5000 }, async t => {
+  const { root } = await profile(t, true), { sock, ev } = fakeSocket(me), stop = new AbortController()
+  const question = "neden ayse gruptan ayrildi", command = `/ask 50 ${question}`
+  const explanation = "Başka bir şehre taşındığım için gruptan ayrılıyorum."
+  const first = raw("q1", 200, command), second = raw("q2", 400, `/ask 100 ${question}`)
+  const activity = Array.from({ length: 49 }, (_, i) => raw(`n${i}`, 20 + i, `Takvim notu ${i}.`))
+  const sent: Parameters<Socket["sendMessage"]>[] = [], inputs: string[][] = []
+  sock.sendMessage = async (...args) => {
+    sent.push(args)
+    if (sent.length === 1) setImmediate(() => notify(ev, [second, second]))
+    else setImmediate(() => stop.abort())
+  }
+  const driver = makeWhatsAppDriver({ stateDir: root, allowedChats: [room] }, { connect() {
+    setImmediate(() => {
+      ev.emit("connection.update", { connection: "open" })
+      sync(ev, [{ ...raw("reason", 10, explanation), pushName: "Ayşe" }, ...activity,
+        raw("left", 100, "Ayşe gruptan ayrıldı."), raw("off-topic", 110, explanation, "other@g.us")])
+      notify(ev, [raw("dm", 150, command, pn), raw("other", 160, command, "other@g.us"), first, first])
+    })
+    return sock
+  } })
+  const bot = runBot(driver, {
+    summarize: () => Effect.die("Q&A must not call summarize"),
+    answer: input => Effect.sync(() => {
+      assert.equal(input.question, question)
+      const texts = input.messages.map(m => m.text), index = texts.indexOf(explanation)
+      inputs.push(texts)
+      return index < 0 ? { found: false, language: "tr", answer: "UNSUPPORTED GUESS", evidence: [] } :
+        { found: true, language: "tr", answer: "Ayşe taşındığı için ayrıldığını söyledi.", evidence: [{ message: index + 1, quote: explanation }] }
+    })
+  })
+  await assert.rejects(Effect.runPromise(bot, { signal: AbortSignal.any([stop.signal, t.signal]) }))
+  assert.equal(inputs.length, 2); assert.equal(inputs[0]!.length, 50)
+  assert.equal(inputs[0]!.at(-1), "Ayşe gruptan ayrıldı."); assert.ok(!inputs[0]!.includes(explanation))
+  assert.equal(inputs[1]![0], explanation)
+  assert.deepEqual(sent.map(([chat, , opts]) => [chat, opts.quoted.key.id]), [[room, "q1"], [room, "q2"]])
+  assert.match(sent[0]![1].text, /\/ask 100 neden ayse gruptan ayrildi/)
+  assert.doesNotMatch(sent[0]![1].text, /UNSUPPORTED GUESS|taşındığı/)
+  assert.ok(sent[1]![1].text.includes(explanation))
+  for (const [chat, content, options] of sent) {
+    const envelope = generateWAMessageFromContent(chat, { extendedTextMessage: { text: content.text } }, { userJid: me.id, ...options })
+    assert.equal(envelope.message?.extendedTextMessage?.contextInfo?.stanzaId, options.quoted.key.id)
+  }
+})
+
 test("real adapter: sync/notify, correlated older page, duplicate suppression and actual Baileys quote encoding", { timeout:5000 }, async t => {
   const { root }=await profile(t,true), stop=new AbortController()
   const {sock,ev}=fakeSocket(me), request=mention(); const calls: WAMessageKey[]=[]
