@@ -1,21 +1,21 @@
 import { Cause, DateTime, Effect, Option, Queue, Schema, Stream } from "effect"
-import { activityIntent, activityResult, followupActivity } from "./activity.js"
-import { resolveActivityReply, type ActivitySnapshot } from "./activity-reference.js"
-import { appendTurn, prepareQuestion, sourceRefs, type SourceRef } from "./dialogue.js"
+import { activityIntent, activityResult } from "./activity.js"
+import type { ActivitySnapshot } from "./activity-reference.js"
+import { appendTurn, prepareFollowUpInput, prepareQuestion, sourceRefs, type SourceRef } from "./dialogue.js"
 import type { TopicInput, TopicReport } from "./activity-topics.js"
 export type { TopicInput, TopicReport } from "./activity-topics.js"
 import { AskReplies, type AskReplyTarget } from "./ask-replies.js"
 import { summarizeRecords } from "./summary-batches.js"
 import { largerWindow, MAX_MESSAGES, parseWindow, timeSince, type MessageWindow } from "./windows.js"
 import { isChatCommand } from "./question-context.js"
-import { answerQuestion, GeneralAnswerSchema, MAX_QUESTION_CHARS, type Answer, type AnswerInput, type AnswerVerification, type EvidenceSelection, type GeneralAnswer } from "./questions.js"
+import { answerQuestion, decodeFollowUpPlan, GeneralAnswerSchema, MAX_QUESTION_CHARS, type Answer, type AnswerInput, type AnswerVerification, type EvidenceSelection, type FollowUpInput, type FollowUpPlan, type FollowUpVerification, type GeneralAnswer } from "./questions.js"
 import { languageCode, questionLanguage, selectLanguage, type LanguageContext } from "./language.js"
 export type { ParticipantHint } from "./participants.js"
 export type { LanguageContext, ReplyLanguage } from "./language.js"
 import { renderSummary, type SummaryReport } from "./report.js"
 import { botReply, replyText, usageText, type BotReply } from "./reply-text.js"
 export type { SummaryReport } from "./report.js"
-export { AnswerSchema, GeneralAnswerSchema, type Answer, type AnswerInput, type AnswerVerification, type DialogueContext, type DialogueTurn, type EvidenceSelection, type GeneralAnswer } from "./questions.js"
+export { AnswerSchema, GeneralAnswerSchema, type Answer, type AnswerInput, type AnswerVerification, type DialogueContext, type DialogueTurn, type EvidenceSelection, type FollowUpInput, type FollowUpPlan, type FollowUpVerification, type GeneralAnswer } from "./questions.js"
 export { MAX_MESSAGES } from "./windows.js"
 
 export const SummarySchema = Schema.Struct({
@@ -90,6 +90,10 @@ export interface SummaryProvider {
   describeTopics?(input: TopicInput, language?: LanguageContext): Effect.Effect<TopicReport, Error>
   /** Optional tool-free selection of original records for a bounded final answer. */
   selectEvidence?(input: AnswerInput, language?: LanguageContext): Effect.Effect<EvidenceSelection, Error>
+  /** Optional semantic interpreter for bounded native continuations; receives no native IDs. */
+  planFollowUp?(input: FollowUpInput, language?: LanguageContext): Effect.Effect<FollowUpPlan, Error>
+  /** Independently support-check a context reply against prior dialogue and displayed report facts. */
+  verifyFollowUp?(input: FollowUpVerification, language?: LanguageContext): Effect.Effect<boolean, Error>
   /** Optional grounded answer over the exact supplied chronological records. */
   answer?(input: AnswerInput, language?: LanguageContext): Effect.Effect<Answer, Error>
   /** Certify that the cited messages directly support the proposed answer. Without this, only an exact whole-message quote can be posted. */
@@ -107,7 +111,7 @@ export interface BotOptions {
 
 type Command = { kind: "summary"; window: MessageWindow } | { kind: "ask"; window: MessageWindow; question: string } | { kind: "general"; question: string } | { kind: "usage" }
 interface Job { message: ChatMessage; command: Command; followup?: AskReplyTarget }
-interface ReportReply extends BotReply { readonly sources?: readonly SourceRef[]; readonly activity?: ActivitySnapshot }
+interface ReportReply extends BotReply { readonly sources?: readonly SourceRef[]; readonly activity?: ActivitySnapshot; readonly language?: string }
 
 const commandBody = (m: ChatMessage) => (m.mentionsSelf ? m.commandText ?? m.text : m.text).trim()
 const parseCommand = (message: ChatMessage, max: number): Command | undefined => {
@@ -152,11 +156,29 @@ const report = Effect.fn("ChatSummarizer.report")(function*(
   if (Option.isNone(anchor)) return usage()
   const selectedWindow = command.window
   const snapshot = followup?.activity
-  if (command.kind === "ask" && snapshot) {
-    const local = resolveActivityReply(snapshot, command.question, message)
-    if (local) return { ...botReply(local.text, local.kind), activity: local.snapshot }
+  let plan: FollowUpPlan | undefined
+  if (command.kind === "ask" && followup && provider.planFollowUp) {
+    const input = prepareFollowUpInput(followup, message, command.question, maxChars)
+    const language = followup.language
+    if (input) {
+      plan = yield* Effect.suspend(() => provider.planFollowUp!(input, { language })).pipe(
+        Effect.flatMap(decodeFollowUpPlan), Effect.catch(() => Effect.succeed(undefined)))
+      if (plan?.kind === "reuse" && !input.priorVerifiedSourcesAvailable) return botReply(replyText(language).unconfirmed)
+      if ((plan?.kind === "context" || plan?.kind === "clarify") && provider.verifyFollowUp) {
+        const answer = plan.answer.trim(), focus = plan.focus
+        const check: FollowUpVerification = { kind: plan.kind, question: command.question, answer, dialogue: input.dialogue, ...(focus === undefined ? {} : { focus }) }
+        if ((focus === undefined || snapshot?.rows.some(row => row.rank === focus)) && JSON.stringify(check).length <= maxChars) {
+          const supported = yield* Effect.suspend(() => provider.verifyFollowUp!(check, { language })).pipe(Effect.catch(() => Effect.succeed(false)))
+          if (supported === true) return { ...botReply(answer, plan.kind === "clarify" ? "clarification" : "answer"),
+            activity: snapshot && focus !== undefined ? { ...snapshot, focus } : snapshot }
+        }
+        return botReply(replyText(language).unconfirmed)
+      }
+    }
   }
-  const activity = command.kind !== "ask" ? undefined : snapshot ? followupActivity(snapshot.intent, command.question) : activityIntent(command.question)
+  const activity = command.kind !== "ask" ? undefined : plan?.kind === "activity"
+    ? { topics: plan.topics, top: plan.top }
+    : followup ? undefined : activityIntent(command.question)
   const since = selectedWindow.kind === "time" ? timeSince(anchor.value, selectedWindow) : undefined
   if (selectedWindow.kind === "time" && since === undefined) return usage()
   if (command.kind === "ask" && !provider.answer && !activity) return botReply(replyText(fallback).unsupported)
@@ -178,20 +200,19 @@ const report = Effect.fn("ChatSummarizer.report")(function*(
   const timeTruncated = since !== undefined && unique.size > monthMax
   if (activity) {
     const result = yield* activityResult(activity, eligible, language, provider.describeTopics ? input => provider.describeTopics!(input, context) : undefined, maxChars)
-    return { ...botReply(timeTruncated ? `${ui.limitedHistory(eligible.length)}\n${result.text}` : result.text, eligible.length ? "answer" : null), activity: result.snapshot }
+    return { ...botReply(timeTruncated ? `${ui.limitedHistory(eligible.length)}\n${result.text}` : result.text, eligible.length ? "answer" : null), activity: result.snapshot, language }
   }
   const records = eligible.map(({ timestamp, speaker, text }) => ({ time: DateTime.formatIso(DateTime.makeUnsafe(timestamp)), speaker, text }))
   if (command.kind === "ask") {
-    const { ambiguous, unmatchedSelf, input, prior } = prepareQuestion(command.question, message, records, eligible, MAX_QUESTION_CHARS, followup)
-    if (ambiguous) return botReply(ui.whichPerson(ambiguous), "clarification")
-    if (unmatchedSelf) return botReply(ui.unmatchedSelf, "clarification")
+    const { ambiguous, input, prior } = prepareQuestion(command.question, message, records, eligible, MAX_QUESTION_CHARS, followup, plan)
+    if (ambiguous) return { ...botReply(ui.whichPerson(ambiguous), "clarification"), language }
     const coverage = timeTruncated ? ui.limitedHistory(records.length) : ""
     return yield* answerQuestion({
       answer: input => provider.answer!(input, context),
       verify: provider.verifyAnswer ? check => provider.verifyAnswer!(check, context) : undefined,
       select: provider.selectEvidence ? input => provider.selectEvidence!(input, context) : undefined
     }, input, { kind: selectedWindow.kind, max, next: timeTruncated ? undefined : largerWindow(selectedWindow, max, anchor.value) }, maxChars, language, prior).pipe(
-      Effect.map(reply => ({ ...reply, sources: sourceRefs(reply.sourcePositions ?? [], eligible),
+      Effect.map(reply => ({ ...reply, language, sources: sourceRefs(reply.sourcePositions ?? [], eligible),
         text: coverage && reply.text !== ui.refused && reply.text !== ui.askFailed ? `${coverage} ${reply.text}` : reply.text })),
       Effect.catch(() => Effect.succeed(botReply(ui.askFailed)))
     )
@@ -246,7 +267,7 @@ export const runBot = Effect.fn("ChatSummarizer.run")(function*(driver: ChatDriv
 
   const work = Stream.runForEach(Stream.fromQueue(jobs), (job) => {
     if (job.followup && !replies.confirmed(job.followup)) return Effect.void
-    const fallback = job.command.kind === "ask" || job.command.kind === "general" ? questionLanguage(job.command.question, defaultLanguage) : defaultLanguage
+    const fallback = job.followup?.language ?? (job.command.kind === "ask" || job.command.kind === "general" ? questionLanguage(job.command.question, defaultLanguage) : defaultLanguage)
     return report(driver, provider, job, max, monthMax, maxChars, fallback).pipe(
       Effect.catch(() => {
         const ui = replyText(fallback)
@@ -257,7 +278,8 @@ export const runBot = Effect.fn("ChatSummarizer.run")(function*(driver: ChatDriv
         if (reply.followUp === null || job.command.kind !== "ask") return replies.send(driver, job.message, reply.text)
         return replies.send(driver, job.message, reply.text, {
           root: job.followup?.root ?? job.message, window: job.command.window, question: job.followup?.question ?? job.command.question,
-          turns: appendTurn(job.followup?.turns ?? [], job.message, job.command.question, reply.text, reply.sources ?? []), activity: reply.activity
+          turns: appendTurn(job.followup?.turns ?? [], job.message, job.command.question, reply.text, reply.sources ?? []),
+          language: reply.language ?? fallback, activity: reply.activity ?? job.followup?.activity
         })
       }),
       Effect.catch(() => Effect.logWarning("Could not deliver a chat summary reply"))

@@ -61,6 +61,48 @@ test("600 originals get one catch-up brief: model maps and merge share one outpu
   assert.deepEqual(replies[0]!.split("\n").filter(line => line.startsWith("• ")), finalEvents.map(s => "• " + s))
 })
 
+test("semantic continuation hooks are distinct, bounded, and strictly decode their structured outputs", async () => {
+  const requests: { operation: string; input: string; schema: object }[] = []
+  const provider = makeModelProvider(() => Effect.die("default hook unused"), { maxInputBytes: 2_000, generateFollowUpText: request => Effect.sync(() => {
+    requests.push(request)
+    return JSON.stringify(request.operation === "planFollowUp"
+      ? { decision: { kind: "context", answer: "That earlier note was a correction.", focus: 1, question: null, top: null, topics: null } }
+      : { supported: true })
+  }) })
+  const input = { latestUtterance: "🌀", priorVerifiedSourcesAvailable: false, dialogue: {
+    latestUtterance: "🌀", currentRequester: "Reader", turns: [{ utterance: "A", author: "Reader", authorIsCurrent: true, reply: "Correction: the opening moved." }],
+    activity: { total: 3, rows: [{ rank: 1, label: "Reader", count: 2, named: true, isCurrentRequester: true as const }] }
+  } }
+  assert.deepEqual(await Effect.runPromise(provider.planFollowUp!(input)), { kind: "context", answer: "That earlier note was a correction.", focus: 1 })
+  assert.equal(await Effect.runPromise(provider.verifyFollowUp!({ kind: "context", question: "🌀", answer: "That earlier note was a correction.", dialogue: input.dialogue })), true)
+  assert.deepEqual(requests.map(r => r.operation), ["planFollowUp", "verifyFollowUp"])
+  const plannerSchema = requests[0]!.schema as { type?: string; required?: readonly string[]; additionalProperties?: boolean }
+  assert.equal(plannerSchema.type, "object", "Codex strict mode requires an object root")
+  assert.deepEqual(plannerSchema.required, ["decision"])
+  assert.equal(plannerSchema.additionalProperties, false)
+  const checkStrictObjects = (value: unknown): void => {
+    if (!value || typeof value !== "object") return
+    if (Array.isArray(value)) { value.forEach(checkStrictObjects); return }
+    const node = value as { type?: string; properties?: Record<string, unknown>; required?: readonly string[]; additionalProperties?: unknown }
+    if (node.type === "object") {
+      assert.deepEqual(new Set(node.required), new Set(Object.keys(node.properties ?? {})), "every schema object field is required")
+      assert.equal(node.additionalProperties, false)
+    }
+    Object.values(value).forEach(checkStrictObjects)
+  }
+  checkStrictObjects(requests[0]!.schema)
+  assert.ok(requests.every(r => !/speakerKey|chatId|threadId|native-id/.test(r.input)))
+  const invalid = makeModelProvider(() => Effect.die("default hook unused"), { generateFollowUpText: () => Effect.succeed('{"decision":{"kind":"context","answer":"ok","focus":null,"question":null,"top":null,"topics":null,"unexpected":true}}') })
+  await assert.rejects(Effect.runPromise(invalid.planFollowUp!(input)), /valid follow-up plan/)
+  for (const fields of [{kind:"activity", top:11, topics:true}, {kind:"search", question:"  "}, {kind:"reuse", answer:"do not print this"},
+    {kind:"context", focus:0, answer:"guess"}, {kind:"context", answer:"x".repeat(1_001)}]) {
+    const bad = makeModelProvider(() => Effect.die("unexpected default hook"), { generateFollowUpText: () => Effect.succeed(JSON.stringify({
+      decision: { answer:null, focus:null, question:null, top:null, topics:null, ...fields }
+    })) })
+    await assert.rejects(Effect.runPromise(bad.planFollowUp!(input)), /valid follow-up plan/)
+  }
+})
+
 test("hook rejects malformed, extra-property and oversized UTF-8 output/input", async () => {
   const malformed = makeModelProvider(() => Effect.succeed('{"participants":[],"events":[],"discussions":[],"extra":true}'))
   await assert.rejects(Effect.runPromise(malformed.summarize("x")), /valid summary/)

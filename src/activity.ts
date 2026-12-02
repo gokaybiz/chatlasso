@@ -19,18 +19,6 @@ export function activityIntent(question: string): ActivityIntent | undefined {
   return { topics, top: requested ? Math.max(1, Math.min(10, Number(requested))) : 10 }
 }
 
-/** Only carry a leaderboard forward for an actual ranking refinement; a quoted new question is not a rerun. */
-export function followupActivity(original: string | ActivityIntent, clarification: string): ActivityIntent | undefined {
-  const explicit = activityIntent(clarification)
-  if (explicit) return explicit
-  const root = typeof original === "string" ? activityIntent(original) : original
-  if (!root) return
-  const words = normalizedWords(clarification).join(" ")
-  const top = /^(?:(?:sadece|yalnizca|only|just|show|show me|give me) )*(?:(?:ilk|top|topp) )?(\d+)(?: (?:kisi\w*|katilimci\w*|goster\w*|olsun|lutfen|people|speakers|participants|please|only))*$/u.exec(words)
-  if (top) return { ...root, top: Math.min(10, Math.max(1, Number(top[1]))) }
-  if (/^(?:(?:sadece|yalnizca|only|just) (?:yuzde\w*|oran\w*|sayi\w*|percentages|counts)|(?:counts|percentages) only)$/u.test(words)) return { ...root, topics: false }
-}
-
 const labels = {
   tr: { title: "Katılım", messages: "mesaj", topics: "Konu örnekleri (mesajlardan; kişisel ilgi alanı çıkarımı değil)", other: "Diğer", unknown: "Göndereni belli olmayan", sparse: "tekrarlanan ifade yok", example: "ör." },
   en: { title: "Participation", messages: "messages", topics: "Topic examples from sampled messages, not personal interests", other: "Others", unknown: "Unattributed", sparse: "no recurring phrase", example: "e.g." },

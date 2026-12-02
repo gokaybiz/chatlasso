@@ -19,6 +19,9 @@ export interface DialogueTurn {
   readonly utterance: string
   readonly author: string
   readonly authorIsCurrent?: boolean
+  /** Group-local match to a displayed row, when known. Neither field is inferred from a name. */
+  readonly authorActivityRank?: number
+  readonly hasCitations?: true
   readonly reply: string
 }
 export interface DialogueContext {
@@ -26,10 +29,27 @@ export interface DialogueContext {
   readonly latestUtterance: string
   readonly currentRequester: string
   /** Published counts may resolve references to rows, not claims about what someone said. */
-  readonly activity?: { readonly total: number; readonly focus?: number; readonly rows: readonly {
-    readonly rank: number; readonly label: string; readonly count: number; readonly named: boolean; readonly isCurrentRequester?: true
+  readonly activity?: { readonly total: number; readonly focus?: number; readonly top?: number; readonly topics?: boolean; readonly rows: readonly {
+    readonly rank: number; readonly label: string; readonly count: number; readonly share?: string; readonly named: boolean; readonly isCurrentRequester?: true
   }[] }
 }
+export interface FollowUpInput {
+  readonly latestUtterance: string
+  readonly dialogue: DialogueContext
+  readonly priorVerifiedSourcesAvailable: boolean
+}
+export const MAX_QUESTION_CHARS = 2_000
+const nonblankText = (limit: number) => Schema.String.check(Schema.isMaxLength(limit), Schema.isPattern(/\S/u))
+const reportRank = Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 10 }))
+const FollowUpPlanSchema = Schema.Union([
+  Schema.Struct({ kind: Schema.Literals(["context", "clarify"]), answer: nonblankText(1_000), focus: Schema.optionalKey(reportRank) }),
+  Schema.Struct({ kind: Schema.Literal("reuse") }),
+  Schema.Struct({ kind: Schema.Literal("search"), question: nonblankText(MAX_QUESTION_CHARS) }),
+  Schema.Struct({ kind: Schema.Literal("activity"), top: reportRank, topics: Schema.Boolean })
+])
+export type FollowUpPlan = typeof FollowUpPlanSchema.Type
+export const decodeFollowUpPlan = Schema.decodeUnknownEffect(FollowUpPlanSchema, { onExcessProperty: "error" })
+export interface FollowUpVerification { readonly kind: "context" | "clarify"; readonly question: string; readonly answer: string; readonly dialogue: DialogueContext; readonly focus?: number }
 export interface AnswerInput {
   readonly question: string
   /** A quoted previous bot response helps interpret a clarification; never source evidence. */
@@ -61,7 +81,6 @@ export const GeneralAnswerSchema = Schema.Struct({
 })
 export type GeneralAnswer = typeof GeneralAnswerSchema.Type
 export type Answer = typeof AnswerSchema.Type
-export const MAX_QUESTION_CHARS = 2_000
 const decodeAnswer = Schema.decodeUnknownEffect(AnswerSchema, { onExcessProperty: "error" })
 interface RetryWindow { readonly kind: "count" | "time"; readonly max: number; readonly next?: string }
 function notFound(input: AnswerInput, window: RetryWindow, language: string) {

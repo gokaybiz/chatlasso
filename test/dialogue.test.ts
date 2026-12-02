@@ -78,7 +78,12 @@ test("branch dialogue reaches selection, answering and verification; ‘that’ 
     if (latest === firstPerson) assert.equal(hit.text, own, "the other Robin's assertion is not mine")
     const answer = latest === reference ? `${hit.speaker} announced it.` : latest === unsupported ? "I promised to pay." : hit.text
     return JSON.stringify({ found: true, refused: false, language: "en", answer, evidence: [{ message: hit.index, quote: hit.text }] })
-  }))
+  }), { generateFollowUpText: op => Effect.sync(() => {
+    const latest = (JSON.parse(op.input) as { latestUtterance: string }).latestUtterance
+    return JSON.stringify({ decision: latest === reference
+      ? { kind:"reuse", answer:null, focus:null, question:null, top:null, topics:null }
+      : { kind:"search", answer:null, focus:null, question:latest, top:null, topics:null } })
+  }) })
   const { sent, anchors } = await play(root, turns, () => [...rows, member("later", "after the cutoff", actor)], provider, budget)
   assert.equal(anchors.length, 5); assert.match(sent.get("who")!.text, /Jules announced it/); assert.match(sent.get("self")!.text, /Friday/)
   assert.deepEqual(operations.get(reference), ["answer", "verifyAnswer"])
@@ -86,26 +91,30 @@ test("branch dialogue reaches selection, answering and verification; ‘that’ 
   assert.match(sent.get("premise")!.text, /couldn't verify/); assert.equal(sent.get("premise")!.registered, false)
 })
 
-test("‘I meant me’ resolves a pending name choice by sender key, never by a copied display name", async () => {
+test("first-person continuations use sender attribution, never copied display names as identity proof", async () => {
   const root = member("root", "/ask 2 What did Robin say?", photo, 1000)
   const rows = [ { ...member("a", "I am taking the bus to the new building.", actor, 1), speaker:"Robin Hill" },
     { ...member("b", "I will be walking to the rehearsal tomorrow.", photo, 2), speaker:"Robin Moss" } ]
   const turns = [follow("known", "I meant me", actor, "root"), { ...follow("unknown", "Me", null, "root"), speaker:"Robin Hill" }]
-  let calls = 0
   const { sent } = await play(root, turns, () => rows, { summarize:noSummary, answer: input => Effect.sync(() => {
-    calls++; assert.deepEqual(input.participantHints, [{name:"Robin Hill", speaker:"Robin Hill"}]); assert.equal(input.messages[0]?.byCurrentRequester, true)
-    return { found:true, language:"en", answer:rows[0]!.text, evidence:[{message:1, quote:rows[0]!.text}] }
+    assert.equal(input.participantHints, undefined, "self-reference interpretation is semantic, not a local phrase rule")
+    if (input.dialogue?.latestUtterance === "I meant me") {
+      assert.equal(input.messages[0]?.byCurrentRequester, true)
+      return { found:true, language:"en", answer:rows[0]!.text, evidence:[{message:1, quote:rows[0]!.text}] }
+    }
+    assert.equal(input.messages.some(m => m.byCurrentRequester), false, "copied label does not prove sender identity")
+    return { found:false, language:"en", answer:"", evidence:[] }
   }) })
-  assert.equal(calls, 1); assert.match(sent.get("known")!.text, /taking the bus/)
-  assert.equal(sent.get("unknown")!.text, sent.get("root")!.text); assert.match(sent.get("unknown")!.text, /Robin Hill.*Robin Moss/)
+  assert.match(sent.get("known")!.text, /taking the bus/)
+  assert.notEqual(sent.get("unknown")!.text, sent.get("root")!.text); assert.doesNotMatch(sent.get("unknown")!.text, /Robin Hill.*Robin Moss/)
 
   const named = { ...root, text:"/ask 2 What did Robin Hill say?" }
   const stranger = { ...follow("stranger", "Me?", null, named.id), speaker:"Robin Hill" }
   const second = await play(named, [stranger], () => rows, { summarize:noSummary, answer: input => Effect.sync(() => {
-    assert.equal(input.dialogue, undefined, "a bare unknown 'me' does not inherit the previous person's identity")
+    if (input.dialogue) return { found:false, language:"en", answer:"", evidence:[] }
     return { found:true, language:"en", answer:rows[0]!.text, evidence:[{message:1, quote:rows[0]!.text}] }
   }) })
-  assert.match(second.sent.get("stranger")!.text, /can’t match you to a sender/); assert.equal(second.sent.get("stranger")!.registered, true)
+  assert.doesNotMatch(second.sent.get("stranger")!.text, /taking the bus/); assert.equal(second.sent.get("stranger")!.registered, false)
 })
 
 test("an unresolved name choice does not veto an unrelated new question in the same window", async () => {
@@ -125,7 +134,7 @@ test("an answer reference needs all of its actual cited originals, not text matc
   const a = member("a", "We chose the library.", actor, 10), b = member("b", "I booked the room.", photo, 11)
   for (const change of [{ id: "copy" }, { text: "I cancelled the room." }, { speakerKey: actor }, { timestamp: 15 }, { threadId: "elsewhere" }, { replyToId: "other" }]) {
     let answers = 0, verifies = 0
-    const provider: SummaryProvider = { summarize: noSummary, answer: () => Effect.sync(() => {
+    const provider: SummaryProvider = { summarize: noSummary, planFollowUp: () => Effect.succeed({ kind:"reuse" }), answer: () => Effect.sync(() => {
       answers++; return { found:true, language:"en", answer:"They chose and booked the library.", evidence:[{message:1, quote:a.text}, {message:2, quote:b.text}] }
     }), verifyAnswer: () => Effect.sync(() => { verifies++; return true }) }
     const { sent, anchors } = await play(root, [turn], i => i === 1 ? [a, b] : [a, { ...b, ...change }], provider)
@@ -135,7 +144,7 @@ test("an answer reference needs all of its actual cited originals, not text matc
   }
   // Position changes alone are allowed: rebind by ID and content, then use the new local labels.
   const { sent } = await play(root, [turn], i => i === 1 ? [a, b] : [member("earlier", "Before that.", actor, 1), a, b], {
-    summarize: noSummary, answer: input => Effect.sync(() => {
+    summarize: noSummary, planFollowUp: () => Effect.succeed({ kind:"reuse" }), answer: input => Effect.sync(() => {
       if (input.dialogue) assert.deepEqual(input.messages.map(r => [r.text, r.sourcePosition]), [[a.text, 2], [b.text, 3]])
       return { found:true, language:"en", answer:"They chose and booked the library.", evidence:[{message:1, quote:a.text}, {message:2, quote:b.text}] }
     }), verifyAnswer: () => Effect.succeed(true)
@@ -143,39 +152,137 @@ test("an answer reference needs all of its actual cited originals, not text matc
   assert.equal(sent.get("ref")!.registered, true)
 })
 
-test("Turkish replies address published rows without a second history read; an unnamed row is not a guessed identity", async () => {
-  const root = member("root", "/ask 72h Katılımcıların yüzdesel aktiflik oranları nedir?", actor, 1000)
-  const rows = Array.from({ length: 60 }, (_, i) => ({
-    ...member(String(i), `Herkes cuma akşamındaki toplantı için programını hazırladı. ${i}`, i < 30 ? photo : i < 50 ? actor : "key:unnamed", i + 1),
-    speaker: i < 30 ? "Ada" : i < 50 ? "rana_OS" : "Participant [aabbccdd]", speakerName: i < 30 ? "Ada" : i < 50 ? "rana_OS" : null
-  }))
-  const turns = [follow("self", "Listeye 2den girmişim", actor, "root"), follow("who", "Participant kim 😄", photo, "root"),
-    follow("pct", "Peki yüzdesi?", photo, "self"), { ...follow("copied-label", "Peki ben?", null, "root"), speaker: "rana_OS" },
-    follow("other", "Peki ben?", photo, "self")]
-  const trap = () => Effect.die("a row lookup must not call a model")
-  const { sent, anchors } = await play(root, turns, () => rows, { summarize: trap, selectEvidence: trap, answer: trap, verifyAnswer: trap })
-  assert.deepEqual(anchors, ["root"]); assert.match(sent.get("root")!.text, /2\. rana_OS: 20/)
-  assert.match(sent.get("self")!.text, /2\. rana_OS: 20\/60 \(%33,3\)/); assert.match(sent.get("pct")!.text, /20\/60/)
-  assert.match(sent.get("who")!.text, /adı .*görünmüyor[\s\S]+3\..*10\/60/); assert.match(sent.get("other")!.text, /1\. Ada: 30\/60/)
-  assert.match(sent.get("copied-label")!.text, /doğrulayamıyorum/); assert.doesNotMatch(JSON.stringify([...sent.values()]), /aabbccdd|key:unnamed/)
+test("reuse after a context-only turn binds nearest prior citations or fails closed without scanning", async () => {
+  const root = member("root", "/ask 6 What was decided?", actor, 1000)
+  const a = member("a", "We chose the library.", photo, 10), b = member("b", "I booked the room.", photo, 11)
+  const turns = [follow("context", "🪶", actor, "root"), follow("reuse", "📎", actor, "context")]
+  for (const mutate of [false, true]) {
+    let answerCalls = 0
+    const provider: SummaryProvider = { summarize:noSummary,
+      planFollowUp: input => Effect.succeed(input.latestUtterance === "🪶"
+        ? { kind:"context", answer:"We discussed a displayed exchange." }
+        : { kind:"reuse" }),
+      verifyFollowUp:() => Effect.succeed(true),
+      answer: input => Effect.sync(() => {
+        answerCalls++
+        if (input.dialogue) {
+          assert.deepEqual(input.dialogue.turns.map(t => t.hasCitations), [true, undefined])
+          assert.deepEqual(input.messages.map(m => [m.text, m.citedInPreviousAnswer]), [[a.text, true]])
+        }
+        return { found:true, language:"en", answer:a.text, evidence:[{message:1, quote:a.text}] }
+      }), verifyAnswer:() => Effect.succeed(true) }
+    const { sent, anchors } = await play(root, turns, read => read === 1 ? [a,b] : [{...a,...(mutate ? {text:"Changed after citation."} : {})},b], provider)
+    assert.deepEqual(anchors, ["root", "root"])
+    assert.match(sent.get("context")!.text, /displayed exchange/)
+    if (mutate) {
+      assert.equal(answerCalls, 1, "missing rebound citations do not fall back to a generic scan")
+      assert.equal(sent.get("reuse")!.text, replyText("en").unconfirmed)
+    } else {
+      assert.equal(answerCalls, 2)
+      assert.match(sent.get("reuse")!.text, /We chose the library/)
+    }
+  }
 })
 
-test("separate unnamed rows can be clarified by rank; a new factual question about that row must cite its original", async () => {
+test("semantic context replies are checked against displayed report facts; copied names do not prove identity", async () => {
+  const root = member("root", "/ask 72h Katılımcıların yüzdesel aktiflik oranları nedir?", actor, 1000)
+  const rows = Array.from({ length: 60 }, (_, i) => ({
+    ...member(String(i), `Synthetic meeting note ${i}.`, i < 30 ? photo : i < 50 ? actor : "key:unnamed", i + 1),
+    speaker: i < 30 ? "Ada" : i < 50 ? "rana_OS" : "Participant [aabbccdd]", speakerName: i < 30 ? "Ada" : i < 50 ? "rana_OS" : null
+  }))
+  const turns = [follow("self", "🌀", actor, "root"), follow("who", "another novel phrase", photo, "root"),
+    { ...follow("copied-label", "same arbitrary comment", null, "root"), speaker: "rana_OS" }]
+  const provider: SummaryProvider = { summarize:noSummary, planFollowUp: input => Effect.succeed({ kind:"context", answer:"This displayed report contains computed participation counts." }),
+    verifyFollowUp: input => Effect.succeed(input.dialogue.currentRequester !== "rana_OS") }
+  const { sent, anchors } = await play(root, turns, () => rows, provider)
+  assert.deepEqual(anchors, ["root"], "supported report context does not trigger a transcript scan")
+  assert.match(sent.get("self")!.text, /computed participation counts/); assert.match(sent.get("who")!.text, /computed participation counts/)
+  assert.doesNotMatch(sent.get("copied-label")!.text, /rana_OS|Ada|unnamed|aabbccdd/)
+  assert.doesNotMatch(JSON.stringify([...sent.values()]), /aabbccdd|key:unnamed/)
+})
+
+test("malformed plugin plans fail safely and a truthy non-boolean verifier cannot certify context", async () => {
+  const root = member("root", "/ask 3 Who sent the most messages?", actor, 1000)
+  const rows = [{ ...member("source", "Synthetic report evidence.", actor, 1), speakerName:"Reader" }]
+  const malformed = await play(root, [follow("bad-plan", "🪐", photo, "root")], () => rows, {
+    summarize:noSummary, planFollowUp:() => Effect.succeed({ kind:"context", answer:42 } as never),
+    answer:() => Effect.succeed({ found:false, language:"en", answer:"", evidence:[] })
+  })
+  assert.doesNotMatch(malformed.sent.get("bad-plan")!.text, /42|context/)
+
+  const truthy = await play(root, [follow("bad-verdict", "🪐", photo, "root")], () => rows, {
+    summarize:noSummary, planFollowUp:() => Effect.succeed({ kind:"context", answer:"An unchecked assertion." }),
+    verifyFollowUp:() => Effect.succeed("yes" as never)
+  })
+  assert.doesNotMatch(truthy.sent.get("bad-verdict")!.text, /unchecked assertion/)
+})
+
+test("a semantic refinement can focus displayed context, while a new fact returns to the original scoped search", async () => {
   const root = member("root", "/ask 3 Who sent the most messages?", actor, 1000)
   const rows = [member("a", "The venue has a piano.", photo, 1), member("b", "I booked Studio North.", actor, 2), member("c", "There is a bus every hour.", photo, 3)]
     .map(m => ({ ...m, speaker: "Participant", speakerName: null }))
-  const turns = [follow("which", "Who is the unnamed participant?", actor, "root"), follow("two", "2", actor, "which"),
-    follow("venue", "What did that person say about the venue?", photo, "two")]
+  const turns = [follow("which", "arbitrary clarification", actor, "root"), follow("two", "second", actor, "which"),
+    follow("venue", "new factual claim", photo, "two")]
   let verified = false
-  const { sent, anchors } = await play(root, turns, () => rows, { summarize: noSummary, answer: input => Effect.sync(() => {
-    const report = input.dialogue?.activity; assert.equal(report?.focus, 2); assert.equal(report.total, 3)
-    assert.deepEqual(report.rows.map(r => [r.rank, r.count, r.named, r.isCurrentRequester === true]), [[1, 2, false, true], [2, 1, false, false]])
-    assert.doesNotMatch(JSON.stringify(input), /key:actor|key:photographer/)
-    const index = input.messages.findIndex(m => m.activityRank === report.focus); assert.equal(input.messages[index]?.text, rows[1]!.text)
-    return { found:true, language:"en", answer:"They booked Studio North.", evidence:[{message:index + 1, quote:rows[1]!.text}] }
-  }), verifyAnswer: check => Effect.sync(() => (verified = check.dialogue?.activity?.focus === 2 && check.evidence[0]?.activityRank === 2 && check.evidence[0].text === rows[1]!.text)) })
-  assert.deepEqual(anchors, ["root", "root"]); assert.match(sent.get("which")!.text, /#1, #2/)
-  assert.match(sent.get("two")!.text, /2\. Unnamed participant \(2\): 1\/3/); assert.equal(verified, true); assert.match(sent.get("venue")!.text, /Studio North/)
+  const provider: SummaryProvider = { summarize:noSummary,
+    planFollowUp: input => Effect.succeed(input.latestUtterance === "new factual claim"
+      ? { kind:"search", question:"What did the second unnamed participant say about the venue?" }
+      : { kind:"context", answer:"This refers to displayed row two.", focus:2 }),
+    verifyFollowUp: input => Effect.succeed(input.dialogue.activity?.rows.some(r => r.rank === 2) === true),
+    answer: input => Effect.sync(() => {
+      const report = input.dialogue?.activity; assert.equal(report?.focus, 2); assert.equal(report.total, 3)
+      assert.doesNotMatch(JSON.stringify(input), /key:actor|key:photographer/)
+      const index = input.messages.findIndex(m => m.activityRank === report.focus); assert.equal(input.messages[index]?.text, rows[1]!.text)
+      return { found:true, language:"en", answer:"They booked Studio North.", evidence:[{message:index + 1, quote:rows[1]!.text}] }
+    }), verifyAnswer: check => Effect.sync(() => (verified = check.dialogue?.activity?.focus === 2 && check.evidence[0]?.activityRank === 2 && check.evidence[0].text === rows[1]!.text)) }
+  const { sent, anchors } = await play(root, turns, () => rows, provider)
+  assert.deepEqual(anchors, ["root", "root"]); assert.match(sent.get("which")!.text, /displayed row two/)
+  assert.match(sent.get("two")!.text, /displayed row two/); assert.equal(verified, true); assert.match(sent.get("venue")!.text, /Studio North/)
+})
+
+test("identical comments on sibling replies keep their own requester, row focus and computed share; a refinement recounts the root window", async () => {
+  const root = member("root", "/ask 6 Who sent the most messages?", actor, 1000)
+  const rows = [photo, photo, photo, actor, actor, "third"].map((key, i) => ({
+    ...member(String(i), "Gösteri için perşembe günü birlikte prova yapacağız.", key, i + 1), speakerName: key === "third" ? null : "Robin"
+  }))
+  const sibling = "Et cette part-là ?", reaction = "🫴🏼"
+  const turns = [follow("a", reaction, actor, "root"), follow("b", reaction, photo, "root"),
+    follow("aa", sibling, null, "a"), follow("bb", sibling, null, "b"), follow("fewer", "上の二人だけでいい。", photo, "bb")]
+  const readRows = new Set<number>()
+  const { sent, anchors } = await play(root, turns, () => rows, { summarize: noSummary,
+    planFollowUp: (input, language) => Effect.sync(() => {
+      assert.equal(language?.language, "tr"); const report = input.dialogue.activity!
+      if (input.dialogue.turns.length === 3) return { kind:"activity" as const, top:2, topics:false }
+      assert.equal(report.total, 6); assert.equal(report.top, 10); assert.equal(report.topics, false)
+      assert.equal(input.dialogue.turns[0]!.authorActivityRank, 2)
+      if (input.dialogue.turns.length === 2) assert.equal(input.dialogue.turns[1]!.authorActivityRank, report.focus)
+      const row = input.dialogue.turns.length === 1 ? report.rows.find(r => r.isCurrentRequester) : report.rows.find(r => r.rank === report.focus)
+      assert.ok(row); return { kind:"context" as const, focus:row.rank, answer:`#${row.rank}: ${row.count}/${report.total} (${row.share})` }
+    }),
+    verifyFollowUp: check => Effect.sync(() => {
+      const report = check.dialogue.activity!, row = report.rows.find(r => r.rank === check.focus)!
+      readRows.add(row.rank)
+      return check.answer === `#${row.rank}: ${row.count}/${report.total} (${row.share})`
+    }) })
+  assert.deepEqual(anchors, ["root", "root"]); assert.deepEqual(readRows, new Set([1, 2]))
+  assert.equal(sent.get("aa")!.text, "#2: 2/6 (%33,3)"); assert.equal(sent.get("bb")!.text, "#1: 3/6 (%50)")
+  assert.match(sent.get("fewer")!.text, /Diğer \(1\): 1/); assert.doesNotMatch(sent.get("fewer")!.text, /\n3\./)
+})
+
+test("a terse reply to an ordinary grounded answer inherits the group language and cannot exceed its verification budget", async () => {
+  const root = member("root", "/ask 1 When do they meet?", actor, 1000)
+  const source = member("source", "Yarın sabah kütüphanede görüşülecek.", photo, 1)
+  const turn = follow("reaction", "🪁", photo, "root"), budget = 550
+  let plans = 0, verifies = 0
+  const { anchors, sent } = await play(root, [turn], () => [source], { summarize:noSummary,
+    answer:() => Effect.succeed({found:true, language:"tr", answer:source.text, evidence:[{message:1, quote:source.text}]}),
+    planFollowUp:(input, language) => Effect.sync(() => {
+      plans++; assert.equal(language?.language, "tr"); assert.equal(input.latestUtterance, "🪁")
+      assert.ok(JSON.stringify(input).length <= budget); return {kind:"context" as const, answer:"z".repeat(500)}
+    }), verifyFollowUp:() => Effect.sync(() => { verifies++; return true })
+  }, budget)
+  assert.deepEqual(anchors, ["root"]); assert.equal(plans, 1); assert.equal(verifies, 0)
+  assert.equal(sent.get("reaction")!.text, replyText("tr").unconfirmed); assert.equal(sent.get("reaction")!.registered, false)
 })
 
 test("a bounded branch retains the latest question even when it consumes the whole question limit", async () => {

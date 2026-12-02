@@ -5,7 +5,7 @@ import type { StoredTurn } from "./dialogue.js"
 import type { ActivitySnapshot } from "./activity-reference.js"
 
 export interface AskOrigin {
-  readonly root: ChatMessage; readonly question: string; readonly window: MessageWindow
+  readonly root: ChatMessage; readonly question: string; readonly window: MessageWindow; readonly language: string
   readonly turns: readonly StoredTurn[]; readonly activity?: ActivitySnapshot
 }
 interface Target extends AskOrigin { readonly key: string; readonly expires: number; delivered: boolean }

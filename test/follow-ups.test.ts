@@ -3,6 +3,7 @@ import assert from "node:assert/strict"
 import { Effect } from "effect"
 import { AskReplies } from "../src/ask-replies.js"
 import { runBot, type ChatDriver, type ChatMessage, type SummaryProvider } from "../src/core.js"
+import { makeModelProvider } from "../src/model.js"
 
 const latch = () => {
   let resolve!: () => void
@@ -38,15 +39,15 @@ test("a real clarification uses the original anchor, clarified speaker, previous
       push(quote("follow"));push(quote("follow"));push(quote("another-peer",{speaker:"Another peer",speakerKey:"peer-b"}))
     })
   }
-  const provider: SummaryProvider = {summarize:()=>Effect.die("unexpected"),answer:x=>Effect.sync(()=>{
+  const provider: SummaryProvider = {summarize:()=>Effect.die("unexpected"),planFollowUp: input => Effect.succeed({kind:"search", question:input.latestUtterance}),answer:x=>Effect.sync(()=>{
     assert.deepEqual(x.participantHints?.map(h=>h.speaker), ["Ayşe Demir"])
     assert.ok(x.dialogue); assert.match(x.question, /Follow-up: Ayşe Demir/)
     if (x.dialogue.latestUtterance === "Peki bunu kim söyledi?") {
       assert.deepEqual(x.dialogue.turns.map(t => t.utterance), ["Ayşe neden ayrıldı?", "Ayşe Demir"])
-      assert.deepEqual(x.messages.map(m => [m.text, m.citedInPreviousAnswer]), [["Tatil için ayrıldım.", true]])
+      assert.deepEqual(x.messages.map(m => [m.text, m.citedInPreviousAnswer]), [["Tatil için ayrıldım.", true], ["Yarın yola çıkacağım.", undefined]])
       assert.match(x.previousReply!, /Tatil/)
     } else {
-      assert.deepEqual(x.messages.map(m=>m.text), ["Tatil için ayrıldım.", "Yarın yola çıkacağım."])
+      assert.deepEqual(x.messages.map(m=>[m.text,m.citedInPreviousAnswer]), [["Tatil için ayrıldım.", undefined], ["Yarın yola çıkacağım.", undefined]])
       assert.match(x.previousReply!, /Ayşe Yılmaz/); assert.equal(x.dialogue.latestUtterance, "Ayşe Demir")
       assert.equal(x.dialogue.turns.length, 1, "both siblings quoted the original clarification")
       assert.match(x.dialogue.turns[0]!.reply, /Hangi katılımcı/)
@@ -56,6 +57,48 @@ test("a real clarification uses the original anchor, clarified speaker, previous
   }),verifyAnswer: x=>Effect.succeed(!!x.previousReply && x.evidence.length===1 && x.evidence[0]!.speaker==="Ayşe Demir" && !!x.dialogue)}
   await Effect.runPromise(runBot(driver,provider),{signal:t.signal})
   assert.deepEqual(replies,["ask","follow","another-peer","pronoun"]); assert.equal(found.length,3); assert.equal(reads.length,4); assert.ok(reads.every(r=>r===ask))
+})
+
+test("bounded semantic hook handles an arbitrary native reaction and rejects unsupported identity claims", {timeout: 5000}, async t => {
+  for (const unsupported of [false, true]) {
+    const root = { ...ask, text:"/ask 3 Who sent the most messages?" }, done = latch(), sent:string[] = [], operations:string[] = [], inputs:string[] = []
+    let push:(m:ChatMessage)=>void = () => {}
+    const provider = makeModelProvider(() => Effect.die("default five-operation hook must not run"), { generateFollowUpText: request => Effect.sync(() => {
+      operations.push(request.operation); inputs.push(request.input)
+      if (request.operation === "planFollowUp") {
+        assert.match(request.instructions, /ISO language tag: en/, "terse reactions inherit the report language")
+        const schema = request.schema as { type?: string; required?: readonly string[]; additionalProperties?: boolean }
+        assert.equal(schema.type, "object", "planner uses a strict object root")
+        assert.deepEqual(schema.required, ["decision"])
+        assert.equal(schema.additionalProperties, false)
+        return JSON.stringify({ decision: { kind:"context", answer: unsupported
+          ? "You are Robin and sent the most messages." : "This report shows the displayed participation counts.", focus:1, question:null, top:null, topics:null } })
+      }
+      const check = JSON.parse(request.input) as { focus?: number }
+      assert.equal(check.focus, 1, "the proposed focus reaches independent verification")
+      return JSON.stringify({ supported: unsupported === false })
+    }) })
+    const originals = [
+      { ...ask, id:"source-a", timestamp:10, speaker:"Reader", speakerName:"Reader", speakerKey:"member-a", text:"synthetic one" },
+      { ...ask, id:"source-b", timestamp:20, speaker:"Robin", speakerName:"Robin", speakerKey:"member-b", text:"synthetic two" },
+      { ...ask, id:"source-c", timestamp:30, speaker:"Robin", speakerName:"Robin", speakerKey:"member-b", text:"synthetic three" }
+    ]
+    const driver:ChatDriver = {
+      run:(emit) => Effect.promise(async()=>{ push=emit; emit(root); await done.promise }),
+      history:() => Effect.succeed({ complete:true, messages:originals }),
+      reply:(message, text, register) => Effect.sync(()=>{
+        sent.push(text)
+        if (message === root) { register!("native-report"); push(quote("reaction", { speaker:"Reader", speakerKey:"member-a", text:"🪐", replyToId:"native-report" })) }
+        else done.resolve()
+      })
+    }
+    await Effect.runPromise(runBot(driver, provider), { signal:AbortSignal.timeout(3500) })
+    assert.deepEqual(operations, ["planFollowUp", "verifyFollowUp"])
+    assert.ok(inputs.every(input => input.length <= 60_000), "planner/verifier JSON stays within maxTranscriptChars")
+    assert.ok(inputs.every(input => !/speakerKey|source-a|source-b|source-c|native-report|chatId|threadId/.test(input)))
+    if (unsupported) assert.doesNotMatch(sent[1]!, /Robin|sent the most/)
+    else assert.match(sent[1]!, /displayed participation counts/)
+  }
 })
 
 test("quoting bot notices, non-grounded replies or another member never starts another job", {timeout: 5000}, async t => {
@@ -104,7 +147,7 @@ test("a remembered branch expires with its native target and is never inherited 
   const active = new AskReplies(), fresh = new AskReplies()
   const driver: ChatDriver = { run:() => Effect.void, history:() => Effect.die("unused"),
     reply:(_, __, register) => Effect.sync(() => register!("outbound")) }
-  await Effect.runPromise(active.send(driver, ask, "answer", {root:ask, question:"Q", window:{kind:"count",count:2}, turns:[]}))
+  await Effect.runPromise(active.send(driver, ask, "answer", {root:ask, question:"Q", window:{kind:"count",count:2}, language:"tr", turns:[]}))
   const target = active.lookup("room", "room", "outbound")!
   assert.ok(active.confirmed(target)); assert.equal(fresh.lookup("room", "room", "outbound"), undefined)
   t.mock.timers.tick(30 * 60_000); assert.equal(active.confirmed(target), false); assert.equal(active.lookup("room", "room", "outbound"), undefined)

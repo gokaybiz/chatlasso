@@ -1,7 +1,7 @@
 import { test } from "node:test"
 import assert from "node:assert/strict"
 import { Effect } from "effect"
-import { activityIntent, activityReport, followupActivity } from "../src/activity.js"
+import { activityIntent, activityReport } from "../src/activity.js"
 import { parseWindow } from "../src/windows.js"
 import { makeModelProvider, type ModelRequest } from "../src/model.js"
 import { runBot, type ChatDriver, type ChatMessage, type SummaryProvider, type HistoryQuery } from "../src/core.js"
@@ -15,9 +15,6 @@ test("activity intent distinguishes rankings from opinions, other percentages an
   for (const q of [question, "Kim en çok mesaj yazdı?", "En aktif üyeler kim?", "Who sent the most messages?", "What topics does each participant discuss?", "Hur stor andel av meddelandena skrev varje deltagare?", "¿Qué porcentaje de mensajes escribió cada participante?"]) assert.ok(activityIntent(q), q)
   for (const q of ["What percentage of participants voted yes?", "Did Alex discuss a top list?", "When did the activity start?", "Katılımcıların yüzde kaçı evet dedi?", "Ayşe neden ayrıldı?"]) assert.equal(activityIntent(q), undefined, q)
   assert.equal(activityIntent("rank participants by message count, top 8\nFollow-up: ilk 3")?.top, 3)
-  assert.deepEqual(followupActivity(question, "sadece ilk 3 kişiyi göster"), {topics:true,top:3})
-  assert.deepEqual(followupActivity(question, "only percentages"), {topics:false,top:10})
-  assert.equal(followupActivity(question, "Deniz maraton hakkında tam olarak ne dedi?"), undefined)
   assert.equal(parseWindow("72h soru?", 10)?.window.kind, "time")
   assert.deepEqual(parseWindow("72h soru?", 10), parseWindow("72 hours soru?", 10))
   assert.equal(parseWindow("72hrsX soru?", 20_000), undefined)

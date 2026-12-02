@@ -1,9 +1,10 @@
 import { createHash } from "node:crypto"
 import type { ChatMessage } from "./core.js"
 import type { AskOrigin } from "./ask-replies.js"
-import { matchParticipants, normalizedWords, type ParticipantHint } from "./participants.js"
+import { share } from "./activity-reference.js"
+import { matchParticipants, type ParticipantHint } from "./participants.js"
 import { withReplyLinks } from "./question-context.js"
-import type { AnswerInput, DialogueContext, DialogueTurn, PriorEvidence, TranscriptRecord } from "./questions.js"
+import type { AnswerInput, DialogueContext, DialogueTurn, FollowUpInput, FollowUpPlan, PriorEvidence, TranscriptRecord } from "./questions.js"
 
 const MAX_TURNS = 4, UTTERANCE_CHARS = 800, REPLY_CHARS = 1800
 const clip = (s: string, n: number) => s.length <= n ? s : s.slice(0, Math.floor((n - 1) / 2)) + "…" + s.slice(-Math.ceil((n - 1) / 2))
@@ -41,14 +42,17 @@ export function appendTurn(turns: readonly StoredTurn[], message: ChatMessage, u
 
 function dialogueContext({ turns, activity }: AskOrigin, message: ChatMessage, latestUtterance: string): DialogueContext {
   const key = senderKey(message)
-  const publicTurns = turns.map(({ utterance, author, reply, authorKey }): DialogueTurn => ({
-    utterance, author, reply, ...(key && authorKey ? { authorIsCurrent: key === authorKey } : {})
-  }))
-  const rows = activity?.rows.map(({ rank, label, count, named, speakerKey }) => ({
-    rank, label, count, named, ...(key && key === speakerKey ? { isCurrentRequester: true as const } : {})
-  }))
+  const publicTurns = turns.map(({ utterance, author, reply, authorKey, sources }): DialogueTurn => {
+    const row = authorKey ? activity?.rows.find(r => r.speakerKey === authorKey) : undefined
+    return { utterance, author, reply, ...(key && authorKey ? { authorIsCurrent: key === authorKey } : {}),
+      ...(row && { authorActivityRank: row.rank }), ...(sources.length > 0 && { hasCitations: true }) }
+  })
   return { latestUtterance, currentRequester: label(message), turns: publicTurns,
-    ...(activity && rows ? { activity: { total: activity.total, focus: activity.focus, rows } } : {}) }
+    ...(activity && { activity: { ...activity.intent, total: activity.total, focus: activity.focus,
+      rows: activity.rows.map(({ rank, label, count, named, speakerKey }) => ({
+        rank, label, count, share: share(count, activity.total, activity.language), named,
+        ...(key && key === speakerKey ? { isCurrentRequester: true as const } : {})
+      })) } }) }
 }
 /** Compatibility text for existing providers. Never cut the new question to make room for an old one. */
 function branchQuestion(root: string, previous: readonly string[], latest: string, limit: number) {
@@ -61,59 +65,64 @@ function branchQuestion(root: string, previous: readonly string[], latest: strin
   }
   return question
 }
-interface People { readonly hints: readonly ParticipantHint[]; readonly ambiguous?: readonly string[]; readonly unmatchedSelf?: true }
-function branchParticipants(latest: string, prior: readonly string[], messages: readonly ChatMessage[], requester?: ChatMessage): People {
-  const selfReference = requester && /^(?:me|myself|i meant me|ben|beni|beni kastettim|kendim)$/u.test(normalizedWords(latest).join(" "))
-  if (selfReference) {
-    const key = senderKey(requester), self = key && messages.find(m => m.speakerKey === key)
-    if (self) return { hints: self.speakerName === null ? [] : [{ name: self.speakerName ?? self.speaker, speaker: self.speaker }] }
-  } else {
-    const current = matchParticipants(latest, messages)
-    if (!requester || current.ambiguous || current.hints.length) return current
+interface People { readonly hints: readonly ParticipantHint[]; readonly ambiguous?: readonly string[] }
+function branchParticipants(latest: string, previous: readonly string[], messages: readonly ChatMessage[]): People {
+  // Name matches only suggest records to retrieve. Never use a nickname or a previous turn
+  // to identify the person sending the current message.
+  const current = matchParticipants(latest, messages)
+  if (current.ambiguous || current.hints.length) return current
+  for (const utterance of previous) {
+    const prior = matchParticipants(utterance, messages)
+    if (prior.ambiguous) return { hints: [] }
+    if (prior.hints.length) return prior
   }
-  for (const q of new Set(prior)) {
-    const match = matchParticipants(q, messages)
-    // The branch carries the earlier question and its choices. An old ambiguity is not a veto on
-    // a new factual question; and a previously chosen name is not proof of who is now saying “me”.
-    if (match.ambiguous) return selfReference ? match : { hints: [] }
-    if (match.hints.length) return selfReference ? { hints: [], unmatchedSelf: true } : match
-  }
-  return selfReference ? { hints: [], unmatchedSelf: true } : { hints: [] }
+  return current
 }
-/** Only a question about the previous answer itself can be satisfied by its cited subset. */
-const evidenceReferences = [
-  /^who (?:said|wrote|reported|announced|confirmed|suggested) (?:it|that|this|so)(?: again)?$/u,
-  /^(?:show|quote) (?:me )?(?:the )?(?:source|original|message|quote)$/u,
-  /^(?:can you |could you )?(?:explain|rephrase|clarify) (?:that|this|your answer)(?: again)?$/u,
-  /^(?:bunu |onu |boyle )?kim (?:dedi|soyledi|yazdi|bildirdi|soylemis|yazmis)$/u,
-  /^(?:(?:bunu |onu )?(?:tekrar |daha kisa )?(?:aciklar|anlatir) misin|hangi mesaj(?:di)?|vem (?:sa|skrev) det|quien (?:lo dijo|dijo eso))$/u
-]
-interface PreparedQuestion { readonly input: AnswerInput; readonly ambiguous?: readonly string[]; readonly unmatchedSelf?: true; readonly prior?: PriorEvidence }
+interface PreparedQuestion { readonly input: AnswerInput; readonly ambiguous?: readonly string[]; readonly prior?: PriorEvidence }
 
 /** Project only the scoped page and the one addressed branch onto provider-safe fields. */
 export function prepareQuestion(latest: string, message: ChatMessage, records: readonly TranscriptRecord[], originals: readonly ChatMessage[],
-  limit: number, branch?: AskOrigin): PreparedQuestion {
+  limit: number, branch?: AskOrigin, plan?: FollowUpPlan): PreparedQuestion {
   const previous = branch ? [...branch.turns].reverse().map(t => t.utterance) : []
-  const participants = branchParticipants(latest, branch ? [...previous, branch.question] : [], originals, branch ? message : undefined)
+  const question = plan?.kind === "search" ? plan.question : latest
+  const participants = branchParticipants(question, previous, originals)
   const hints = participants.hints.length ? { participantHints: participants.hints } : {}
   const linked = withReplyLinks(records, originals)
   if (!branch) return { ambiguous: participants.ambiguous, input: { question: latest, messages: linked, ...hints } }
 
   const last = branch.turns.at(-1), cited = [...branch.turns].reverse().find(t => t.sources.length)
-  const positions = reboundPositions(cited, originals), priorRows = new Set(positions), key = senderKey(message)
+  const rebound = reboundPositions(cited, originals)
+  // Compare to the same turn we rebound: an intervening conversational reply has no sources of its own.
+  const positions = rebound.length === cited?.sources.length ? rebound : [], priorRows = new Set(positions), key = senderKey(message)
   const ranks = new Map(branch.activity?.rows.flatMap(r => r.speakerKey ? [[r.speakerKey, r.rank] as const] : []))
   const messages = linked.map((record, i): TranscriptRecord => {
     const sender = originals[i]!.speakerKey, rank = sender ? ranks.get(sender) : undefined
     return { ...record, ...(key && key === sender ? { byCurrentRequester: true } : {}),
       ...(priorRows.has(i + 1) ? { citedInPreviousAnswer: true } : {}), ...(rank ? { activityRank: rank } : {}) }
   })
-  const q = normalizedWords(latest).join(" ").replace(/^(?:peki|so|and) /u, "")
-  const referenceOnly = !!last?.sources.length && evidenceReferences.some(p => p.test(q))
+  const referenceOnly = plan?.kind === "reuse"
   return {
-    ambiguous: participants.ambiguous, unmatchedSelf: participants.unmatchedSelf,
-    input: { question: branchQuestion(branch.question, previous, latest, limit), messages, ...hints,
+    ambiguous: referenceOnly ? undefined : participants.ambiguous,
+    input: { question: branchQuestion(branch.question, previous, question, limit), messages, ...hints,
       ...(last ? { previousReply: clip(last.reply, 900) } : {}), dialogue: dialogueContext(branch, message, latest) },
-    prior: { positions: referenceOnly && positions.length !== last?.sources.length ? [] : positions, referenceOnly }
+    prior: { positions, referenceOnly }
+  }
+}
+
+/** Drop older turns before clipping the quoted exchange. Never clip the current utterance or requester relations. */
+function* dialogueVariants(d: DialogueContext) {
+  yield d
+  for (let i = 1; i < d.turns.length; i++) yield { ...d, turns: d.turns.slice(i) }
+  const last = d.turns.at(-1)
+  if (last) for (const n of [360, 100, 60]) yield {
+    ...d, turns: [{ ...last, utterance: clip(last.utterance, n), reply: clip(last.reply, n) }]
+  }
+}
+export function prepareFollowUpInput(branch: AskOrigin, message: ChatMessage, latestUtterance: string, maxChars: number): FollowUpInput | undefined {
+  const priorVerifiedSourcesAvailable = branch.turns.some(t => t.sources.length > 0)
+  for (const dialogue of dialogueVariants(dialogueContext(branch, message, latestUtterance))) {
+    const input = { latestUtterance, dialogue, priorVerifiedSourcesAvailable }
+    if (JSON.stringify(input).length <= maxChars) return input
   }
 }
 
@@ -123,18 +132,11 @@ export function fitDialogue(fields: Fields, fits: (candidate: Fields) => boolean
   const d = fields.dialogue
   if (!d || fits(fields)) return fields
   const base = { question: d.latestUtterance, ...(fields.participantHints ? { participantHints: fields.participantHints } : {}) }
-  const withTurns = (turns: readonly DialogueTurn[]) => ({ ...base, dialogue: { ...d, turns } })
-  for (let skip = 0; skip < d.turns.length; skip++) {
-    const shorter = withTurns(d.turns.slice(skip))
-    if (fits(shorter)) return shorter
+  let candidate: Fields = fields
+  for (const dialogue of dialogueVariants(d)) {
+    candidate = { ...base, dialogue }
+    if (fits(candidate)) break
   }
-  const last = d.turns.at(-1)
-  if (!last) return withTurns([])
-  const compact = (cap: number) => withTurns([{ ...last, utterance: clip(last.utterance, cap), reply: clip(last.reply, cap) }])
-  for (const cap of [360, 100]) {
-    const shorter = compact(cap)
-    if (fits(shorter)) return shorter
-  }
-  // If even this cannot fit, use the normal size notice rather than answering an orphaned “that?”.
-  return compact(60)
+  // Even the smallest result retains the quoted exchange. Callers fail closed if it cannot fit.
+  return candidate
 }

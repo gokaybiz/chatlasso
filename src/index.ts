@@ -58,6 +58,8 @@ function isProvider(value: unknown): value is SummaryProvider {
     (value.selectEvidence === undefined || Predicate.isFunction(value.selectEvidence)) &&
     (value.answer === undefined || Predicate.isFunction(value.answer)) &&
     (value.verifyAnswer === undefined || Predicate.isFunction(value.verifyAnswer)) &&
+    (value.planFollowUp === undefined || Predicate.isFunction(value.planFollowUp)) &&
+    (value.verifyFollowUp === undefined || Predicate.isFunction(value.verifyFollowUp)) &&
     (value.answerGeneral === undefined || Predicate.isFunction(value.answerGeneral)) &&
     (value.describeTopics === undefined || Predicate.isFunction(value.describeTopics))
 }
