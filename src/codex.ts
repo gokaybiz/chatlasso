@@ -51,7 +51,7 @@ const invoke = (dir: string, executable: string, model: string, input: string, t
     return Effect.promise(async () => { stop(); await closed })
   })
 
-const generateText = (options: CodexOptions) => Effect.fn("Codex.generateText")(function*(request: ModelRequest) {
+const generateText = (options: CodexOptions) => Effect.fn("Codex.generateText")(function*(request: Omit<ModelRequest, "operation">) {
   if (request.input.length > (options.maxInputChars ?? DEFAULT_INPUT_CHARS)) return yield* Effect.fail(new Error("Transcript exceeds safe limit"))
   return yield* Effect.acquireUseRelease(
     Effect.tryPromise(() => mkdtemp(join(tmpdir(), "chat-summary-"))), // mkdtemp creates mode 0700
@@ -72,5 +72,9 @@ const generateText = (options: CodexOptions) => Effect.fn("Codex.generateText")(
 })
 
 export function makeCodexProvider(options: CodexOptions = {}): SummaryProvider {
-  return makeModelProvider(generateText(options), { maxInputBytes: (options.maxInputChars ?? DEFAULT_INPUT_CHARS) * 4 })
+  const transport = generateText(options)
+  return makeModelProvider(transport, {
+    maxInputBytes: (options.maxInputChars ?? DEFAULT_INPUT_CHARS) * 4,
+    generateGeneralText: transport
+  })
 }

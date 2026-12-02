@@ -21,9 +21,12 @@ Use CHAT_DRIVER_MODULE or CHAT_PROVIDER_MODULE for a trusted local default expor
 Set WHATSAPP_ALLOWED_CHATS to comma-separated group IDs (@g.us). DMs and unlisted groups are ignored.
 Use WHATSAPP_PAIRING_PHONE during setup for phone-code linking instead of QR (international digits only).
 State: ~/.chat-summarizer/account-default/; override the parent directory with CHAT_SUMMARIZER_STATE_DIR.
-CHAT_DEFAULT_LANGUAGE selects the fallback for help/empty history (e.g. tr); chat output uses the majority language.
+CHAT_DEFAULT_LANGUAGE selects the fallback (e.g. tr). Chat-grounded replies use the majority language; standalone answers use the question’s language.
 The only built-in model backend is Codex CLI (gpt-6-luna, medium reasoning by default; CODEX_MODEL and CODEX_BIN override it). Its read-only sandbox is not a guarantee of no tools. CHAT_MODEL_TRANSPORT is retained only to reject stale non-codex settings; custom model plugins are selected independently with CHAT_PROVIDER_MODULE.
-Commands in allowed groups: /help, /summarize 50 or 3 months, /ask 50 <question> or 1year <question>. Counts 1-${MAX_MESSAGES}; UTC units: seconds, minutes, hours, days, weeks, months, years (compact or spaced). Time ranges search up to ${MAX_MESSAGES} eligible messages by default (CHAT_MAX_TIME_MESSAGES may lower this cap). No mention needed.`
+Commands in allowed groups (no mention needed):
+  /help · /summarize 50 · /summarize 3 months · /ask 50 <question> · /ask 1year <question>
+  /ask -1 <question>   answer from general knowledge, without chat history or live lookup (e.g. /ask -1 5*5=?)
+Counts 1-${MAX_MESSAGES}; UTC units: seconds, minutes, hours, days, weeks, months, years (compact or spaced). Time ranges search up to ${MAX_MESSAGES} eligible messages by default (CHAT_MAX_TIME_MESSAGES may lower this cap).`
 
 function isDriver(value: unknown): value is ChatDriver {
   return Predicate.isObject(value) && Predicate.isFunction(value.run) && Predicate.isFunction(value.history) &&
@@ -53,7 +56,8 @@ function isProvider(value: unknown): value is SummaryProvider {
     (value.merge === undefined || Predicate.isFunction(value.merge)) &&
     (value.selectEvidence === undefined || Predicate.isFunction(value.selectEvidence)) &&
     (value.answer === undefined || Predicate.isFunction(value.answer)) &&
-    (value.verifyAnswer === undefined || Predicate.isFunction(value.verifyAnswer))
+    (value.verifyAnswer === undefined || Predicate.isFunction(value.verifyAnswer)) &&
+    (value.answerGeneral === undefined || Predicate.isFunction(value.answerGeneral))
 }
 
 function validateModelTransport(): void {
@@ -66,7 +70,7 @@ async function selectProvider(): Promise<SummaryProvider> {
   if (!modulePath) return makeCodexProvider({ model: process.env.CODEX_MODEL })
   const provider: unknown = (await import(pathToFileURL(resolve(modulePath)).href)).default
   if (!isProvider(provider)) {
-    throw new Error("CHAT_PROVIDER_MODULE must export a default SummaryProvider: summarize is required; merge, selectEvidence, answer and verifyAnswer must be methods if provided.")
+    throw new Error("CHAT_PROVIDER_MODULE must export a default SummaryProvider: summarize is required; merge, selectEvidence, answer, verifyAnswer and answerGeneral must be methods if provided.")
   }
   return provider
 }

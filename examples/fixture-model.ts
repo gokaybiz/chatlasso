@@ -16,4 +16,4 @@ export default makeModelProvider(({ operation, input }) => Effect.sync(() => {
     case "answer": return JSON.stringify({ refused: false, found: false, language: "en", answer: "", evidence: [] })
     case "verifyAnswer": return JSON.stringify({ supported: false })
   }
-}))
+}), { generateGeneralText: () => Effect.succeed(JSON.stringify({ status: "unknown", answer: "" })) })

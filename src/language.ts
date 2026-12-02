@@ -30,7 +30,7 @@ function detectMessage(text: string): string | undefined {
 
 export function questionLanguage(question: string, fallback: string): string {
   // Common Turkish question words also work when a phone keyboard omitted diacritics.
-  if (/(?:^|\s)(?:neden|niye|niçin|nicin|nasıl|nasil|hangi|nerede|kaç|kac)(?=\s|[?!.]|$)|^ne oldu\b/iu.test(question)) return "tr"
+  if (/(?:^|\s)(?:neden|niye|niçin|nicin|nasıl|nasil|hangi|nerede|nerenin|kaç|kac|kim\s+iktidar(?:da)?)(?=\s|[?!.]|$)|^ne oldu\b/iu.test(question)) return "tr"
   return detectMessage(question) ?? languageCode(fallback) ?? "en"
 }
 

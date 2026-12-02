@@ -3,14 +3,14 @@ import { matchParticipants } from "./participants.js"
 import { summarizeRecords } from "./summary-batches.js"
 import { largerWindow, MAX_MESSAGES, parseWindow, timeSince, type MessageWindow } from "./windows.js"
 import { withReplyLinks } from "./question-context.js"
-import { answerQuestion, MAX_QUESTION_CHARS, type Answer, type AnswerInput, type AnswerVerification, type EvidenceSelection } from "./questions.js"
+import { answerQuestion, GeneralAnswerSchema, MAX_QUESTION_CHARS, type Answer, type AnswerInput, type AnswerVerification, type EvidenceSelection, type GeneralAnswer } from "./questions.js"
 import { languageCode, questionLanguage, selectLanguage, type LanguageContext } from "./language.js"
 export type { ParticipantHint } from "./participants.js"
 export type { LanguageContext, ReplyLanguage } from "./language.js"
 import { renderSummary, type SummaryReport } from "./report.js"
 import { replyText, usageText } from "./reply-text.js"
 export type { SummaryReport } from "./report.js"
-export { AnswerSchema, type Answer, type AnswerInput, type AnswerVerification, type EvidenceSelection } from "./questions.js"
+export { AnswerSchema, GeneralAnswerSchema, type Answer, type AnswerInput, type AnswerVerification, type EvidenceSelection, type GeneralAnswer } from "./questions.js"
 export { MAX_MESSAGES } from "./windows.js"
 
 export const SummarySchema = Schema.Struct({
@@ -84,6 +84,8 @@ export interface SummaryProvider {
   answer?(input: AnswerInput, language?: LanguageContext): Effect.Effect<Answer, Error>
   /** Certify that the cited messages directly support the proposed answer. Without this, only an exact whole-message quote can be posted. */
   verifyAnswer?(check: AnswerVerification, language?: LanguageContext): Effect.Effect<boolean, Error>
+  /** Optional standalone informational answer; receives no chat transcript or identifiers. */
+  answerGeneral?(question: string, language?: LanguageContext): Effect.Effect<GeneralAnswer, Error>
 }
 export interface BotOptions {
   /** Used when no history language is known, including for /help. Defaults to English. */
@@ -93,7 +95,7 @@ export interface BotOptions {
   readonly maxTranscriptChars?: number
 }
 
-type Command = { kind: "summary"; window: MessageWindow } | { kind: "ask"; window: MessageWindow; question: string } | { kind: "usage" }
+type Command = { kind: "summary"; window: MessageWindow } | { kind: "ask"; window: MessageWindow; question: string } | { kind: "general"; question: string } | { kind: "usage" }
 interface Job { message: ChatMessage; command: Command }
 
 const parseCommand = (message: ChatMessage, max: number): Command | undefined => {
@@ -102,10 +104,16 @@ const parseCommand = (message: ChatMessage, max: number): Command | undefined =>
   if (/^\/help$/i.test(text)) return { kind: "usage" }
   const verb = /^\/(summarize|ask)(?=\s|$)/i.exec(text)
   if (!verb) return
-  const parsed = parseWindow(text.slice(verb[0].length).trimStart(), max)
+  const argument = text.slice(verb[0].length).trimStart()
+  const ask = verb[1]!.toLowerCase() === "ask"
+  if (ask && /^-1(?:\s|$)/u.test(argument)) {
+    const question = argument.slice(2).trim()
+    return question && question.length <= MAX_QUESTION_CHARS ? { kind: "general", question } : { kind: "usage" }
+  }
+  const parsed = parseWindow(argument, max)
   if (parsed) {
     const { window, rest } = parsed
-    if (verb[1]!.toLowerCase() === "summarize") {
+    if (!ask) {
       if (!rest) return { kind: "summary", window }
     } else if (rest && rest.length <= MAX_QUESTION_CHARS) return { kind: "ask", window, question: rest }
   }
@@ -116,6 +124,16 @@ const report = Effect.fn("ChatSummarizer.report")(function*(
   driver: ChatDriver, provider: SummaryProvider, { message, command }: Job, max: number, monthMax: number, maxChars: number, fallback: string
 ) {
   if (command.kind === "usage") return usageText(max, monthMax, fallback, MAX_QUESTION_CHARS)
+  if (command.kind === "general") {
+    const ui = replyText(fallback)
+    if (!provider.answerGeneral) return ui.generalUnsupported
+    const result = yield* provider.answerGeneral(command.question, { language: fallback })
+    const decoded = yield* Schema.decodeUnknownEffect(GeneralAnswerSchema, { onExcessProperty: "error" })(result)
+    if (decoded.status === "unknown") return ui.generalUnknown
+    if (decoded.status === "refused") return ui.generalRefused
+    const answer = decoded.answer.trim()
+    return answer && answer.length <= MAX_QUESTION_CHARS ? answer : ui.generalFailed
+  }
   const before = message.timestamp
   const anchor = DateTime.make(before)
   if (Option.isNone(anchor)) return usageText(max, monthMax, fallback, MAX_QUESTION_CHARS)
@@ -193,9 +211,12 @@ export const runBot = Effect.fn("ChatSummarizer.run")(function*(driver: ChatDriv
   }).pipe(Effect.tap(() => Queue.end(jobs)))
 
   const work = Stream.runForEach(Stream.fromQueue(jobs), (job) => {
-    const fallback = job.command.kind === "ask" ? questionLanguage(job.command.question, defaultLanguage) : defaultLanguage
+    const fallback = job.command.kind === "ask" || job.command.kind === "general" ? questionLanguage(job.command.question, defaultLanguage) : defaultLanguage
     return report(driver, provider, job, max, monthMax, maxChars, fallback).pipe(
-      Effect.catch(() => Effect.succeed(job.command.kind === "ask" ? replyText(fallback).askFailed : replyText(fallback).summaryFailed)),
+      Effect.catch(() => {
+        const ui = replyText(fallback)
+        return Effect.succeed(job.command.kind === "general" ? ui.generalFailed : job.command.kind === "ask" ? ui.askFailed : ui.summaryFailed)
+      }),
       // Do not retry sends blindly: a rejected send may already have reached the chat.
       Effect.flatMap((text) => driver.reply(job.message, text)),
       Effect.catch(() => Effect.logWarning("Could not deliver a chat summary reply"))

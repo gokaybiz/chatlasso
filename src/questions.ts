@@ -30,6 +30,10 @@ export const AnswerSchema = Schema.Struct({
   found: Schema.Boolean, language: Schema.String, answer: Schema.String,
   evidence: Schema.Array(Schema.Struct({ message: Schema.Int, quote: Schema.String })), refused: Schema.optionalKey(Schema.Boolean)
 })
+export const GeneralAnswerSchema = Schema.Struct({
+  status: Schema.Literals(["answered", "unknown", "refused"]), answer: Schema.String
+})
+export type GeneralAnswer = typeof GeneralAnswerSchema.Type
 export type Answer = typeof AnswerSchema.Type
 export const MAX_QUESTION_CHARS = 2_000
 const decodeAnswer = Schema.decodeUnknownEffect(AnswerSchema, { onExcessProperty: "error" })
