@@ -10,6 +10,7 @@
     ".": "./dist/index.js",
     "./core": "./dist/core.js",
     "./codex": "./dist/codex.js",
+    "./responses": "./dist/responses.js",
     "./whatsapp": "./dist/whatsapp.js"
   },
   "scripts": {

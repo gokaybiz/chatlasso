@@ -4,6 +4,8 @@ In an allowed group, send `/summarize 50` for a readable summary, or `/ask 50 ne
 
 The bot has two independent interfaces: a **chat driver** supplies messages and delivers replies; a **summary provider** turns a transcript into a summary and can also answer questions about it. [Baileys](https://github.com/WhiskeySockets/Baileys) is the default driver. Codex CLI with `gpt-6-luna` and medium reasoning is the default provider. Neither is required by the [Effect core](src/core.ts). Replies are human-readable by default; the driver can format structured summary reports for its platform.
 
+**If group messages must never reach an agent with tools, select [the Responses API transport](#change-the-model-or-provider) explicitly.** The default Codex CLI path uses your existing login, but its read-only sandbox is not a no-tools guarantee.
+
 ## Try it without an account
 
 From a fresh Git clone, use Node.js 24+ and npm:
@@ -19,7 +21,7 @@ The demo runs a finite chat feed with two speakers and a fixture summary. It doe
 
 ## Link WhatsApp and test one group
 
-1. Install [Codex CLI](https://developers.openai.com/codex/cli/) on the machine that runs the bot. Run `codex login` as the same OS user. The adapter was checked with `codex-cli 0.169.0`; it requires noninteractive `exec`, schema output and the isolation flags used in [src/codex.ts](src/codex.ts). Your account needs access to the configured model.
+1. Choose a provider. For the tool-free Responses API, use the [configuration below](#change-the-model-or-provider); no Codex CLI login is required. For the default subscription-backed transport, install [Codex CLI](https://developers.openai.com/codex/cli/) on the machine that runs the bot. Run `codex login` as the same OS user. The adapter was checked with `codex-cli 0.169.0`; it requires noninteractive `exec`, schema output and the isolation flags used in [src/codex.ts](src/codex.ts). Your account needs access to the configured model.
 2. In a **private terminal**, run `npm start -- --setup`. On the phone, open **Linked devices → Link a device** and scan the QR. For phone-code linking instead, set `WHATSAPP_PAIRING_PHONE` to the international number (digits only) for this setup run. Setup exits after the linked session opens. Do not share a QR, pairing code, credentials file or Codex token.
 3. Run `npm start -- --list-chats` in the same private terminal. Copy the **ID of the intended group only**. This command lists joined groups without building a history database, calling Codex or sending a message.
 4. Set `WHATSAPP_ALLOWED_CHATS` to the exact group ID, or a comma-separated list of group IDs. On a fresh checkout, copy `.env.example` to `.env` first; don't overwrite an existing file. **Only listed groups can be archived or answered.** Any participant in a listed group can trigger a model call. An empty list, a direct-chat ID in the list, or the old `WHATSAPP_ALLOW_ALL=1` setting prevents the listener from starting.
@@ -101,9 +103,13 @@ For [Teleproto](https://github.com/sanyok12345/teleproto), setup can collect an 
 
 ## Change the model or provider
 
-The default provider serializes the selected records (timestamps, speaker labels, text) and sends them to `codex exec` **over stdin**, not as shell arguments. It requests JSON Schema output, validates the final message with Effect Schema, and ignores CLI chatter. Each call uses a private temporary directory, read-only sandbox and a two-minute timeout. Shell, search and integration tools are disabled for the summary request. Treat generated summaries as model interpretations, not a verbatim record.
+The default `codex` transport serializes selected records and sends them to `codex exec` over stdin. It requests JSON Schema output, validates with Effect Schema, and uses a private temporary directory, read-only sandbox and timeout. Some additional tool namespaces may still be advertised by the CLI; this path is **not guaranteed tool-free**. Treat generated summaries as model interpretations, not a verbatim record.
 
-Set `CODEX_BIN` or `CODEX_MODEL` to change the executable or model; there is no fallback to another model. For a dedicated login, set the same `CODEX_HOME` for `codex login` and the bot.
+For **response-only** group chats, set `CHAT_MODEL_TRANSPORT=responses` and provide `OPENAI_API_KEY` through a private environment or secret manager. API calls are billed separately from a Codex subscription. A key alone does not select this mode. Stop the old listener before starting the new one; keep your existing group allowlist.
+
+Each model operation makes one stateless request to OpenAI’s fixed HTTPS Responses endpoint: a single untrusted text input, separate trusted instructions, `tools: []`, `tool_choice: "none"`, and an 8,192-token output cap. There is no tool executor, file input, or fallback to Codex. The bot accepts exactly one completed, schema-validated assistant text result; it rejects commentary and tool/action outputs. This protects the host from model actions; it does **not** make generated content infallible. Setup, discovery, help and listen-only mode do not require a key.
+
+`CODEX_MODEL` selects the model for either built-in transport. `CODEX_BIN` and `CODEX_HOME` apply only to the CLI; for a dedicated Codex login, set the same `CODEX_HOME` for `codex login` and the bot.
 
 To replace Codex without editing the CLI, default-export a `SummaryProvider` from a local module and set `CHAT_PROVIDER_MODULE` to its path. Implement `summarize(transcript, language?)` for a single JSON transcript and `merge(summaries, language?)` to support multi-batch summaries; the same selected language is passed to every batch and merge. For `/ask`, optionally implement `answer({ question, messages }, language?)`. Return `{ found, language, answer, evidence }`; each evidence item has a one-based `message` index and a short verbatim `quote` from that record. Providers may also return `refused: true` to classify an explicit request for out-of-chat action; the application ignores free-form refusal text and sends its own localized response. Older providers may omit `refused`. To send paraphrases or translations, implement `verifyAnswer({ question, answer, evidence })` and return true only when the cited source messages support the answer. Without a verifier, the bot can quote a whole source message but won't post free-form claims. Summary-only providers still work; they report that `/ask` is unavailable. This is separate from `CHAT_DRIVER_MODULE`: use either, both, or neither. Setup, chat discovery and listen-only mode do not load the provider. The following runs through the actual CLI with two example plugins and no accounts; its only reply goes to stdout:
 
@@ -112,7 +118,7 @@ CHAT_DRIVER_MODULE=./examples/feed.ts CHAT_PROVIDER_MODULE=./examples/fixture-pr
   CHAT_LISTEN_ONLY=0 node --import tsx src/index.ts
 ```
 
-For an external TypeScript driver or provider, install this package from its Git URL and import the contracts from `chat-summarizer/core`. The built-in adapters are exported as `chat-summarizer/whatsapp` and `chat-summarizer/codex`. In an embedded app, call `runBot(driver, provider)` directly.
+For an external TypeScript driver or provider, install this package from its Git URL and import the contracts from `chat-summarizer/core`. The built-in adapters are exported as `chat-summarizer/whatsapp`, `chat-summarizer/codex` and `chat-summarizer/responses`. In an embedded app, call `runBot(driver, provider)` directly.
 
 ## Local data and recovery
 
