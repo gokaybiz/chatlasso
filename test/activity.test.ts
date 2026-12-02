@@ -46,7 +46,10 @@ test("stable group-local hashes reach bounded topic examples but rankings publis
   assert.deepEqual(result.snapshot.rows.map(r => [r.label, r.count]), [["Alex", 4], ["Alex", 3]])
   assert.deepEqual(result.snapshot.rows.map(r => r.senderHash), ["a1b2c3d4", "e5f6a7b8"])
   assert.match(result.text, /1\. Alex: 4/); assert.match(result.text, /2\. Alex: 3/)
-  assert.doesNotMatch(result.text, /a1b2c3d4|e5f6a7b8|Alex \\(1\\)|Alex \\(2\\)/)
+  assert.doesNotMatch(result.text, /a1b2c3d4|e5f6a7b8|Alex \(1\)|Alex \(2\)/)
+  const noPrivateKey = messages.map(({speakerKey: _, ...m})=>m)
+  const byHash = Effect.runSync(activityResult({top:10,topics:false},noPrivateKey,"en"))
+  assert.deepEqual(byHash.snapshot.rows.map(r=>[r.label,r.count]), [["Alex",4],["Alex",3]])
 })
 
 test("stable group-local sender counts survive renamed labels; unattributed rows stay in the denominator", () => {

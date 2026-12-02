@@ -2,7 +2,7 @@ import { test } from "node:test"
 import assert from "node:assert/strict"
 import { Effect } from "effect"
 import { makeChatDriver } from "../src/driver.js"
-import type { ChatMessage } from "../src/core.js"
+import { runBot, type ChatMessage } from "../src/core.js"
 
 type Event = { id: string; room: string; thread?: string; text: string; timestamp: number; self?: boolean; direct?: boolean }
 const event = (id: string, text: string, extra: Partial<Event> = {}): Event => ({ id, room: "#ok", thread: undefined,
@@ -27,6 +27,23 @@ test("observed text profile defaults to channel thread, scopes and bounds proces
   assert.deepEqual(destination, [{ chatId: "#ok", threadId: "#ok" }, "reply"])
   await assert.rejects(Effect.runPromise(driver.reply({ ...emitted[2]! }, "forged")), /not admitted/)
   await assert.rejects(Effect.runPromise(driver.history({ ...emitted[2]!, chatId: "#private" }, { limit: 1 })), /not admitted/)
+})
+
+test("only an explicitly linked pseudonym reaches a model, never a private key, native handle, or unlinked tag", async () => {
+  const events = [event("1","The hall opens tomorrow."),event("2","Bring a notebook."),event("3","Choir practice is on Friday."),
+    event("4","Lunch will be served."),event("5","/summarize 4")]
+  let sent = ""
+  const driver = makeChatDriver<Event>({allowedChats:["#ok"],subscribe:emit=>Effect.sync(()=>events.forEach(emit)),
+    normalize:e=>({...normalize(e),speaker:"Robin", ...(e.id === "1" ? {speakerKey:"raw-opaque-handle", senderHash:"AABB1234"} :
+      e.id === "2" ? {speakerKey:"feedface"} : e.id === "3" ? {speakerKey:null,senderHash:"9999abcd"} : {})}),
+    history:{kind:"observed"}, delivery:{kind:"text", send:(_,s)=>Effect.sync(()=>{sent=s})}})
+  await Effect.runPromise(runBot(driver,{summarize:transcript=>Effect.sync(()=>{
+    assert.doesNotMatch(transcript,/raw-opaque-handle|feedface|9999abcd|#ok|speakerKey|threadId/)
+    const rows = JSON.parse(transcript) as {senderHash?:string}[]
+    assert.deepEqual(rows.map(m=>m.senderHash), ["aabb1234",undefined,undefined,undefined])
+    return {events:["Ticket 2028: _AABB1234_. Commit [defaced0]."],discussions:[],participants:[]}
+  })}))
+  assert.doesNotMatch(sent,/aabb1234/i); assert.match(sent,/2028/); assert.match(sent,/defaced0/)
 })
 
 test("observed feeds without platform sequences retain same-timestamp arrival order", async () => {

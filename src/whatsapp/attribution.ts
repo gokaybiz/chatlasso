@@ -1,10 +1,12 @@
 import type { ChatMessage } from "../core.js"
 import { MAX_MESSAGES } from "../windows.js"
+import { participantTag } from "./messages.js"
+import { redactSenderHashes } from "../sender-privacy.js"
 
 const storedTag = / \[([0-9a-f]{8})\]$/u
 const publicName = (m: ChatMessage) => m.speakerName ?? "👤"
 
-/** Private archive labels carry a group tag. Only human labels and window-local ordinals cross into reports. */
+/** Human labels for display; a declared senderHash stays available to the model. */
 export class WhatsAppAttribution {
   // Current/old bot text can be quoted by a human. Remember only recent tags (not messages or names)
   // for the final send guard; /help and /ask -1 must not read the archive to redact their output.
@@ -16,7 +18,7 @@ export class WhatsAppAttribution {
     this.tags.delete(key); this.tags.add(key)
     if (this.tags.size > MAX_MESSAGES + 256) this.tags.delete(this.tags.values().next().value!)
   }
-  event(m: ChatMessage): ChatMessage { this.remember(m); return { ...m, speaker: publicName(m) } }
+  event(m: ChatMessage): ChatMessage { return { ...m, speaker: publicName(m) } }
 
   window(rows: readonly ChatMessage[]): ChatMessage[] {
     for (const m of rows) this.remember(m)
@@ -28,7 +30,8 @@ export class WhatsAppAttribution {
   outgoing(chat: string, text: string) {
     // Ordinary commit hashes, ticket numbers and other rooms' identifiers are not sender labels.
     // Mark an intentional redaction even inside a quoted excerpt rather than silently altering a quote.
-    return text.replace(/(?<![\p{L}\p{N}])[0-9a-f]{8}(?![\p{L}\p{N}])/giu,
-        token => this.tags.has(`${chat}\0${token.toLowerCase()}`) ? "…" : token)
+    const clean = text.replace(/\bParticipant[ \t]+\[[0-9a-f]{8}\]/giu, "Participant")
+    const legacy = participantTag(chat, chat)
+    return redactSenderHashes(clean, h => h === legacy || this.tags.has(`${chat}\0${h}`))
   }
 }

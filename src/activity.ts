@@ -2,6 +2,7 @@ import { Effect } from "effect"
 import type { ChatMessage } from "./core.js"
 import { sampledTopics, type TopicInput, type TopicReport } from "./activity-topics.js"
 import { uiLanguage } from "./language.js"
+import { senderHashOf } from "./sender-privacy.js"
 import { normalizedWords } from "./participants.js"
 import { share, type ActivityIntent, type ActivityRow, type ActivitySnapshot } from "./activity-reference.js"
 
@@ -30,7 +31,12 @@ const inline = (s: string, limit: number) => s.slice(0, limit).replace(/[\p{C}\s
 const stop = new Set(normalizedWords("the and for that this with from have were they them their about into what which when where who how you your are was has had not but all can will just today said discuss ile için gibi daha veya olan olarak konu konular hangi nedir nasıl bir bu şu ve da de mi ne kim çok var yok diye sonra önce evet hayır bence zaten böyle şöyle şöyleki şimdi biraz bugün kadar hakkında konuşalım konuşuyoruz benim senin bizim sizin değil bunu buna yine aynı yani mesaj abi tamam güzel ben sen biz siz ama hem için att och det den med som till inte har finns para por una uno las los del que con como hoy"))
 type Phrase = { term: string; count: number; example: string }
 const displayName = (m: ChatMessage) => (m.speakerName === undefined ? m.speaker : m.speakerName)?.slice(0, 64).replace(/[\p{C}\s]+/gu, " ").replace(/[*`~@]|(?<![\p{L}\p{N}])_|_(?![\p{L}\p{N}])/gu, "").trim() || null
-const keyFor = (m: ChatMessage) => m.speakerKey === null ? null : m.speakerKey === undefined ? `label:${m.speaker}` : `key:${m.speakerKey}`
+function keyFor(m: ChatMessage) {
+  if (m.speakerKey === null) return null
+  if (m.speakerKey !== undefined) return "key:" + m.speakerKey
+  const hash = senderHashOf(m)
+  return hash ? "hash:" + hash : "label:" + m.speaker
+}
 interface Group { key: string; label: string | null; senderHash?: string; count: number; seen: number; sampled: number; excerpts: { readonly text: string; readonly senderHash?: string }[]; phrases: Map<string, Phrase> }
 const SAMPLE = 48
 
@@ -45,7 +51,7 @@ function collectPhrases(messages: readonly ChatMessage[], ranked: readonly Group
     if (index !== Math.round(group.sampled * (group.count - 1) / Math.max(1, n - 1))) continue
     group.sampled++
     const example = inline(m.text.slice(0, 320).replace(/(?:https?:\/\/|www\.)\S+|@\S+/giu, " "), 110)
-    if (example) group.excerpts.push({ text: example, ...(m.senderHash && /^[0-9a-f]{8}$/iu.test(m.senderHash) ? { senderHash: m.senderHash.toLowerCase() } : {}) })
+    if (example) group.excerpts.push({ text: example, senderHash: senderHashOf(m) })
     const sample = example.toLocaleLowerCase(language === "tr" ? "tr" : "en")
     const terms = new Set<string>()
     let previous = "", end = 0
@@ -74,8 +80,11 @@ export const activityResult = Effect.fn("ChatSummarizer.activity")(function*(int
     const key = keyFor(m)
     if (key === null) { unattributed++; continue }
     const existing = groups.get(key)
-    if (existing) { existing.count++; existing.label = displayName(m) ?? existing.label; if (!existing.senderHash && m.senderHash && /^[0-9a-f]{8}$/iu.test(m.senderHash)) existing.senderHash = m.senderHash.toLowerCase(); continue }
-    groups.set(key, { key, label: displayName(m), ...(m.senderHash && /^[0-9a-f]{8}$/iu.test(m.senderHash) ? { senderHash: m.senderHash.toLowerCase() } : {}), count: 1, seen: 0, sampled: 0, excerpts: [], phrases: new Map() })
+    if (existing) {
+      existing.count++; existing.label = displayName(m) ?? existing.label; existing.senderHash ??= senderHashOf(m)
+      continue
+    }
+    groups.set(key, { key, label: displayName(m), senderHash: senderHashOf(m), count: 1, seen: 0, sampled: 0, excerpts: [], phrases: new Map() })
   }
   const sorted = [...groups.values()].sort((a, b) => b.count - a.count || (a.label ?? "").localeCompare(b.label ?? "", "en") || a.key.localeCompare(b.key, "en"))
   const ranked = sorted.slice(0, intent.top), total = messages.length, code = uiLanguage(language), ui = code ? labels[code] : symbols

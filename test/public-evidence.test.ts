@@ -5,7 +5,8 @@ import { activityReport } from "../src/activity.js"
 import { runBot, type ChatDriver, type ChatMessage } from "../src/core.js"
 import { makeModelProvider } from "../src/model.js"
 import { answerQuestion, type TranscriptRecord } from "../src/questions.js"
-import { replyText } from "../src/reply-text.js"
+import { omitInventedOrdinals } from "../src/source-markers.js"
+import { groundedNotice } from "../src/question-notices.js"
 
 const message = (id: number, speaker: string, text: string): ChatMessage => ({ chatId:"club", threadId:"club", id:String(id), timestamp:id,
   speaker, text, fromSelf:false, isDirect:false, mentionsSelf:false, historical:true })
@@ -31,6 +32,13 @@ test("topic example indexes stay in structured citations, not public labels; gen
   assert.match(out, /50 messages/); assert.match(out, /5 \(10%\)/)
 })
 
+test("same-name output drops invented aliases, not existing numbered names, actual ranks, or quoted numeric text", () => {
+  const rows = [{speaker:"Ada",speakerKey:"a",text:"She signed as Ada (2)."}, {speaker:"Ada",speakerKey:"b"},
+    {speaker:"Ada (1)",speakerKey:"c"}, {speaker:"Finch",speakerKey:"d"},{speaker:"Finch",speakerKey:"e"}]
+  const prose = "1. Ada (1): 14 (44%); 2. Ada (2): 8 (18%). Finch (1) booked Route 142. Finch (2) chose Formula 1."
+  assert.equal(omitInventedOrdinals(prose,rows), "1. Ada (1): 14 (44%); 2. Ada (2): 8 (18%). Finch booked Route 142. Finch chose Formula 1.")
+})
+
 test("grounded answer prose drops numeric source markers before verification, not real references inside originals or user-facing quantities", async () => {
   const source:TranscriptRecord = {time:"2026-03-16T08:00:00Z",speaker:"Finch",text:"See clause [2]. The library will print 42 copies in 2028."}
   const proposed = "Clause [2] calls for 42 copies in 2028. [1]", expected = "Clause [2] calls for 42 copies in 2028."
@@ -39,6 +47,20 @@ test("grounded answer prose drops numeric source markers before verification, no
     verify:c => Effect.sync(() => { check = c.answer; assert.equal(c.evidence[0]?.text, source.text); return c.answer === expected })},
     {question:"How many copies?", messages:[source,{...source,speaker:"Oak",text:"Thanks."}]}, {kind:"count",max:2}, 4000, "en"))
   assert.equal(check, expected); assert.equal(result.text, `${expected}\n“${source.text}” — Finch`)
+})
+
+test("a genuine miss names the question and actual coverage in the context language without trusting provider prose", async () => {
+  const subject = "Asya bugün neler anlattı?", q = subject + " Kesin olması gerekmiyor."
+  const rows = Array.from({length:600}, (_,i) => message(i+1, "Peer", "Bugün hava serin olacak; piknik için yağmurluk getirin."))
+  const root = {...message(700, "Requester", "/ask 600 " + q), historical:false}
+  let text = ""
+  await Effect.runPromise(runBot({run:e=>Effect.sync(()=>e(root)),history:()=>Effect.succeed({messages:rows,complete:true}),
+    reply:(_,s,register)=>Effect.sync(()=>{assert.equal(register,undefined);text=s})},{summarize:()=>Effect.die("unexpected"),
+    selectEvidence:()=>Effect.succeed({refused:false,messages:[]}), answer:()=>Effect.succeed({found:false,language:"fr",answer:"invented claim",evidence:[]})}))
+  assert.match(text,/İncelediğim 600 mesajda “Asya bugün neler anlattı\?” sorusunun yanıtını bulamadım\./)
+  assert.doesNotMatch(text,/Olası bir yanıt|invented claim/); assert.ok(text.endsWith("/ask 1200 " + q))
+  assert.match(groundedNotice("missing","Que disait Alice ?",4,"fr"),/Je n’ai pas trouvé de réponse.*4 💬/)
+  assert.match(groundedNotice("unverified","何を話した？",3,"ja"),/確認できませんでした。.*3 💬/)
 })
 
 test("a 600-message question about a person's day can report a plan without claiming completion; invalid quotes and unsupported claims are separate failures", async () => {
@@ -62,6 +84,7 @@ test("a 600-message question about a person's day can report a plan without clai
     await Effect.runPromise(runBot(driver,provider,{maxTranscriptChars:9000}))
     assert.equal(n,600);assert.equal(selects,600);assert.equal(answers,1);assert.equal(verifies,mode === "bad quote" ? 0 : 1)
     if(mode === "supported"){assert.match(outgoing,/planladığını yazdı/);assert.match(outgoing,/“Akşam sergiye gitmeyi planlıyorum\.” — Deniz/)}
-    else assert.equal(outgoing,replyText("tr").unconfirmed)
+    else { assert.match(outgoing,/600 mesajdan “Deniz bugün neler yaptı\?” sorusuna doğrulanabilir bir yanıt çıkaramadım/)
+      assert.doesNotMatch(outgoing,/Olası bir yanıt buldum|Deniz sergiye gitti/) }
   }
 })

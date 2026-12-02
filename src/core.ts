@@ -1,6 +1,8 @@
 import { Cause, DateTime, Effect, Option, Queue, Schema, Stream } from "effect"
 import { activityIntent, activityResult } from "./activity.js"
 import type { ActivitySnapshot } from "./activity-reference.js"
+import { canonicalHash, senderHashOf, redactSenderHashes } from "./sender-privacy.js"
+import { omitInventedOrdinals } from "./source-markers.js"
 import { appendTurn, prepareFollowUpInput, prepareQuestion, sourceRefs, type SourceRef } from "./dialogue.js"
 import type { TopicInput, TopicReport } from "./activity-topics.js"
 export type { TopicInput, TopicReport } from "./activity-topics.js"
@@ -8,14 +10,14 @@ import { AskReplies, type AskReplyTarget } from "./ask-replies.js"
 import { summarizeRecords } from "./summary-batches.js"
 import { largerWindow, MAX_MESSAGES, parseWindow, timeSince, type MessageWindow } from "./windows.js"
 import { isChatCommand } from "./question-context.js"
-import { answerQuestion, decodeFollowUpPlan, GeneralAnswerSchema, MAX_QUESTION_CHARS, type Answer, type AnswerInput, type AnswerVerification, type EvidenceSelection, type FollowUpInput, type FollowUpPlan, type FollowUpVerification, type GeneralAnswer } from "./questions.js"
+import { answerQuestion, decodeFollowUpPlan, GeneralAnswerSchema, MAX_QUESTION_CHARS, type Answer, type AnswerInput, type AnswerReviewDecision, type AnswerVerification, type EvidenceSelection, type FollowUpInput, type FollowUpPlan, type FollowUpVerification, type GeneralAnswer } from "./questions.js"
 import { languageCode, questionLanguage, selectLanguage, type LanguageContext } from "./language.js"
 export type { ParticipantHint } from "./participants.js"
 export type { LanguageContext, ReplyLanguage } from "./language.js"
 import { renderSummary, type SummaryReport } from "./report.js"
 import { botReply, replyText, usageText, type BotReply } from "./reply-text.js"
 export type { SummaryReport } from "./report.js"
-export { AnswerSchema, GeneralAnswerSchema, type Answer, type AnswerInput, type AnswerVerification, type DialogueContext, type DialogueTurn, type EvidenceSelection, type FollowUpInput, type FollowUpPlan, type FollowUpVerification, type GeneralAnswer } from "./questions.js"
+export { AnswerReviewSchema, AnswerSchema, GeneralAnswerSchema, type AnswerReviewDecision, type Answer, type AnswerInput, type AnswerVerification, type DialogueContext, type DialogueTurn, type EvidenceSelection, type FollowUpInput, type FollowUpPlan, type FollowUpVerification, type GeneralAnswer } from "./questions.js"
 export { MAX_MESSAGES } from "./windows.js"
 
 export const SummarySchema = Schema.Struct({
@@ -37,7 +39,7 @@ export interface ChatMessage {
   readonly timestamp: number
   /** Optional per-chat tie-breaker when platform timestamps have coarse resolution. */
   readonly sequence?: number
-  /** Attribution label. Drivers can include a stable, conversation-local disambiguator; never a routing ID. */
+  /** Public attribution label, used for display and model input. Never put a private or routing ID here. */
   readonly speaker: string
   /** Optional stable group-local attribution key for counts, never sent to the model. Null means unidentifiable. */
   readonly speakerKey?: string | null
@@ -84,7 +86,7 @@ export interface ChatDriver {
   formatSummary?(report: SummaryReport): string
 }
 export interface SummaryProvider {
-  /** JSON array of chronological { time, speaker, text } records; no platform credentials or routing IDs. */
+  /** JSON array of chronological { time, speaker, text, senderHash? } records; no credentials or routing IDs. */
   summarize(transcript: string, language?: LanguageContext): Effect.Effect<Summary, Error>
   /** Combine summaries of adjacent transcript batches. */
   merge?(summaries: readonly Summary[], language?: LanguageContext): Effect.Effect<Summary, Error>
@@ -98,8 +100,10 @@ export interface SummaryProvider {
   verifyFollowUp?(input: FollowUpVerification, language?: LanguageContext): Effect.Effect<boolean, Error>
   /** Optional grounded answer over the exact supplied chronological records. */
   answer?(input: AnswerInput, language?: LanguageContext): Effect.Effect<Answer, Error>
-  /** Certify that the cited messages directly support the proposed answer. Without this, only an exact whole-message quote can be posted. */
+  /** Certify that cited originals support the proposal. Without either review method only a whole-message quote can be posted. */
   verifyAnswer?(check: AnswerVerification, language?: LanguageContext): Effect.Effect<boolean, Error>
+  /** Optional structured review replacing verifyAnswer for grounded answers. */
+  reviewAnswer?(check: AnswerVerification, language?: LanguageContext): Effect.Effect<AnswerReviewDecision, Error>
   /** Optional standalone informational answer; receives no chat transcript or identifiers. */
   answerGeneral?(question: string, language?: LanguageContext): Effect.Effect<GeneralAnswer, Error>
 }
@@ -113,11 +117,7 @@ export interface BotOptions {
 
 type Command = { kind: "summary"; window: MessageWindow } | { kind: "ask"; window: MessageWindow; question: string } | { kind: "general"; question: string } | { kind: "usage" }
 interface Job { message: ChatMessage; command: Command; followup?: AskReplyTarget }
-interface ReportReply extends BotReply { readonly sources?: readonly SourceRef[]; readonly activity?: ActivitySnapshot; readonly language?: string; readonly visibleSenderHashes?: readonly string[] }
-const redactVisibleSenderHashes = (text: string, hashes: readonly string[] = []) => {
-  const known = new Set(hashes.filter(hash => /^[0-9a-f]{8}$/iu.test(hash)).map(hash => hash.toLowerCase()))
-  return text.replace(/(?<![\p{L}\p{N}])[0-9a-f]{8}(?![\p{L}\p{N}])/giu, hash => known.has(hash.toLowerCase()) ? "…" : hash)
-}
+interface ReportReply extends BotReply { readonly sources?: readonly SourceRef[]; readonly activity?: ActivitySnapshot; readonly language?: string }
 
 const commandBody = (m: ChatMessage) => (m.mentionsSelf ? m.commandText ?? m.text : m.text).trim()
 const parseCommand = (message: ChatMessage, max: number): Command | undefined => {
@@ -142,7 +142,7 @@ const parseCommand = (message: ChatMessage, max: number): Command | undefined =>
 }
 
 const report = Effect.fn("ChatSummarizer.report")(function*(
-  driver: ChatDriver, provider: SummaryProvider, { message, command, followup }: Job, max: number, monthMax: number, maxChars: number, fallback: string
+  driver: ChatDriver, provider: SummaryProvider, { message, command, followup }: Job, max: number, monthMax: number, maxChars: number, fallback: string, privateTags: Set<string>
 ): Effect.fn.Return<ReportReply, Error> {
   const anchorMessage = followup?.root ?? message
   const usage = () => botReply(usageText(max, monthMax, fallback, MAX_QUESTION_CHARS))
@@ -171,7 +171,8 @@ const report = Effect.fn("ChatSummarizer.report")(function*(
         Effect.flatMap(decodeFollowUpPlan), Effect.catch(() => Effect.succeed(undefined)))
       if (plan?.kind === "reuse" && !input.priorVerifiedSourcesAvailable) return botReply(replyText(language).unconfirmed)
       if ((plan?.kind === "context" || plan?.kind === "clarify") && provider.verifyFollowUp) {
-        const answer = plan.answer.trim(), focus = plan.focus
+        const answer = omitInventedOrdinals(plan.answer.trim(), snapshot?.rows.map(r => ({ speaker:r.label, speakerKey:String(r.rank) })) ?? [])
+        const focus = plan.focus
         const check: FollowUpVerification = { kind: plan.kind, question: command.question, answer, dialogue: input.dialogue, ...(focus === undefined ? {} : { focus }) }
         if ((focus === undefined || snapshot?.rows.some(row => row.rank === focus)) && JSON.stringify(check).length <= maxChars) {
           const supported = yield* Effect.suspend(() => provider.verifyFollowUp!(check, { language })).pipe(Effect.catch(() => Effect.succeed(false)))
@@ -201,26 +202,32 @@ const report = Effect.fn("ChatSummarizer.report")(function*(
   }
   const eligibleLimit = selectedWindow.kind === "time" ? monthMax : limit
   const eligible = [...unique.values()].sort((a, b) => a.timestamp - b.timestamp || (a.sequence ?? 0) - (b.sequence ?? 0)).slice(-eligibleLimit)
+  for (const m of eligible) { const h = senderHashOf(m); if (h) privateTags.add(h) }
   const language = selectLanguage(eligible.map(item => item.text), fallback), context = { language }
   const ui = replyText(language)
   const timeTruncated = since !== undefined && unique.size > monthMax
   if (activity) {
     const result = yield* activityResult(activity, eligible, language, provider.describeTopics ? input => provider.describeTopics!(input, context) : undefined, maxChars)
-    return { ...botReply(timeTruncated ? `${ui.limitedHistory(eligible.length)}\n${result.text}` : result.text, eligible.length ? "answer" : null), activity: result.snapshot, language,
-      visibleSenderHashes: eligible.flatMap(m => m.senderHash && /^[0-9a-f]{8}$/iu.test(m.senderHash) ? [m.senderHash] : []) }
+    return { ...botReply(timeTruncated ? `${ui.limitedHistory(eligible.length)}\n${result.text}` : result.text, eligible.length ? "answer" : null), activity: result.snapshot, language }
   }
-  const records = eligible.map(({ timestamp, speaker, senderHash, text }) => ({ time: DateTime.formatIso(DateTime.makeUnsafe(timestamp)), speaker, text,
-    ...(senderHash && /^[0-9a-f]{8}$/iu.test(senderHash) ? { senderHash: senderHash.toLowerCase() } : {}) }))
+  const records = eligible.map(m => {
+    const senderHash = senderHashOf(m)
+    return { time: DateTime.formatIso(DateTime.makeUnsafe(m.timestamp)), speaker: m.speaker, text: m.text, ...(senderHash && { senderHash }) }
+  })
   if (command.kind === "ask") {
-    const { ambiguous, input, prior } = prepareQuestion(command.question, message, records, eligible, MAX_QUESTION_CHARS, followup, plan)
+    const prepared = prepareQuestion(command.question, message, records, eligible, MAX_QUESTION_CHARS, followup, plan)
+    const { ambiguous, prior } = prepared
+    const requesterSenderHash = followup ? undefined : senderHashOf(message)
+    const input: AnswerInput = { ...prepared.input, windowEnd: DateTime.formatIso(anchor.value), ...(requesterSenderHash && { requesterSenderHash }) }
     if (ambiguous) return { ...botReply(ui.whichPerson(ambiguous), "clarification"), language }
     const coverage = timeTruncated ? ui.limitedHistory(records.length) : ""
     return yield* answerQuestion({
       answer: input => provider.answer!(input, context),
-      verify: provider.verifyAnswer ? check => provider.verifyAnswer!(check, context) : undefined,
+      verify: !provider.reviewAnswer && provider.verifyAnswer ? check => provider.verifyAnswer!(check, context) : undefined,
+      review: provider.reviewAnswer ? check => provider.reviewAnswer!(check, context) : undefined,
       select: provider.selectEvidence ? input => provider.selectEvidence!(input, context) : undefined
     }, input, { kind: selectedWindow.kind, max, next: timeTruncated ? undefined : largerWindow(selectedWindow, max, anchor.value) }, maxChars, language, prior).pipe(
-      Effect.map(reply => ({ ...reply, language, visibleSenderHashes: eligible.flatMap(m => m.senderHash && /^[0-9a-f]{8}$/iu.test(m.senderHash) ? [m.senderHash] : []), sources: sourceRefs(reply.sourcePositions ?? [], eligible),
+      Effect.map(reply => ({ ...reply, language, sources: sourceRefs(reply.sourcePositions ?? [], eligible),
         text: coverage && reply.text !== ui.refused && reply.text !== ui.askFailed ? `${coverage} ${reply.text}` : reply.text })),
       Effect.catch(() => Effect.succeed(botReply(ui.askFailed)))
     )
@@ -235,13 +242,12 @@ const report = Effect.fn("ChatSummarizer.report")(function*(
     }
     const result = driver.formatSummary ? driver.formatSummary(report) : renderSummary(report)
     if (typeof result !== "string" || !result.trim()) throw new Error("Empty summary format")
-    return result
+    return omitInventedOrdinals(result, eligible)
   })
   const rendered = records.length ? summarizeRecords(records, provider, maxChars, context).pipe(
     Effect.flatMap(summary => summary === undefined ? Effect.succeed(ui.summaryTooLarge) : format(summary))
   ) : format(null)
-  return yield* rendered.pipe(Effect.catch(() => Effect.succeed(ui.summaryFailed)), Effect.map(text => ({ ...botReply(text),
-    visibleSenderHashes: eligible.flatMap(m => m.senderHash && /^[0-9a-f]{8}$/iu.test(m.senderHash) ? [m.senderHash] : []) })))
+  return yield* rendered.pipe(Effect.catch(() => Effect.succeed(ui.summaryFailed)), Effect.map(text => botReply(text)))
 })
 
 export const runBot = Effect.fn("ChatSummarizer.run")(function*(driver: ChatDriver, provider: SummaryProvider, options: BotOptions = {}) {
@@ -277,14 +283,21 @@ export const runBot = Effect.fn("ChatSummarizer.run")(function*(driver: ChatDriv
   const work = Stream.runForEach(Stream.fromQueue(jobs), (job) => {
     if (job.followup && !replies.confirmed(job.followup)) return Effect.void
     const fallback = job.followup?.language ?? (job.command.kind === "ask" || job.command.kind === "general" ? questionLanguage(job.command.question, defaultLanguage) : defaultLanguage)
-    return report(driver, provider, job, max, monthMax, maxChars, fallback).pipe(
+    // The branch can answer without a history read. Protect its exact tags until *this* send,
+    // independently of other traffic, driver caches or whether this outcome registers a new turn.
+    const privateTags = new Set<string>()
+    for (const value of [senderHashOf(job.message), ...(job.followup?.activity?.rows.map(r => r.senderHash) ?? []),
+      ...(job.followup?.turns.map(t => t.authorSenderHash) ?? [])]) {
+      const hash = canonicalHash(value); if (hash) privateTags.add(hash)
+    }
+    return report(driver, provider, job, max, monthMax, maxChars, fallback, privateTags).pipe(
       Effect.catch(() => {
         const ui = replyText(fallback)
         return Effect.succeed(botReply(job.command.kind === "general" ? ui.generalFailed : job.command.kind === "ask" ? ui.askFailed : ui.summaryFailed))
       }),
       // Do not retry sends blindly: a rejected send may already have reached the chat.
       Effect.flatMap((reply: ReportReply) => {
-        const text = redactVisibleSenderHashes(reply.text, reply.visibleSenderHashes)
+        const text = privateTags.size ? redactSenderHashes(reply.text, h => privateTags.has(h)) : reply.text
         if (reply.followUp === null || job.command.kind !== "ask") return replies.send(driver, job.message, text)
         return replies.send(driver, job.message, text, {
           root: job.followup?.root ?? job.message, window: job.command.window, question: job.followup?.question ?? job.command.question,

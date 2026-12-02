@@ -3,7 +3,8 @@ import type { ParticipantHint } from "./participants.js"
 import { batchStarts, evidenceRecords, isChatCommand } from "./question-context.js"
 import { botReply, replyText, type BotReply } from "./reply-text.js"
 import { fitDialogue } from "./dialogue.js"
-import { omitSourceMarkers } from "./source-markers.js"
+import { groundedNotice } from "./question-notices.js"
+import { omitInventedOrdinals, omitSourceMarkers } from "./source-markers.js"
 
 export interface TranscriptRecord {
   readonly time: string; readonly speaker: string; readonly text: string
@@ -57,6 +58,10 @@ export const decodeFollowUpPlan = Schema.decodeUnknownEffect(FollowUpPlanSchema,
 export interface FollowUpVerification { readonly kind: "context" | "clarify"; readonly question: string; readonly answer: string; readonly dialogue: DialogueContext; readonly focus?: number }
 export interface AnswerInput {
   readonly question: string
+  /** Original UTC cutoff that admitted this window; not the reply's processing time. */
+  readonly windowEnd?: string
+  /** Known group-local sender of a root question. Continuations identify the requester in dialogue. */
+  readonly requesterSenderHash?: string
   /** A quoted previous bot response helps interpret a clarification; never source evidence. */
   readonly previousReply?: string
   /** Bounded native branch conversation context; not evidence for transcript claims. */
@@ -70,12 +75,27 @@ export type EvidenceSelection = typeof EvidenceSelectionSchema.Type
 const decodeSelection = Schema.decodeUnknownEffect(EvidenceSelectionSchema, { onExcessProperty: "error" })
 export interface AnswerVerification {
   readonly question: string
+  readonly windowEnd?: string
+  readonly requesterSenderHash?: string
   readonly previousReply?: string
   readonly dialogue?: DialogueContext
   readonly answer: string
   /** Whole source messages, not just excerpts: a quote can leave out a negation. */
   readonly evidence: readonly (TranscriptRecord & { readonly quote: string })[]
   readonly participantHints?: readonly ParticipantHint[]
+}
+export const AnswerReviewSchema = Schema.Struct({
+  verdict: Schema.Literals(["answer", "quotes", "insufficient"]), quotes: Schema.Array(Schema.Int)
+})
+export type AnswerReviewDecision = typeof AnswerReviewSchema.Type
+const decodeAnswerReview = Schema.decodeUnknownEffect(AnswerReviewSchema, { onExcessProperty: "error" })
+/** Slot numbers refer only to this verification request. Invalid output is a provider failure, not a miss. */
+export function checkReview(decision: AnswerReviewDecision, evidence: AnswerVerification["evidence"]) {
+  const slots = decision.quotes
+  const valid = decision.verdict !== "quotes" ? slots.length === 0 :
+    slots.length >= 1 && slots.length <= 3 && new Set(slots).size === slots.length &&
+    slots.every(n => { const source = evidence[n - 1]; return source && source.text.trim() !== "" && source.text.length <= 300 })
+  return valid ? Effect.succeed(decision) : Effect.fail(new Error("Invalid answer review slots"))
 }
 export const AnswerSchema = Schema.Struct({
   found: Schema.Boolean, language: Schema.String, answer: Schema.String,
@@ -89,24 +109,36 @@ export type Answer = typeof AnswerSchema.Type
 const decodeAnswer = Schema.decodeUnknownEffect(AnswerSchema, { onExcessProperty: "error" })
 interface RetryWindow { readonly kind: "count" | "time"; readonly max: number; readonly next?: string }
 function notFound(input: AnswerInput, window: RetryWindow, language: string) {
-  const ui = replyText(language), notice = ui.notFound(input.messages.length)
+  const ui = replyText(language), question = input.dialogue?.latestUtterance ?? input.question
+  const notice = groundedNotice("missing", question, input.messages.length, language)
   if (!window.next) return window.kind === "count" ? `${notice} ${ui.atLimit(window.max)}` : notice
-  return `${notice} ${window.kind === "time" ? ui.moreTime : ui.moreMessages}\n/ask ${window.next} ${input.question}`
+  return `${notice} ${window.kind === "time" ? ui.moreTime : ui.moreMessages}\n/ask ${window.next} ${question}`
 }
 
-/** A wrong local index is repairable only by a unique whole original, and only before semantic verification. */
+/** Resolve only within the records actually supplied to the answerer. The window can veto a
+ * repair for ambiguity, never supply a missing source (particularly on a citation-only follow-up). */
+function citationSlot(n: number, quote: string, shown: readonly TranscriptRecord[], window?: readonly TranscriptRecord[]) {
+  const local = n - 1
+  const matches = shown[local]?.text.includes(quote)
+  const absolute = shown.findIndex(r => r.sourcePosition === n && r.text.includes(quote))
+  if (matches) return absolute < 0 || absolute === local ? local : undefined
+  if (!window) return
+  // Only an exact explicit window address, or a one-slot slip quoting the whole original.
+  const neighbor = shown[local] && [local - 1, local + 1].find(i => shown[i]?.text === quote)
+  const slot = absolute < 0 ? neighbor : absolute
+  if (slot === undefined) return
+  let occurrences = 0
+  for (const original of window) if (original.text.includes(quote) && ++occurrences > 1) return
+  if (occurrences === 1) return slot
+}
+
 function citedSources(answer: Answer, records: readonly TranscriptRecord[], repairWindow?: readonly TranscriptRecord[]) {
   if (!answer.found || !answer.answer.trim() || answer.answer.length > 2000 || !answer.evidence.length || answer.evidence.length > 3) return
   const sources: (TranscriptRecord & { quote: string })[] = [], positions: number[] = []
   for (const { message, quote } of answer.evidence) {
-    let i = message - 1
-    if (!records[i] || !quote.trim() || quote.length > 300) return
-    if (!records[i]!.text.includes(quote)) {
-      if (!repairWindow || repairWindow.filter(r => r.text === quote).length !== 1) return
-      const neighbor = [i - 1, i + 1].find(n => records[n]?.text === quote)
-      if (neighbor === undefined) return
-      i = neighbor
-    }
+    if (!Number.isSafeInteger(message) || message < 1 || !quote.trim() || quote.length > 300) return
+    const i = citationSlot(message, quote, records, repairWindow)
+    if (i === undefined) return
     const record = records[i]!
     if (isChatCommand(record.text)) return
     positions.push(record.sourcePosition ?? i + 1)
@@ -118,6 +150,7 @@ function citedSources(answer: Answer, records: readonly TranscriptRecord[], repa
 interface QuestionService {
   answer(input: AnswerInput): Effect.Effect<Answer, Error>
   verify?(check: AnswerVerification): Effect.Effect<boolean, Error>
+  review?(check: AnswerVerification): Effect.Effect<AnswerReviewDecision, Error>
   select?(input: AnswerInput): Effect.Effect<EvidenceSelection, Error>
 }
 interface QuestionReply extends BotReply { readonly sourcePositions?: readonly number[] }
@@ -131,6 +164,7 @@ export const answerQuestion = Effect.fn("ChatSummarizer.answer")(function*(
   // message (even an identical body) for a missing citation, or claim to have searched the whole window.
   const search = prior?.referenceOnly ? prior.positions.map(n => ({ ...records[n - 1]!, sourcePosition: n })) : records
   if (!search.length) return prior?.referenceOnly ? botReply(ui.unconfirmed) : missing()
+  const unverified = () => botReply(groundedNotice("unverified", input.dialogue?.latestUtterance ?? input.question, search.length, language))
   const { messages: _, ...fields } = input
   const overheadOf = (candidate: typeof fields) => JSON.stringify({ ...candidate, messages: [] }).length
   // Reserve room for evidence; a long conversation must not force single-message selector calls.
@@ -145,7 +179,7 @@ export const answerQuestion = Effect.fn("ChatSummarizer.answer")(function*(
   const starts = batchStarts(search, overhead, maxChars)
   if (!starts) return botReply(ui.askTooLarge)
   if (prior?.referenceOnly && starts.length > 1) return botReply(ui.evidenceTooLarge, "clarification")
-  let context = search
+  let context = search, unboundCandidate = false
   if (starts.length > 1) {
     const candidates = new Set<number>()
     for (const [i, start] of starts.entries()) {
@@ -160,6 +194,7 @@ export const answerQuestion = Effect.fn("ChatSummarizer.answer")(function*(
         const result = yield* decodeAnswer(yield* service.answer(data))
         if (result.refused === true) return botReply(ui.refused)
         if (citedSources(result, batch)) for (const { message } of result.evidence) candidates.add(start + message - 1)
+        else if (result.found || result.evidence.length) unboundCandidate = true
       }
     }
     const selectionFor = (fields: Omit<AnswerInput, "messages">) => evidenceRecords(input, candidates, overheadOf(fields), maxChars, prior?.positions)
@@ -169,26 +204,34 @@ export const answerQuestion = Effect.fn("ChatSummarizer.answer")(function*(
       selected = selectionFor(questionContext)
     }
     if (!selected) return botReply(ui.evidenceTooLarge, "clarification")
-    if (!selected.length) return missing()
+    if (!selected.length) return unboundCandidate ? unverified() : missing()
     context = selected
   }
   const result = yield* decodeAnswer(yield* service.answer(request(context)))
   if (result.refused === true) return botReply(ui.refused)
-  const cited = citedSources(result, context, service.verify ? records : undefined)
-  if (!cited) return result.found || prior?.referenceOnly ? botReply(ui.unconfirmed) : missing()
+  const cited = citedSources(result, context, service.verify || service.review ? records : undefined)
+  if (!cited) return result.found || result.evidence.length || unboundCandidate || prior?.referenceOnly ? unverified() : missing()
   const { sources, positions } = cited
   const proposed = result.answer.trim(), quotes = sources.map(s => `“${s.quote}” — ${s.speaker.slice(0, 120)}`)
-  if (!service.verify) {
+  if (!service.verify && !service.review) {
     const direct = sources.findIndex(s => s.text.trim() === proposed && s.quote.trim() === proposed)
-    return direct < 0 ? botReply(ui.unconfirmed) : { ...botReply(quotes[direct]!, "answer"), sourcePositions: [positions[direct]!] }
+    return direct < 0 ? unverified() : { ...botReply(quotes[direct]!, "answer"), sourcePositions: [positions[direct]!] }
   }
-  const answer = omitSourceMarkers(proposed,
-    n => n >= 1 && n <= context.length || context.some(r => r.sourcePosition === n || r.replyToPosition === n), sources.map(s => s.text))
-  if (!answer) return botReply(ui.unconfirmed)
+  const answer = omitSourceMarkers(omitInventedOrdinals(proposed, records),
+    n => n >= 1 && n <= context.length || context.some(r => r.sourcePosition === n || r.replyToPosition === n), sources.flatMap(s => [s.text, s.speaker]))
+  if (!answer) return unverified()
   const verifies = (candidate: typeof fields) => JSON.stringify({ ...candidate, answer, evidence: sources }).length <= maxChars
   const verificationContext = fitDialogue(questionContext, verifies)
   if (!verifies(verificationContext)) return botReply(ui.evidenceTooLarge, "clarification")
   const check: AnswerVerification = { ...verificationContext, answer, evidence: sources }
-  if ((yield* service.verify(check)) !== true) return botReply(ui.unconfirmed)
+  if (service.review) {
+    const decision = yield* decodeAnswerReview(yield* service.review(check)).pipe(Effect.flatMap(value => checkReview(value, sources)))
+    if (decision.verdict === "insufficient") return unverified()
+    if (decision.verdict === "quotes") {
+      const chosen = decision.quotes.map(n => n - 1)
+      return { ...botReply(chosen.map(i => `“${sources[i]!.text}” — ${sources[i]!.speaker.slice(0, 120)}`).join("\n"), "answer"),
+        sourcePositions: chosen.map(i => positions[i]!) }
+    }
+  } else if ((yield* service.verify!(check)) !== true) return unverified()
   return { ...botReply([answer, ...quotes].join("\n"), "answer"), sourcePositions: positions }
 })

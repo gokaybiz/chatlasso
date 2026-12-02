@@ -325,6 +325,7 @@ test("history resolves missing push names only through a stable observed group p
   assert.equal(selected[1]!.speaker, named.speaker)
   assert.notEqual(selected[2]!.speaker, selected[3]!.speaker)
   assert.ok(selected[0]!.speakerKey); assert.equal(selected[0]!.speakerKey, selected[1]!.speakerKey)
+  assert.deepEqual(selected.map(m => m.senderHash), [participantTag(room,pn),participantTag(room,pn),undefined,undefined])
   assert.equal(selected[2]!.speakerKey, null); assert.equal(selected[3]!.speakerKey, null)
   // Earlier databases assigned *every* missing sender the group hash. Never transfer a name across that tag.
   const legacy = participantTag(room, room)
@@ -335,6 +336,7 @@ test("history resolves missing push names only through a stable observed group p
   assert.equal(later.find(m => m.id === "old")!.speaker, missing.speaker) // conflicting names, no backfill
   const unknown = later.find(m => m.id === "legacy-unknown")!.speaker
   assert.match(unknown, /^Participant /); assert.ok(!unknown.includes(legacy))
+  assert.ok(later.filter(m=>m.id.startsWith("legacy-")).every(m=>m.speakerKey === null && m.senderHash === undefined))
   assert.notEqual(unknown.slice(-10), later.find(m => m.id === "legacy-named")!.speaker.slice(-10))
 })
 
@@ -354,7 +356,11 @@ test("public attribution never prints archive tags and does not merge colliding 
   assert.equal(attribution.outgoing(room, "Sam [AAAAAAAA] · dddddddd · commit [defaced0] · 12345678"), "Sam […] · … · commit [defaced0] · 12345678")
   assert.equal(attribution.outgoing(room, "_AAAAAAAA_ [aaaaaaaa]"), "_…_ […]")
   assert.equal(attribution.outgoing("other", "commit aaaaaaaa"), "commit aaaaaaaa")
-  assert.equal(attribution.outgoing(room, "Participant [abcd1234]"), "Participant [abcd1234]")
+  assert.equal(attribution.outgoing(room, "Participant [abcd1234]"), "Participant")
+  assert.equal(attribution.outgoing(room, "senderFAAAAAAAA!"), "senderF…!")
+  const commit = "aaaaaaaa" + "12ff".repeat(8)
+  assert.equal(attribution.outgoing(room, `commit [${commit}]`), `commit [${commit}]`)
+  assert.equal(attribution.outgoing(room, `Old: Alex [${participantTag(room,room)}]`), "Old: Alex […]")
 })
 
 test("the native send hides participant keys in summaries, citations, clarification options and standalone answers", {timeout: 5000}, async t => {
@@ -367,13 +373,13 @@ test("the native send hides participant keys in summaries, citations, clarificat
   sock.sendMessage = async (...args) => { sends.push(args); if(sends.length===cmds.length) setImmediate(()=>stop.abort()) }
   const driver = makeWhatsAppDriver({stateDir:root,allowedChats:[room]}, {connect:()=>{setImmediate(()=>{ev.emit("connection.update",{connection:"open"});sync(ev,[a,b]);notify(ev,cmds)});return sock}})
   await assert.rejects(Effect.runPromise(runBot({...driver,history:(...args)=>{ historyCalls++; return driver.history(...args) }},{
-    summarize:s=>Effect.sync(()=>{summaryCalls++;const rows=JSON.parse(s);assert.deepEqual(rows.map((m:ChatMessage)=>m.speaker),["Alex","Alex"]);assert.deepEqual(rows.map((m:ChatMessage)=>m.senderHash),tags);assert.ok(rows.every((m:ChatMessage)=>!m.speakerKey));assert.ok(!s.includes(jids[0]!));assert.ok(!s.includes(jids[1]!));return {participants:[],events:["The choir booked the hall."],discussions:[]}}),
+    summarize:s=>Effect.sync(()=>{summaryCalls++;const rows=JSON.parse(s);assert.deepEqual(rows.map((m:ChatMessage)=>m.speaker),["Alex","Alex"]);assert.deepEqual(rows.map((m:ChatMessage)=>m.senderHash),tags);assert.ok(rows.every((m:ChatMessage)=>!m.speakerKey));assert.ok(!s.includes(jids[0]!));assert.ok(!s.includes(jids[1]!));return {participants:[],events:[`Alex (1) and Alex (2) booked the hall for 2028. Private: _${tags[0]!.toUpperCase()}_.`],discussions:[]}}),
     answer:q=>Effect.sync(()=>{questionCalls++;assert.deepEqual(q.messages.map(m=>m.speaker),["Alex","Alex"]);assert.deepEqual(q.messages.map(m=>m.senderHash),tags);assert.ok(q.messages.every(m=>!("speakerKey" in m)));assert.ok(!JSON.stringify(q).includes(room));assert.ok(!JSON.stringify(q).includes(jids[0]!));assert.ok(!JSON.stringify(q).includes(jids[1]!));return {found:true,language:"en",answer:b.message!.conversation!,evidence:[{message:2,quote:b.message!.conversation!}]}}),
     answerGeneral:()=>Effect.succeed({status:"answered",answer:`An old label: Alex [${tags[0]}]. Actual commit: [defaced0].`})
   }),{signal:AbortSignal.any([stop.signal,t.signal])}))
   assert.equal(summaryCalls,1);assert.equal(questionCalls,1);assert.equal(historyCalls,3)
   assert.deepEqual(sends.map(args=>args[2].quoted.key.id),cmds.map(c=>c.key.id));const bodies=sends.map(s=>s[1].text)
-  assert.ok(bodies.every(s=>tags.every(tag=>!s.includes(tag))));assert.match(bodies[1]!,/— Alex/);assert.doesNotMatch(bodies[2]!,/Alex \(1\)|Alex \(2\)/);assert.match(bodies[2]!,/quote a message or add a detail/)
+  assert.ok(bodies.every(s=>tags.every(tag=>!s.toLowerCase().includes(tag))));assert.match(bodies[0]!,/Alex and Alex booked the hall for 2028/);assert.match(bodies[1]!,/— Alex/);assert.doesNotMatch(bodies[2]!,/Alex \(1\)|Alex \(2\)/);assert.match(bodies[2]!,/quote a message or add a detail/)
   assert.equal(bodies[3], "An old label: Alex […]. Actual commit: [defaced0].")
 })
 

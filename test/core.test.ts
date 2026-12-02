@@ -282,14 +282,14 @@ test("/ask grounds answers in the shared chronological filtered history and reje
   }
   const { replies, queries } = await check([request], { complete: true, messages: rows }, undefined, provider)
   assert.equal(queries[0]?.limit, 3)
-  assert.deepEqual(received, { question: "Why did Ayşe leave?", messages: [
+  assert.deepEqual(received, { question: "Why did Ayşe leave?", windowEnd: "2025-03-31T12:00:00.000Z", messages: [
     { time: new Date(1).toISOString(), speaker: "Alice", text: "Ayşe left the group." },
     { time: new Date(2).toISOString(), speaker: "Bob", text: "Ayşe said she left because she is moving to İzmir." }
   ] })
   assert.match(replies[0]!.text, /moving to İzmir/)
   const unsupported = { ...provider, answer: () => Effect.succeed({ found: true, language: "en", answer: "Because of work", evidence: [{ message: 1, quote: "because of work" }] }) }
   const rejected = await check([request], { complete: true, messages: rows }, undefined, unsupported)
-  assert.match(rejected.replies[0]!.text, /possible answer/)
+  assert.match(rejected.replies[0]!.text, /couldn't verify.*Why did Ayşe leave\?.*2 messages/)
   assert.doesNotMatch(rejected.replies[0]!.text, /Because of work/)
   const invalidIndex = { ...provider, answer: () => Effect.succeed({ found:true, language:"en", answer:"She left.", evidence:[{ message:99, quote:"moving" }] }) }
   assert.match((await check([request], { complete:true, messages:rows }, undefined, invalidIndex)).replies[0]!.text, /couldn't verify/)
@@ -323,7 +323,7 @@ test("a real departure quote alone does not certify a proposed reason", async ()
     assert.equal(check.evidence[0]?.text, fact); return false
   }) } satisfies SummaryProvider]) {
     const { replies } = await check([request], page, undefined, service)
-    assert.equal(replies.length, 1); assert.match(replies[0].text, /possible answer/)
+    assert.equal(replies.length, 1); assert.match(replies[0].text, /couldn't verify.*why did Ayşe leave\?/)
     assert.doesNotMatch(replies[0].text, /because of work|couldn't find an answer/)
   }
   assert.equal(checks, 1)
@@ -580,7 +580,7 @@ test("batch-boundary question and first-person reply are retained and verified t
     entry("b", 2, "Ayşe, neden ayrılıyorsun?", { speaker: "Bob" }), entry("c", 3, "Yeni vardiyam yüzünden.", { speaker: name, speakerName: "Ayşe Yılmaz" }),
     entry("d", 4, "Konuşma kaydı " + "d".repeat(200), { speaker: "Bob" })]
   const hints = [{ name: "Ayşe Yılmaz", speaker: name }]
-  const maxTranscriptChars = JSON.stringify({ question, participantHints: hints, messages: rows.slice(0, 2).map((r, i) => ({
+  const maxTranscriptChars = JSON.stringify({ question, windowEnd: new Date(request.timestamp).toISOString(), participantHints: hints, messages: rows.slice(0, 2).map((r, i) => ({
     time: new Date(r.timestamp).toISOString(), speaker: r.speaker, text: r.text, index: i + 1
   })) }).length
   const selected: string[][] = []
@@ -620,10 +620,10 @@ test("one-position whole-message citation slips require the unique supplied sour
   const positive = await run(source, 2, true)
   assert.match(positive.replies[0]!.text, /çalışma saatleri/)
   const negative = await run(source, 2, false)
-  assert.match(negative.replies[0]!.text, /Olası bir yanıt/)
+  assert.match(negative.replies[0]!.text, /3 mesajdan.*doğrulanabilir bir yanıt çıkaramadım/)
   assert.doesNotMatch(negative.replies[0]!.text, /couldn't find/)
   const fabricated = await run("Invented cause", 99, true)
-  assert.match(fabricated.replies[0]!.text, /Olası bir yanıt/)
+  assert.match(fabricated.replies[0]!.text, /3 mesajdan.*doğrulanabilir bir yanıt çıkaramadım/)
   const noEvidence = await check([cmd({ text: "/ask 3 ayse neden ayrildi?" })], { complete: true, messages: rows }, undefined, {
     summarize: () => Effect.die("unexpected"), answer: () => Effect.succeed({ found: false, language: "tr", answer: "", evidence: [] })
   })
@@ -678,7 +678,7 @@ test("participant hints honor driver-supplied names, distinct people, full names
   assert.deepEqual(seen, [[{ name: "Ayşe Yılmaz", speaker: "moderator A" }, { name: "Can Eren", speaker: "Can Eren" }],
     [{ name: "Ayşenur", speaker: "Ayşenur" }], undefined, [{ name: "Ayşe Kaya", speaker: "host B" }]])
   const ambiguous = await ask("why did Ayse leave?")
-  assert.match(ambiguous.replies[0]!.text, /moderator A.*host B/); assert.equal(seen.length, 4)
+  assert.match(ambiguous.replies[0]!.text, /Ayşe Yılmaz.*Ayşe Kaya/); assert.equal(seen.length, 4)
 })
 
 test("a successful answer in a capped time range discloses the limit even on a complete driver page", async () => {

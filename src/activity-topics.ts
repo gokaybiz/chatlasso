@@ -1,7 +1,8 @@
 import { Effect, Schema } from "effect"
+import { canonicalHash } from "./sender-privacy.js"
 import { omitSourceMarkers } from "./source-markers.js"
 
-/** Anonymous numeric speaker slots, not group identifiers. Indexes are local to this one small request. */
+/** Speaker slots and evidence indexes are local to this sample; senderHash is an optional scoped model hint. */
 export interface TopicInput { readonly examples: readonly { readonly index: number; readonly speaker: number; readonly text: string; readonly senderHash?: string }[] }
 export const TopicReportSchema = Schema.Struct({ topics: Schema.Array(Schema.Struct({ speaker: Schema.Int, label: Schema.String, examples: Schema.Array(Schema.Int) })) })
 export type TopicReport = typeof TopicReportSchema.Type
@@ -9,14 +10,15 @@ const decode = Schema.decodeUnknownEffect(TopicReportSchema, { onExcessProperty:
 
 /** Round-robin across speakers, distribute each speaker's examples across the window, leave counts out. */
 function topicInput(samples: readonly (readonly { readonly text: string; readonly senderHash?: string }[])[], limit: number): TopicInput {
-  const examples: { index: number; speaker: number; text: string }[] = []
+  const examples: TopicInput["examples"][number][] = []
   let chars = JSON.stringify({ examples }).length
   for (let slot = 0; slot < 6; slot++) for (const [i, texts] of samples.entries()) {
     const n = Math.min(6, texts.length)
     if (n < 2 || slot >= n) continue
     const sample = texts[Math.round(slot * (texts.length - 1) / (n - 1))]!
-    const item = { index: examples.length + 1, speaker: i + 1, text: sample.text,
-      ...(sample.senderHash && /^[0-9a-f]{8}$/iu.test(sample.senderHash) ? { senderHash: sample.senderHash.toLowerCase() } : {}) }, extra = JSON.stringify(item).length + (examples.length ? 1 : 0)
+    const senderHash = canonicalHash(sample.senderHash)
+    const item = { index: examples.length + 1, speaker: i + 1, text: sample.text, ...(senderHash && { senderHash }) }
+    const extra = JSON.stringify(item).length + (examples.length ? 1 : 0)
     if (chars + extra <= limit) { examples.push(item); chars += extra }
   }
   return { examples }

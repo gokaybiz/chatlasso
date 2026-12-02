@@ -2,6 +2,7 @@ import { Effect } from "effect"
 import type { ChatDriver, ChatMessage, HistoryPage, HistoryQuery } from "./core.js"
 import { MAX_MESSAGES } from "./windows.js"
 import { isChatCommand } from "./question-context.js"
+import { canonicalHash } from "./sender-privacy.js"
 
 export type NormalizedChatMessage = Omit<ChatMessage, "threadId" | "mentionsSelf"> & {
   readonly threadId?: string
@@ -57,7 +58,7 @@ export function makeChatDriver<Native>(options: ChatDriverOptions<Native>): Chat
     if (!m || m.isDirect !== false || typeof m.historical !== "boolean" || !allowed.has(m.chatId) || typeof m.chatId !== "string" || !m.chatId || typeof m.id !== "string" || !m.id ||
       (m.threadId !== undefined && (typeof m.threadId !== "string" || !m.threadId)) || (m.speakerName != null && typeof m.speakerName !== "string") ||
       (m.speakerKey != null && (typeof m.speakerKey !== "string" || !m.speakerKey.trim())) ||
-      (m.senderHash !== undefined && (typeof m.senderHash !== "string" || !/^[0-9a-f]{8}$/iu.test(m.senderHash))) ||
+      (m.senderHash !== undefined && !canonicalHash(m.senderHash)) ||
       (m.commandText !== undefined && typeof m.commandText !== "string") || typeof m.text !== "string" || typeof m.speaker !== "string" || !Number.isSafeInteger(m.timestamp) ||
       (m.sequence !== undefined && !Number.isSafeInteger(m.sequence))) return
     if (!(m.fromSelf === false && m.selfOrigin === undefined) && !(m.fromSelf === true && m.selfOrigin === "operator")) return

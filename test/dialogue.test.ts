@@ -272,6 +272,20 @@ test("identical comments on sibling replies keep their own requester, row focus 
   assert.match(sent.get("fewer")!.text, /Diğer \(1\): 1/); assert.doesNotMatch(sent.get("fewer")!.text, /\n3\./)
 })
 
+test("context-only public turns remove the exact requester, author and report hashes before the next model input", async () => {
+  const root = { ...member("root","/ask 6 Who sent the most messages?",actor,1000), senderHash:"1234abcd" }
+  const r = { ...member("row","Synthetic choir rehearsal.",photo,1), senderHash:"cdef1234" }
+  const turn = { ...follow("one","🪺",actor,"root"), senderHash:"5678abcd" }
+  const followup = { ...follow("two","🕊️",actor,"one"), senderHash:"8899bcde" }
+  const { sent, anchors } = await play(root,[turn,followup],()=>[r],{summarize:noSummary,
+    planFollowUp:input=>Effect.sync(()=>{
+      if(input.dialogue.turns.length === 2) assert.doesNotMatch(input.dialogue.turns[1]!.reply,/1234abcd|cdef1234|5678abcd/i)
+      assert.equal(input.dialogue.activity?.rows[0]?.senderHash, "cdef1234"); assert.equal(input.dialogue.turns[0]?.authorSenderHash,"1234abcd")
+      return {kind:"context" as const, answer:"Private: _CDEF1234_, x1234abcd, f5678abcd. Commit: [defaced0]."}
+    }),verifyFollowUp:()=>Effect.succeed(true)})
+  assert.deepEqual(anchors, ["root"]); assert.doesNotMatch(sent.get("one")!.text,/1234abcd|cdef1234|5678abcd/i); assert.match(sent.get("one")!.text,/defaced0/)
+})
+
 test("a terse reply to an ordinary grounded answer inherits the group language and cannot exceed its verification budget", async () => {
   const root = member("root", "/ask 1 When do they meet?", actor, 1000)
   const source = member("source", "Yarın sabah kütüphanede görüşülecek.", photo, 1)

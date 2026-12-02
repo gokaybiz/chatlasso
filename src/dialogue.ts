@@ -2,6 +2,7 @@ import { createHash } from "node:crypto"
 import type { ChatMessage } from "./core.js"
 import type { AskOrigin } from "./ask-replies.js"
 import { share } from "./activity-reference.js"
+import { senderHashOf } from "./sender-privacy.js"
 import { matchParticipants, type ParticipantHint } from "./participants.js"
 import { withReplyLinks } from "./question-context.js"
 import type { AnswerInput, DialogueContext, DialogueTurn, FollowUpInput, FollowUpPlan, PriorEvidence, TranscriptRecord } from "./questions.js"
@@ -10,7 +11,6 @@ const MAX_TURNS = 4, UTTERANCE_CHARS = 800, REPLY_CHARS = 1800
 const clip = (s: string, n: number) => s.length <= n ? s : s.slice(0, Math.floor((n - 1) / 2)) + "…" + s.slice(-Math.ceil((n - 1) / 2))
 const label = (m: ChatMessage) => clip((m.speakerName === undefined ? m.speaker : m.speakerName ?? "").replace(/[\p{C}\s]+/gu, " ").trim(), 80) || "👤"
 const senderKey = (m: ChatMessage) => m.speakerKey && m.speakerKey.length <= 256 ? m.speakerKey : undefined
-const senderHash = (m: ChatMessage) => m.senderHash && /^[0-9a-f]{8}$/iu.test(m.senderHash) ? m.senderHash.toLowerCase() : undefined
 
 export interface SourceRef { readonly id: string; readonly digest: string }
 export interface StoredTurn {
@@ -20,7 +20,7 @@ export interface StoredTurn {
 // Do not retain native envelopes or copies of whole source messages. Enrichment of a label for
 // the same speaker is fine; a reassigned ID, different text, author, timestamp or parent is not.
 const digest = (m: ChatMessage) => createHash("sha256").update(JSON.stringify([
-  m.timestamp, m.speakerKey ?? null, m.speakerKey ? null : m.speaker, m.text, m.replyToId ?? null
+  m.timestamp, m.speakerKey ?? senderHashOf(m) ?? null, m.speakerKey || senderHashOf(m) ? null : m.speaker, m.text, m.replyToId ?? null
 ])).digest("hex")
 export function sourceRefs(positions: readonly number[], originals: readonly ChatMessage[]): SourceRef[] {
   const refs: SourceRef[] = []
@@ -37,22 +37,21 @@ function reboundPositions(turn: StoredTurn | undefined, originals: readonly Chat
 }
 export function appendTurn(turns: readonly StoredTurn[], message: ChatMessage, utterance: string, reply: string, sources: readonly SourceRef[]) {
   return [...turns.slice(1 - MAX_TURNS), {
-    utterance: clip(utterance, UTTERANCE_CHARS), author: label(message), authorKey: senderKey(message), authorSenderHash: senderHash(message), reply: clip(reply, REPLY_CHARS), sources
+    utterance: clip(utterance, UTTERANCE_CHARS), author: label(message), authorKey: senderKey(message), authorSenderHash: senderHashOf(message), reply: clip(reply, REPLY_CHARS), sources
   }]
 }
 
 function dialogueContext({ turns, activity }: AskOrigin, message: ChatMessage, latestUtterance: string): DialogueContext {
-  const key = senderKey(message)
+  const key = senderKey(message), currentHash = senderHashOf(message)
   const publicTurns = turns.map(({ utterance, author, reply, authorKey, authorSenderHash, sources }): DialogueTurn => {
     const row = authorKey ? activity?.rows.find(r => r.speakerKey === authorKey) : undefined
     return { utterance, author, reply, ...(authorSenderHash ? { authorSenderHash } : {}), ...(key && authorKey ? { authorIsCurrent: key === authorKey } : {}),
       ...(row && { authorActivityRank: row.rank }), ...(sources.length > 0 && { hasCitations: true }) }
   })
-  return { latestUtterance, currentRequester: label(message), ...(senderHash(message) ? { currentRequesterSenderHash: senderHash(message) } : {}), turns: publicTurns,
+  return { latestUtterance, currentRequester: label(message), ...(currentHash && { currentRequesterSenderHash: currentHash }), turns: publicTurns,
     ...(activity && { activity: { ...activity.intent, total: activity.total, focus: activity.focus,
-      rows: activity.rows.map(({ rank, label, count, named, speakerKey }) => ({
-        rank, label, count, share: share(count, activity.total, activity.language), named,
-        ...(activity.rows.find(r => r.speakerKey === speakerKey)?.senderHash ? { senderHash: activity.rows.find(r => r.speakerKey === speakerKey)!.senderHash } : {}),
+      rows: activity.rows.map(({ rank, label, count, named, speakerKey, senderHash }) => ({
+        rank, label, count, share: share(count, activity.total, activity.language), named, ...(senderHash && { senderHash }),
         ...(key && key === speakerKey ? { isCurrentRequester: true as const } : {})
       })) } }) }
 }
@@ -133,7 +132,7 @@ type Fields = Omit<AnswerInput, "messages">
 export function fitDialogue(fields: Fields, fits: (candidate: Fields) => boolean): Fields {
   const d = fields.dialogue
   if (!d || fits(fields)) return fields
-  const base = { question: d.latestUtterance, ...(fields.participantHints ? { participantHints: fields.participantHints } : {}) }
+  const base = { question: d.latestUtterance, ...(fields.windowEnd ? { windowEnd: fields.windowEnd } : {}), ...(fields.participantHints ? { participantHints: fields.participantHints } : {}) }
   let candidate: Fields = fields
   for (const dialogue of dialogueVariants(d)) {
     candidate = { ...base, dialogue }

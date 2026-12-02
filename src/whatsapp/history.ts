@@ -84,7 +84,7 @@ export class HistoryStore {
     }))
     const names = new Map<string, string | null>()
     // Older versions hashed the group JID when the participant was unknown. That shared tag is never a sender.
-    const legacy = ` [${participantTag(m.chatId, m.chatId)}]`
+    const sharedTag = participantTag(m.chatId, m.chatId), legacy = ` [${sharedTag}]`
     for (const row of rows) {
       if (row.speaker.endsWith(legacy)) {
         row.speaker = row.speaker.slice(0, -legacy.length) + ` [${unlinkedTag(m.chatId, row.id)}]`
@@ -102,7 +102,7 @@ export class HistoryStore {
     return rows.map(row => {
       const name = row.speaker.replace(/ \[[0-9a-f]{8}\]$/u, "")
       const tag = / \[([0-9a-f]{8})\]$/u.exec(row.speaker)?.[1]
-      const knownSender = tag && tag !== unlinkedTag(m.chatId, row.id) && tag !== participantTag(m.chatId, m.chatId)
+      const knownSender = tag && tag !== unlinkedTag(m.chatId, row.id) && tag !== sharedTag
       return { ...row, ...(tag ? { speakerKey: knownSender ? tag : null } : {}), ...(knownSender ? { senderHash: tag } : {}), speakerName: name === "Participant" ? null : name }
     })
   }
