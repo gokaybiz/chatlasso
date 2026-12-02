@@ -47,6 +47,49 @@ test("month: query exact clamped UTC start, end exclusive, including leap and ye
   }
 })
 
+test("shared count and UTC time windows accept both commands, clamp calendar units and preserve exact questions", async () => {
+  const boundary = Date.UTC(2025, 1, 28, 12, 34, 56, 123)
+  const summary = await check([cmd({ text: "/summarize 3 months", timestamp: Date.UTC(2025, 4, 31, 12, 34, 56, 123) })], { complete: true, messages: [entry("before", boundary - 1, "outside"), entry("start", boundary, "at boundary")] })
+  assert.deepEqual(summary.queries, [{ since: boundary, limit: 5_001 }])
+  assert.deepEqual(JSON.parse(summary.inputs[0]!).map((record: { text: string }) => record.text), ["at boundary"])
+  const yearStart = Date.UTC(2023, 1, 28, 12)
+  const askStart = cmd({ timestamp: Date.UTC(2024, 1, 29, 12), text: "/ask 1year Ne oldu?" })
+  const received: string[] = []
+  const answering: SummaryProvider = { summarize: () => Effect.die("unexpected"), answer: input => Effect.sync(() => {
+    received.push(input.question); return { found: false, language: "en", answer: "", evidence: [] }
+  }) }
+  const leap = await check([askStart], { complete: true, messages: [entry("a", yearStart, "Friday")] }, undefined, answering)
+  assert.deepEqual(leap.queries, [{ since: yearStart, limit: 5_001 }])
+  const doubled = await check([cmd({ text: "/ask 3 months why?" })], { complete: true, messages: [] }, undefined, {
+    summarize: () => Effect.die("unexpected"), answer: () => Effect.succeed({ found: false, language: "en", answer: "", evidence: [] })
+  })
+  assert.match(doubled.replies[0]!.text, /\/ask 6 months why\?/)
+  const ordinaryWords = await check([cmd({ text: "/ask 3 monthly plans?\nPlease confirm." })],
+    { complete: true, messages: [entry("b", 1, "Yes")] }, undefined, answering)
+  assert.equal(ordinaryWords.queries[0]?.limit, 3)
+  assert.deepEqual(received, ["Ne oldu?", "monthly plans?\nPlease confirm."])
+  const oversized = await check([askStart], { complete: true, messages: [entry("a", yearStart, "a"), entry("b", yearStart + 1, "b")] }, { maxMonthMessages: 1 }, answering)
+  assert.match(oversized.replies[0]!.text, /\/ask with a shorter time range/)
+  assert.equal(received.length, 2)
+  for (const [text, max] of [["/summarize 800", 800], ["/summarize 900", 900], ["/ask 900 why?", 900]] as const) {
+    const result = await check([cmd({ text })], { complete: true, messages: [] }, undefined, { summarize: () => Effect.succeed({ participants: [], events: [], discussions: [] }), answer: () => Effect.succeed({ found: false, language: "en", answer: "", evidence: [] }) })
+    assert.equal(result.queries[0]?.limit, max)
+  }
+  for (const request of [cmd({ text: "/summarize 901" }), cmd({ text: "/ask 3 months" }), cmd({ text: "/summarize 9000000000000000years" }), cmd({ text: "/summarize 1constructor" }), cmd({ text: "/summarize 1day", timestamp: Number.NaN })]) {
+    const result = await check([request], { complete: true, messages: [] })
+    assert.equal(result.queries.length, 0); assert.match(result.replies[0]!.text, /Usage:/)
+  }
+})
+
+test("time amounts are independent of the count cap in both compact and spaced syntax", async () => {
+  const end = Date.UTC(2025, 6, 15, 21), unitMs = { second: 1000, minute: 60_000, hour: 3_600_000, day: 86_400_000, week: 604_800_000 }
+  for (const [unit, ms] of Object.entries(unitMs)) {
+    const commands = ["901" + unit, "901 " + unit.toUpperCase() + "S"].map((arg, i) => cmd({ id: String(i), timestamp: end, text: "/summarize " + arg }))
+    const { queries } = await check(commands, { complete: true, messages: [] }, { maxMessages: 2, maxMonthMessages: 3 })
+    assert.deepEqual(queries, Array(2).fill({ since: end - 901 * ms, limit: 4 }))
+  }
+})
+
 test("busy month uses its independent budget and retains partial coverage", async () => {
   const request = cmd({ text: "/summarize 1month" })
   const monthStart = Date.UTC(2025, 1, 28, 12)
@@ -179,7 +222,7 @@ test("/help gives bounded examples and group/DM guidance without reading history
   for (const reply of replies) {
     assert.match(reply.text, /\/summarize 3/)
     assert.match(reply.text, /\/summarize 1month/)
-    assert.match(reply.text, /calendar month ago/)
+    assert.match(reply.text, /UTC ranges/)
     assert.match(reply.text, /\/ask 3/)
     assert.match(reply.text, /Mentioning the bot is optional/)
     assert.match(reply.text, /Direct messages are ignored/)
@@ -188,7 +231,7 @@ test("/help gives bounded examples and group/DM guidance without reading history
 })
 
 test("invalid and oversized requests never silently become partial summaries", async () => {
-  for (const arg of ["", "-1", "0", "NaN", "3.5", "501", "5 extra", "1year"]) {
+  for (const arg of ["", "-1", "0", "NaN", "3.5", "901", "5 extra", "1yearx"]) {
     const { replies, queries } = await check([cmd({ text:`/summarize ${arg}` })], { complete:true, messages:[] })
     assert.equal(queries.length, 0); assert.match(replies[0].text, /Usage:/)
   }
@@ -284,11 +327,11 @@ test("/ask handles not-found, empty windows, limits, unsupported plugins and inv
   const empty = await check([request], { complete: true, messages: [] }, undefined, answering)
   assert.match(empty.replies[0]!.text, /İncelediğim 0 mesajda/)
   assert.equal(calls, 1)
-  const limit = await check([cmd({ text:"/ask 500 neden ayrıldı" })], { complete:true, messages:[] }, undefined, answering)
+  const limit = await check([cmd({ text:"/ask 500 neden ayrıldı" })], { complete:true, messages:[] }, { maxMessages:500 }, answering)
   assert.match(limit.replies[0]!.text, /Mesaj sınırına \(500\) ulaşıldı/); assert.doesNotMatch(limit.replies[0]!.text, /\/ask 1000/)
   const unsupported = await check([request], { complete:true, messages:[entry("a",1,"x")] }, undefined, { summarize: () => Effect.succeed({ participants:[], events:[], discussions:[] }) })
   assert.match(unsupported.replies[0]!.text, /not supported/); assert.equal(unsupported.queries.length, 0)
-  for (const text of ["/ask 0 why", "/ask 501 why", "/ask +2 why", "/ask 2.0 why", "/ask 1e1 why", "/ask 0x10 why", "/ask 1month why", "/ask 2", `/ask 2 ${"x".repeat(2001)}`]) {
+  for (const text of ["/ask 0 why", "/ask 901 why", "/ask +2 why", "/ask 2.0 why", "/ask 1e1 why", "/ask 0x10 why", "/ask 1monthx why", "/ask 3 months", "/ask 2", `/ask 2 ${"x".repeat(2001)}`]) {
     const invalid = await check([cmd({ text })], { complete:true, messages:[entry("a",1,"x")] }, undefined, answering)
     assert.match(invalid.replies[0]!.text, /Usage:/); assert.equal(invalid.queries.length, 0)
   }

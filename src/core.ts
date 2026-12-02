@@ -1,5 +1,6 @@
-import { Cause, Effect, Queue, Schema, Stream } from "effect"
+import { Cause, DateTime, Effect, Option, Queue, Schema, Stream } from "effect"
 import { summarizeRecords } from "./summary-batches.js"
+import { largerWindow, parseWindow, timeSince, type MessageWindow } from "./windows.js"
 import { answerQuestion, MAX_QUESTION_CHARS, type Answer, type AnswerInput, type AnswerVerification } from "./questions.js"
 export { AnswerSchema, type Answer, type AnswerInput, type AnswerVerification } from "./questions.js"
 
@@ -72,73 +73,70 @@ export interface BotOptions {
   readonly maxTranscriptChars?: number
 }
 
-type Command = { kind: "count"; count: number } | { kind: "month" } | { kind: "ask"; count: number; question: string } | { kind: "usage" }
+type Command = { kind: "summary"; window: MessageWindow } | { kind: "ask"; window: MessageWindow; question: string } | { kind: "usage" }
 interface Job { message: ChatMessage; command: Command }
-function countArg(arg: string | undefined, max: number) {
-  if (!arg || !/^\d+$/.test(arg)) return
-  const n = Number(arg)
-  return Number.isSafeInteger(n) && n > 0 && n <= max ? n : undefined
-}
+
 const parseCommand = (message: ChatMessage, max: number): Command | undefined => {
   if (message.historical || message.isDirect || message.selfOrigin === "bot" || (message.fromSelf && message.selfOrigin !== "operator")) return
   const text = (message.mentionsSelf ? message.commandText ?? message.text : message.text).trim()
   if (/^\/help$/i.test(text)) return { kind: "usage" }
-  if (/^\/ask(?:\s|$)/i.test(text)) {
-    const match = /^\/ask\s+(\S+)\s+([\s\S]+)$/i.exec(text)
-    const count = countArg(match?.[1], max), question = match?.[2]
-    return count && question && question.length <= MAX_QUESTION_CHARS ? { kind: "ask", count, question } : { kind: "usage" }
+  const verb = /^\/(summarize|ask)(?=\s|$)/i.exec(text)
+  if (!verb) return
+  const parsed = parseWindow(text.slice(verb[0].length).trimStart(), max)
+  if (parsed) {
+    const { window, rest } = parsed
+    if (verb[1]!.toLowerCase() === "summarize") {
+      if (!rest) return { kind: "summary", window }
+    } else if (rest && rest.length <= MAX_QUESTION_CHARS) return { kind: "ask", window, question: rest }
   }
-  if (!/^\/summarize(?:\s|$)/i.test(text)) return
-  const arg = /^\/summarize\s+(\S+)$/i.exec(text)?.[1]?.toLowerCase()
-  if (arg === "1month") return { kind: "month" }
-  const count = countArg(arg, max)
-  return count ? { kind: "count", count } : { kind: "usage" }
+  return { kind: "usage" }
 }
 
-const previousMonth = (timestamp: number): number => {
-  const date = new Date(timestamp)
-  const day = date.getUTCDate()
-  // Day 0 of this month is the last day of the previous month; this preserves UTC time of day.
-  date.setUTCDate(0)
-  date.setUTCDate(Math.min(day, date.getUTCDate()))
-  return date.getTime()
-}
-
-const smallerRange = "That window is too large to summarize safely. Try /summarize with a smaller message count."
+const smallerRange = "That window is too large to summarize safely. Try a smaller message count or time range."
 const serviceFailure = "I couldn't retrieve or summarize these messages. Check the service configuration and try again."
+
+const usageText = (max: number, timeMax: number) => [
+  `Usage: /summarize <count 1-${max} | amount unit>`,
+  `/ask <count 1-${max} | amount unit> <question up to ${MAX_QUESTION_CHARS} characters>`,
+  `/summarize ${Math.min(50, max)} — summarize the most recent messages.`,
+  `/ask ${Math.min(50, max)} Did we agree on a date? — ask about recent messages.`,
+  "/summarize 1month or /summarize 3 months; /ask 1year Ne oldu? — UTC ranges (compact units also work).",
+  `Time units: seconds, minutes, hours, days, weeks, months, years. Time ranges include up to ${timeMax} available messages.`,
+  "Send the command in an allowed group. Mentioning the bot is optional. Direct messages are ignored."
+].join("\n")
 
 const report = Effect.fn("ChatSummarizer.report")(function*(
   driver: ChatDriver, provider: SummaryProvider, { message, command }: Job, max: number, monthMax: number, maxChars: number
 ) {
-  if (command.kind === "usage") return [
-    `Usage: /summarize <count from 1 to ${max}> or /summarize 1month`,
-    `/ask <count from 1 to ${max}> <question up to ${MAX_QUESTION_CHARS} characters>`,
-    `/summarize ${Math.min(50, max)} — summarize the most recent messages.`,
-    `/ask ${Math.min(50, max)} Did we agree on a date? — ask about recent messages.`,
-    "/summarize 1month — summarize available messages since this time one calendar month ago (UTC).",
-    "Send the command in an allowed group. Mentioning the bot is optional. Direct messages are ignored."
-  ].join("\n")
-  if (command.kind === "ask" && !provider.answer) return "Question answering is not supported by this summary provider."
+  if (command.kind === "usage") return usageText(max, monthMax)
   const before = message.timestamp
-  const since = command.kind === "month" ? previousMonth(before) : undefined
-  // One extra eligible row distinguishes an exactly-full month from an oversized month.
-  const limit = command.kind === "count" || command.kind === "ask" ? command.count : monthMax + 1
+  const anchor = DateTime.make(before)
+  if (Option.isNone(anchor)) return usageText(max, monthMax)
+  const selectedWindow = command.window
+  const since = selectedWindow.kind === "time" ? timeSince(anchor.value, selectedWindow) : undefined
+  if (selectedWindow.kind === "time" && since === undefined) return usageText(max, monthMax)
+  if (command.kind === "ask" && !provider.answer) return "Question answering is not supported by this summary provider."
+  // One extra eligible row distinguishes an exactly-full time range from an oversized one.
+  const limit = selectedWindow.kind === "count" ? selectedWindow.count : monthMax + 1
   const page = yield* driver.history(message, { limit, since })
   const unique = new Map<string, ChatMessage>()
   for (const item of page.messages) {
     if (item.isDirect || item.chatId !== message.chatId || item.threadId !== message.threadId || item.id === message.id ||
-        item.fromSelf || item.selfOrigin === "bot" || !item.text.trim() || !Number.isFinite(item.timestamp) ||
+        item.fromSelf || item.selfOrigin === "bot" || !item.text.trim() || Option.isNone(DateTime.make(item.timestamp)) ||
         item.timestamp > before || (item.timestamp === before && !(item.sequence !== undefined &&
           message.sequence !== undefined && item.sequence < message.sequence)) || (since !== undefined && item.timestamp < since)) continue
     unique.set(item.id, item)
   }
-  if (command.kind === "month" && unique.size > monthMax) return smallerRange
+  if (since !== undefined && unique.size > monthMax) return command.kind === "ask"
+    ? "That question window is too large to check safely. Try /ask with a shorter time range." : smallerRange
   const eligible = [...unique.values()].sort((a, b) => a.timestamp - b.timestamp || (a.sequence ?? 0) - (b.sequence ?? 0)).slice(-limit)
-  const records = eligible.map(({ timestamp, speaker, text }) => ({ time: new Date(timestamp).toISOString(), speaker, text }))
+  const records = eligible.map(({ timestamp, speaker, text }) => ({ time: DateTime.formatIso(DateTime.makeUnsafe(timestamp)), speaker, text }))
   if (command.kind === "ask") return yield* answerQuestion(
-    input => provider.answer!(input), { question: command.question, messages: records }, command.count, max, maxChars, provider.verifyAnswer?.bind(provider))
-  const requested = since === undefined ? `last ${limit} eligible messages before ${new Date(before).toISOString()}` :
-    `${new Date(since).toISOString()} through ${new Date(before).toISOString()} (end exclusive)`
+    input => provider.answer!(input), { question: command.question, messages: records },
+    { kind: selectedWindow.kind, max, next: largerWindow(selectedWindow, max, anchor.value) }, maxChars, provider.verifyAnswer?.bind(provider))
+  const end = DateTime.formatIso(anchor.value)
+  const requested = since === undefined ? `last ${limit} eligible messages before ${end}` :
+    `${DateTime.formatIso(DateTime.makeUnsafe(since))} through ${end} (end exclusive)`
   const coverage = { complete: page.complete, note: page.coverage ?? (page.complete ? "" : "Only available history was included.") }
   const window = { requested, included: eligible.length }
   if (!eligible.length) return JSON.stringify({ window, coverage, summary: null })
@@ -147,7 +145,7 @@ const report = Effect.fn("ChatSummarizer.report")(function*(
 })
 
 export const runBot = Effect.fn("ChatSummarizer.run")(function*(driver: ChatDriver, provider: SummaryProvider, options: BotOptions = {}) {
-  const max = options.maxMessages ?? 500
+  const max = options.maxMessages ?? 900
   const monthMax = options.maxMonthMessages ?? 5_000
   const maxChars = options.maxTranscriptChars ?? 60_000
   if (!Number.isSafeInteger(max) || max < 1 || max >= Number.MAX_SAFE_INTEGER || !Number.isSafeInteger(monthMax) || monthMax < 1 || monthMax >= Number.MAX_SAFE_INTEGER || !Number.isSafeInteger(maxChars) || maxChars < 3) {

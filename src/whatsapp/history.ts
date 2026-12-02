@@ -102,7 +102,7 @@ export async function readHistory(store: HistoryStore, socket: Socket, request: 
   let rows = store.count(request, query)
   let anchor = store.anchor(request, key)
   let coverage = "Available WhatsApp text only; linked-device history can have gaps."
-  const maxPages = query.since === undefined ? 5 : 40
+  const maxPages = query.since === undefined ? Math.min(8, Math.max(5, Math.ceil(query.limit / 128))) : 40
   const deadline = performance.now() + 5 * waitMs
   for (let page = 0; rows < query.limit; page++) {
     if (query.since !== undefined && anchor.timestamp <= query.since) break

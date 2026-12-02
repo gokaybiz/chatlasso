@@ -20,7 +20,7 @@ Set WHATSAPP_ALLOWED_CHATS to comma-separated group IDs (@g.us). DMs and unliste
 Use WHATSAPP_PAIRING_PHONE during setup for phone-code linking instead of QR (international digits only).
 State: ~/.chat-summarizer/account-default/; override the parent directory with CHAT_SUMMARIZER_STATE_DIR.
 Codex CLI must be installed and logged in. Default: gpt-6-luna, medium reasoning (CODEX_MODEL/CODEX_BIN overrides).
-Commands in allowed groups: /help, /summarize 50, /summarize 1month, /ask 50 <question>. No mention needed.`
+Commands in allowed groups: /help, /summarize 50 or 3 months, /ask 50 <question> or 1year <question>. Counts 1-900; UTC units: seconds, minutes, hours, days, weeks, months, years (compact or spaced). Time ranges allow 5,000 messages by default. No mention needed.`
 
 function isDriver(value: unknown): value is ChatDriver {
   return Predicate.isObject(value) && Predicate.isFunction(value.run) && Predicate.isFunction(value.history) &&
