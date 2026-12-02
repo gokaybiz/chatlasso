@@ -61,7 +61,7 @@ function textClues(question: string, records: readonly TranscriptRecord[]) {
 }
 
 /** Keep selected originals and their one-hop native exchanges first. Never substitute generated summaries. */
-export function evidenceRecords(input: AnswerInput, indices: ReadonlySet<number>, overhead: number, max: number) {
+export function evidenceRecords(input: AnswerInput, indices: ReadonlySet<number>, overhead: number, max: number, priorPositions: readonly number[] = []) {
   const records = input.messages, picked = new Map<number, TranscriptRecord>()
   let used = overhead
   function add(i: number) {
@@ -88,6 +88,8 @@ export function evidenceRecords(input: AnswerInput, indices: ReadonlySet<number>
     add(i + first); add(i - first)
   }
   if (!linkNeighbors(selected, true)) return
+  // A prior citation can resolve “that”. It cannot displace evidence selected for a new question.
+  for (const position of priorPositions) add(position - 1)
   for (const i of [...selected].sort((a, b) => a - b)) adjacent(i)
   const clues = new Set<number>()
   const matches = textClues(input.question, records)

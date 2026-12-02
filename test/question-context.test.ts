@@ -78,6 +78,24 @@ test("numbered batch planning matches escaped JSON at exact boundaries, and a re
   }
 })
 
+test("shrink old dialogue before rejecting selected originals or their verification for size", async () => {
+  const latest = "What does this mean?", messages = Array.from({ length: 3 }, (_, i) => ({ time:"t", speaker:"R", text:String(i) + "a".repeat(500) }))
+  const turn = { author:"R", utterance:"We were discussing a rehearsal.", reply:"The earlier reply. " + "b".repeat(440) }
+  const input = { question:"What are the plans?\\nFollow-up: " + latest, previousReply:turn.reply,
+    dialogue:{ latestUtterance:latest, currentRequester:"R", turns:[turn] }, messages }
+  const budget = 2200
+  let maps = 0, checks = 0
+  const result = await Effect.runPromise(answerQuestion({
+    select: x => Effect.sync(() => { maps++; assert.ok(JSON.stringify(questionWireInput(x)).length <= budget); return { refused:false, messages:x.messages.map((_, i) => i + 1) } }),
+    answer: x => Effect.sync(() => {
+      assert.deepEqual(x.messages.map(m => m.text), messages.map(m => m.text)); assert.ok(JSON.stringify(questionWireInput(x)).length <= budget)
+      assert.equal(x.dialogue?.latestUtterance, latest); assert.match(x.dialogue.turns[0]!.reply, /earlier reply/)
+      return { found:true, language:"en", answer:"A checked answer.", evidence: x.messages.map((m, i) => ({message:i + 1, quote:m.text.slice(0, 40)})) }
+    }), verify: x => Effect.sync(() => { checks++; assert.ok(JSON.stringify(x).length <= budget); return x.dialogue?.latestUtterance === latest && x.evidence.length === 3 })
+  }, input, { kind:"count", max:3 }, budget, "en"))
+  assert.ok(maps > 1); assert.equal(checks, 1); assert.equal(result.followUp, "answer"); assert.deepEqual(result.sourcePositions, [1, 2, 3])
+})
+
 test("an index repair never bypasses verification, uniqueness, complete text, answer length or local bounds", async () => {
   const source = "I switched clubs after the library moved.", window = { kind: "count" as const, max: 3 }
   for (const variant of ["duplicate", "no verifier", "partial", "out of range", "overlong answer"]) {

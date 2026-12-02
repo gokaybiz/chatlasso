@@ -1,9 +1,14 @@
 import { Effect, Exit } from "effect"
 import type { ChatDriver, ChatMessage } from "./core.js"
 import type { MessageWindow } from "./windows.js"
+import type { StoredTurn } from "./dialogue.js"
+import type { ActivitySnapshot } from "./activity-reference.js"
 
-export interface AskOrigin { readonly root: ChatMessage; readonly question: string; readonly window: MessageWindow }
-interface Target extends AskOrigin { readonly key: string; readonly previousReply: string; readonly expires: number; delivered: boolean }
+export interface AskOrigin {
+  readonly root: ChatMessage; readonly question: string; readonly window: MessageWindow
+  readonly turns: readonly StoredTurn[]; readonly activity?: ActivitySnapshot
+}
+interface Target extends AskOrigin { readonly key: string; readonly expires: number; delivered: boolean }
 const keyOf = (chat: string, thread: string, id: string) => JSON.stringify([chat, thread, id])
 
 /** A quote is a continuation only if this run actually sent the addressed reply in that room/thread. */
@@ -24,7 +29,7 @@ export class AskReplies {
       if (!open || target || typeof id !== "string" || !id.trim() || id.length > 256 || id === message.id) return
       const key = keyOf(message.chatId, message.threadId, id)
       if (this.targets.has(key)) return
-      target = { ...origin, key, previousReply: text.slice(0, 900), expires: Date.now() + 30 * 60_000, delivered: false }
+      target = { ...origin, key, expires: Date.now() + 30 * 60_000, delivered: false }
       this.targets.set(key, target)
       if (this.targets.size > 128) this.targets.delete(this.targets.keys().next().value!)
     }).pipe(Effect.onExit(exit => Effect.sync(() => {

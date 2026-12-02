@@ -1,20 +1,21 @@
 import { Cause, DateTime, Effect, Option, Queue, Schema, Stream } from "effect"
-import { matchParticipants } from "./participants.js"
-import { activityIntent, activityReport, followupActivity } from "./activity.js"
+import { activityIntent, activityResult, followupActivity } from "./activity.js"
+import { resolveActivityReply, type ActivitySnapshot } from "./activity-reference.js"
+import { appendTurn, prepareQuestion, sourceRefs, type SourceRef } from "./dialogue.js"
 import type { TopicInput, TopicReport } from "./activity-topics.js"
 export type { TopicInput, TopicReport } from "./activity-topics.js"
 import { AskReplies, type AskReplyTarget } from "./ask-replies.js"
 import { summarizeRecords } from "./summary-batches.js"
 import { largerWindow, MAX_MESSAGES, parseWindow, timeSince, type MessageWindow } from "./windows.js"
-import { isChatCommand, withReplyLinks } from "./question-context.js"
+import { isChatCommand } from "./question-context.js"
 import { answerQuestion, GeneralAnswerSchema, MAX_QUESTION_CHARS, type Answer, type AnswerInput, type AnswerVerification, type EvidenceSelection, type GeneralAnswer } from "./questions.js"
 import { languageCode, questionLanguage, selectLanguage, type LanguageContext } from "./language.js"
 export type { ParticipantHint } from "./participants.js"
 export type { LanguageContext, ReplyLanguage } from "./language.js"
 import { renderSummary, type SummaryReport } from "./report.js"
-import { botReply, replyText, usageText } from "./reply-text.js"
+import { botReply, replyText, usageText, type BotReply } from "./reply-text.js"
 export type { SummaryReport } from "./report.js"
-export { AnswerSchema, GeneralAnswerSchema, type Answer, type AnswerInput, type AnswerVerification, type EvidenceSelection, type GeneralAnswer } from "./questions.js"
+export { AnswerSchema, GeneralAnswerSchema, type Answer, type AnswerInput, type AnswerVerification, type DialogueContext, type DialogueTurn, type EvidenceSelection, type GeneralAnswer } from "./questions.js"
 export { MAX_MESSAGES } from "./windows.js"
 
 export const SummarySchema = Schema.Struct({
@@ -106,6 +107,7 @@ export interface BotOptions {
 
 type Command = { kind: "summary"; window: MessageWindow } | { kind: "ask"; window: MessageWindow; question: string } | { kind: "general"; question: string } | { kind: "usage" }
 interface Job { message: ChatMessage; command: Command; followup?: AskReplyTarget }
+interface ReportReply extends BotReply { readonly sources?: readonly SourceRef[]; readonly activity?: ActivitySnapshot }
 
 const commandBody = (m: ChatMessage) => (m.mentionsSelf ? m.commandText ?? m.text : m.text).trim()
 const parseCommand = (message: ChatMessage, max: number): Command | undefined => {
@@ -131,7 +133,7 @@ const parseCommand = (message: ChatMessage, max: number): Command | undefined =>
 
 const report = Effect.fn("ChatSummarizer.report")(function*(
   driver: ChatDriver, provider: SummaryProvider, { message, command, followup }: Job, max: number, monthMax: number, maxChars: number, fallback: string
-) {
+): Effect.fn.Return<ReportReply, Error> {
   const anchorMessage = followup?.root ?? message
   const usage = () => botReply(usageText(max, monthMax, fallback, MAX_QUESTION_CHARS))
   if (command.kind === "usage") return usage()
@@ -149,7 +151,12 @@ const report = Effect.fn("ChatSummarizer.report")(function*(
   const anchor = DateTime.make(before)
   if (Option.isNone(anchor)) return usage()
   const selectedWindow = command.window
-  const activity = command.kind !== "ask" ? undefined : followup ? followupActivity(followup.question, commandBody(message)) : activityIntent(command.question)
+  const snapshot = followup?.activity
+  if (command.kind === "ask" && snapshot) {
+    const local = resolveActivityReply(snapshot, command.question, message)
+    if (local) return { ...botReply(local.text, local.kind), activity: local.snapshot }
+  }
+  const activity = command.kind !== "ask" ? undefined : snapshot ? followupActivity(snapshot.intent, command.question) : activityIntent(command.question)
   const since = selectedWindow.kind === "time" ? timeSince(anchor.value, selectedWindow) : undefined
   if (selectedWindow.kind === "time" && since === undefined) return usage()
   if (command.kind === "ask" && !provider.answer && !activity) return botReply(replyText(fallback).unsupported)
@@ -170,22 +177,22 @@ const report = Effect.fn("ChatSummarizer.report")(function*(
   const ui = replyText(language)
   const timeTruncated = since !== undefined && unique.size > monthMax
   if (activity) {
-    const result = yield* activityReport(activity, eligible, language, provider.describeTopics ? input => provider.describeTopics!(input, context) : undefined, maxChars)
-    return botReply(timeTruncated ? `${ui.limitedHistory(eligible.length)}\n${result}` : result, eligible.length ? "answer" : null)
+    const result = yield* activityResult(activity, eligible, language, provider.describeTopics ? input => provider.describeTopics!(input, context) : undefined, maxChars)
+    return { ...botReply(timeTruncated ? `${ui.limitedHistory(eligible.length)}\n${result.text}` : result.text, eligible.length ? "answer" : null), activity: result.snapshot }
   }
   const records = eligible.map(({ timestamp, speaker, text }) => ({ time: DateTime.formatIso(DateTime.makeUnsafe(timestamp)), speaker, text }))
   if (command.kind === "ask") {
-    const clarified = followup ? matchParticipants(commandBody(message), eligible) : undefined
-    const participants = clarified && (clarified.ambiguous || clarified.hints.length) ? clarified : matchParticipants(followup?.question ?? command.question, eligible)
-    if (participants.ambiguous) return botReply(ui.whichPerson(participants.ambiguous), "clarification")
+    const { ambiguous, unmatchedSelf, input, prior } = prepareQuestion(command.question, message, records, eligible, MAX_QUESTION_CHARS, followup)
+    if (ambiguous) return botReply(ui.whichPerson(ambiguous), "clarification")
+    if (unmatchedSelf) return botReply(ui.unmatchedSelf, "clarification")
     const coverage = timeTruncated ? ui.limitedHistory(records.length) : ""
     return yield* answerQuestion({
       answer: input => provider.answer!(input, context),
       verify: provider.verifyAnswer ? check => provider.verifyAnswer!(check, context) : undefined,
       select: provider.selectEvidence ? input => provider.selectEvidence!(input, context) : undefined
-    }, { question: command.question, messages: withReplyLinks(records, eligible), ...(followup ? { previousReply: followup.previousReply } : {}), ...(participants.hints.length ? { participantHints: participants.hints } : {}) },
-    { kind: selectedWindow.kind, max, next: timeTruncated || command.question.length > MAX_QUESTION_CHARS ? undefined : largerWindow(selectedWindow, max, anchor.value) }, maxChars, language).pipe(
-      Effect.map(reply => coverage && reply.text !== ui.refused && reply.text !== ui.askFailed ? { ...reply, text: `${coverage} ${reply.text}` } : reply),
+    }, input, { kind: selectedWindow.kind, max, next: timeTruncated ? undefined : largerWindow(selectedWindow, max, anchor.value) }, maxChars, language, prior).pipe(
+      Effect.map(reply => ({ ...reply, sources: sourceRefs(reply.sourcePositions ?? [], eligible),
+        text: coverage && reply.text !== ui.refused && reply.text !== ui.askFailed ? `${coverage} ${reply.text}` : reply.text })),
       Effect.catch(() => Effect.succeed(botReply(ui.askFailed)))
     )
   }
@@ -230,7 +237,7 @@ export const runBot = Effect.fn("ChatSummarizer.run")(function*(driver: ChatDriv
       if (!text || text.length > MAX_QUESTION_CHARS || text.startsWith("/") || isChatCommand(text)) return
       followup = replies.lookup(message.chatId, message.threadId, message.replyToId)
       if (!followup) return
-      command = { kind: "ask", window: followup.window, question: `${followup.question}\nFollow-up: ${text}` }
+      command = { kind: "ask", window: followup.window, question: text }
     }
     if (!Queue.offerUnsafe(jobs, { message, command, followup })) return
     seen.add(key)
@@ -246,9 +253,13 @@ export const runBot = Effect.fn("ChatSummarizer.run")(function*(driver: ChatDriv
         return Effect.succeed(botReply(job.command.kind === "general" ? ui.generalFailed : job.command.kind === "ask" ? ui.askFailed : ui.summaryFailed))
       }),
       // Do not retry sends blindly: a rejected send may already have reached the chat.
-      Effect.flatMap(reply => replies.send(driver, job.message, reply.text, reply.followUp !== null && job.command.kind === "ask" ? {
-        root: job.followup?.root ?? job.message, window: job.command.window, question: job.followup?.question ?? job.command.question
-      } : undefined)),
+      Effect.flatMap((reply: ReportReply) => {
+        if (reply.followUp === null || job.command.kind !== "ask") return replies.send(driver, job.message, reply.text)
+        return replies.send(driver, job.message, reply.text, {
+          root: job.followup?.root ?? job.message, window: job.command.window, question: job.followup?.question ?? job.command.question,
+          turns: appendTurn(job.followup?.turns ?? [], job.message, job.command.question, reply.text, reply.sources ?? []), activity: reply.activity
+        })
+      }),
       Effect.catch(() => Effect.logWarning("Could not deliver a chat summary reply"))
     )
   })

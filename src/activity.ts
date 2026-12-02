@@ -3,8 +3,7 @@ import type { ChatMessage } from "./core.js"
 import { sampledTopics, type TopicInput, type TopicReport } from "./activity-topics.js"
 import { uiLanguage } from "./language.js"
 import { normalizedWords } from "./participants.js"
-
-interface ActivityIntent { readonly topics: boolean; readonly top: number }
+import { share, type ActivityIntent, type ActivityRow, type ActivitySnapshot } from "./activity-reference.js"
 
 /** Recognize a distribution across speakers, not every question containing 'percentage' or 'top'. */
 export function activityIntent(question: string): ActivityIntent | undefined {
@@ -21,10 +20,10 @@ export function activityIntent(question: string): ActivityIntent | undefined {
 }
 
 /** Only carry a leaderboard forward for an actual ranking refinement; a quoted new question is not a rerun. */
-export function followupActivity(original: string, clarification: string): ActivityIntent | undefined {
+export function followupActivity(original: string | ActivityIntent, clarification: string): ActivityIntent | undefined {
   const explicit = activityIntent(clarification)
   if (explicit) return explicit
-  const root = activityIntent(original)
+  const root = typeof original === "string" ? activityIntent(original) : original
   if (!root) return
   const words = normalizedWords(clarification).join(" ")
   const top = /^(?:(?:sadece|yalnizca|only|just|show|show me|give me) )*(?:(?:ilk|top|topp) )?(\d+)(?: (?:kisi\w*|katilimci\w*|goster\w*|olsun|lutfen|people|speakers|participants|please|only))*$/u.exec(words)
@@ -42,8 +41,9 @@ const symbols = { title: "👥", messages: "💬", topics: "💬 ≤48 / 👤", 
 const inline = (s: string, limit: number) => s.slice(0, limit).replace(/[\p{C}\s]+/gu, " ").replace(/[*_`~@]/gu, "").trim()
 const stop = new Set(normalizedWords("the and for that this with from have were they them their about into what which when where who how you your are was has had not but all can will just today said discuss ile için gibi daha veya olan olarak konu konular hangi nedir nasıl bir bu şu ve da de mi ne kim çok var yok diye sonra önce evet hayır bence zaten böyle şöyle şöyleki şimdi biraz bugün kadar hakkında konuşalım konuşuyoruz benim senin bizim sizin değil bunu buna yine aynı yani mesaj abi tamam güzel ben sen biz siz ama hem için att och det den med som till inte har finns para por una uno las los del que con como hoy"))
 type Phrase = { term: string; count: number; example: string }
+const displayName = (m: ChatMessage) => (m.speakerName === undefined ? m.speaker : m.speakerName)?.slice(0, 64).replace(/[\p{C}\s]+/gu, " ").replace(/[*`~@]|(?<![\p{L}\p{N}])_|_(?![\p{L}\p{N}])/gu, "").trim() || null
 const keyFor = (m: ChatMessage) => m.speakerKey === null ? null : m.speakerKey === undefined ? `label:${m.speaker}` : `key:${m.speakerKey}`
-interface Group { key: string; label: string; count: number; seen: number; sampled: number; excerpts: string[]; phrases: Map<string, Phrase> }
+interface Group { key: string; label: string | null; count: number; seen: number; sampled: number; excerpts: string[]; phrases: Map<string, Phrase> }
 const SAMPLE = 48
 
 // Sample throughout the selected time span, not just the first messages or the first vocabulary learned.
@@ -78,7 +78,7 @@ function collectPhrases(messages: readonly ChatMessage[], ranked: readonly Group
 }
 
 /** The model never computes the ranking. Topic labels are optional, bounded and attributable to one speaker. */
-export const activityReport = Effect.fn("ChatSummarizer.activity")(function*(intent: ActivityIntent, messages: readonly ChatMessage[], language: string,
+export const activityResult = Effect.fn("ChatSummarizer.activity")(function*(intent: ActivityIntent, messages: readonly ChatMessage[], language: string,
   describe?: (input: TopicInput) => Effect.Effect<TopicReport, Error>, maxChars = 12_000) {
   const groups = new Map<string, Group>()
   let unattributed = 0
@@ -86,22 +86,24 @@ export const activityReport = Effect.fn("ChatSummarizer.activity")(function*(int
     const key = keyFor(m)
     if (key === null) { unattributed++; continue }
     const existing = groups.get(key)
-    if (existing) { existing.count++; if (m.speakerName) existing.label = inline(m.speakerName, 64) || existing.label; continue }
-    groups.set(key, { key, label: inline(m.speakerName || m.speaker, 64) || "👤", count: 1, seen: 0, sampled: 0, excerpts: [], phrases: new Map() })
+    if (existing) { existing.count++; existing.label = displayName(m) ?? existing.label; continue }
+    groups.set(key, { key, label: displayName(m), count: 1, seen: 0, sampled: 0, excerpts: [], phrases: new Map() })
   }
-  const sorted = [...groups.values()].sort((a, b) => b.count - a.count || a.label.localeCompare(b.label, "en") || a.key.localeCompare(b.key, "en"))
+  const sorted = [...groups.values()].sort((a, b) => b.count - a.count || (a.label ?? "").localeCompare(b.label ?? "", "en") || a.key.localeCompare(b.key, "en"))
   const ranked = sorted.slice(0, intent.top), total = messages.length, code = uiLanguage(language), ui = code ? labels[code] : symbols
-  const pct = new Intl.NumberFormat(code ?? "en", { style: "percent", maximumFractionDigits: 1 })
-  const amount = (count: number) => `${count} (${pct.format(count / total)})`
-  const labelCounts = new Map<string, number>(), ordinal = new Map<string, number>()
-  for (const group of sorted) labelCounts.set(group.label, (labelCounts.get(group.label) ?? 0) + 1)
+  const amount = (count: number) => `${count} (${share(count, total, language)})`
+  const unknownName = code ? ({ tr: "Adı görünmeyen katılımcı", en: "Unnamed participant", sv: "Namnlös deltagare", es: "Participante sin nombre" })[code] : "👤"
+  const labelCounts = new Map<string, number>(), ordinal = new Map<string, number>(), rows: ActivityRow[] = []
+  for (const group of sorted) { const label = group.label ?? unknownName; labelCounts.set(label, (labelCounts.get(label) ?? 0) + 1) }
   const prevalence = intent.topics ? collectPhrases(messages, ranked, language) : undefined
   const themes = prevalence && describe ? yield* sampledTopics(ranked.map(g => g.excerpts), maxChars, describe) : undefined
   const lines = [`${ui.title} · ${total} ${ui.messages}`]
   if (prevalence && total) lines.push(ui.topics)
   for (const [i, g] of ranked.entries()) {
-    const num = (ordinal.get(g.label) ?? 0) + 1; ordinal.set(g.label, num)
-    const name = labelCounts.get(g.label)! > 1 ? `${g.label} (${num})` : g.label
+    const label = g.label ?? unknownName, num = (ordinal.get(label) ?? 0) + 1; ordinal.set(label, num)
+    const name = labelCounts.get(label)! > 1 ? `${label} (${num})` : label
+    rows.push({ rank: i + 1, count: g.count, label: name, named: g.label !== null,
+      ...(g.key.startsWith("key:") && g.key.length <= 260 ? { speakerKey: g.key.slice(4) } : {}) })
     lines.push(`${i + 1}. ${name}: ${amount(g.count)}`)
     if (!prevalence) continue
     const theme = themes?.get(i + 1)
@@ -116,5 +118,8 @@ export const activityReport = Effect.fn("ChatSummarizer.activity")(function*(int
   }
   if (ranked.length < sorted.length) lines.push(`${ui.other} (${sorted.length - ranked.length}): ${amount(total - unattributed - ranked.reduce((n, g) => n + g.count, 0))}`)
   if (unattributed) lines.push(`${ui.unknown}: ${amount(unattributed)}`)
-  return lines.join("\n")
+  const snapshot: ActivitySnapshot = { language, total, rows, intent }
+  return { text: lines.join("\n"), snapshot }
 })
+
+export const activityReport = (...args: Parameters<typeof activityResult>) => activityResult(...args).pipe(Effect.map(report => report.text))
