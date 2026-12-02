@@ -16,12 +16,12 @@ export interface SummaryReport {
 }
 
 const labels = {
-  en: { title: "Chat summary", included: "Messages included", partial: "History may be incomplete", events: "Events", people: "Participants", topics: "Discussions", agreement: "Agreement", open: "Unresolved", empty: "No messages were available in this window." },
-  tr: { title: "Sohbet özeti", included: "İncelenen mesaj", partial: "Geçmiş eksik olabilir", events: "Olaylar", people: "Katılımcılar", topics: "Konular", agreement: "Uzlaşı", open: "Açık kalanlar", empty: "Bu aralıkta incelenecek mesaj yok." },
-  sv: { title: "Chattsammanfattning", included: "Antal meddelanden", partial: "Historiken kan vara ofullständig", events: "Händelser", people: "Deltagare", topics: "Diskussioner", agreement: "Enighet", open: "Olösta frågor", empty: "Inga meddelanden fanns i intervallet." },
-  es: { title: "Resumen del chat", included: "Mensajes incluidos", partial: "El historial puede estar incompleto", events: "Eventos", people: "Participantes", topics: "Debates", agreement: "Acuerdo", open: "Cuestiones pendientes", empty: "No hay mensajes disponibles en este intervalo." }
+  en: { title: "Chat summary", included: "Messages included", events: "Events", people: "Participants", topics: "Discussions", agreement: "Agreement", open: "Unresolved", empty: "No messages were available in this window." },
+  tr: { title: "Sohbet özeti", included: "İncelenen mesaj", events: "Olaylar", people: "Katılımcılar", topics: "Konular", agreement: "Uzlaşı", open: "Açık kalanlar", empty: "Bu aralıkta incelenecek mesaj yok." },
+  sv: { title: "Chattsammanfattning", included: "Antal meddelanden", events: "Händelser", people: "Deltagare", topics: "Diskussioner", agreement: "Enighet", open: "Olösta frågor", empty: "Inga meddelanden fanns i intervallet." },
+  es: { title: "Resumen del chat", included: "Mensajes incluidos", events: "Eventos", people: "Participantes", topics: "Debates", agreement: "Acuerdo", open: "Cuestiones pendientes", empty: "No hay mensajes disponibles en este intervalo." }
 } satisfies Record<UiLanguage, object>
-const symbols = { title: "💬", included: "💬", partial: "⚠ ◌", events: "📅", people: "👥", topics: "💭", agreement: "✓", open: "?", empty: "∅" }
+const symbols = { title: "💬", included: "💬", events: "📅", people: "👥", topics: "💭", agreement: "✓", open: "?", empty: "∅" }
 
 /** Only the renderer may add line breaks or styling. Keep literal punctuation in plain text. */
 const inline = (s: string) => s.replace(/[\u0000-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/gu, " ").replace(/\s+/gu, " ").trim()
@@ -40,7 +40,6 @@ export function renderSummary(report: SummaryReport, style: Style = plainStyle):
   const scope = w.kind === "count" ? `${report.included}/${w.requestedCount}` : `${report.included} · ${utc(w.since)} → ${utc(w.before)}`
   const lines = [style.heading(l.title), style.detail(`${l.included}: ${scope}`)]
   if (report.truncated) lines.push(style.detail(replyText(report.language).limitedHistory(report.truncated.limit)))
-  else if (!report.coverage.complete) lines.push(style.detail(l.partial))
   const s = report.summary
   if (!s) return [...lines, l.empty].join("\n")
   const section = (name: string, rows: string[]) => { if (rows.length) lines.push("", style.heading(name), ...rows) }

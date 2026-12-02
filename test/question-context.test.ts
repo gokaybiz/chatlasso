@@ -47,8 +47,8 @@ test("a late third-party account reaches the answer even if selection only finds
 
 test("reply metadata cannot pull excluded originals into a count window", async () => {
   const excluded = [row(0, "outside the count"), row(1, "another chat", { chatId: "other" }), row(2, "another thread", { threadId: "other" }),
-    row(3, "a DM", { isDirect: true }), row(4, "bot response", { fromSelf: true })]
-  const references = [row(5, "/help"), ...[0, 1, 2, 3, 4, 5, 12, 14].map((target, i) => row(6 + i, `reply ${i}`, { replyToId: `native-${target}` })), row(14, "later")]
+    row(3, "a DM", { isDirect: true }), row(4, "bot response", { fromSelf: true }), row(5, "/help")]
+  const references = [...[0, 1, 2, 3, 4, 5, 12, 14].map((target, i) => row(6 + i, `reply ${i}`, { replyToId: `native-${target}` })), row(14, "later")]
   let calls = 0
   await ask([...excluded, ...references], `/ask ${references.length} What happened?`, {
     summarize: () => Effect.die("unexpected"), answer: input => Effect.sync(() => {

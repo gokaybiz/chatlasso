@@ -307,7 +307,7 @@ test("/ask accepts a translated answer with a verbatim source, but never uses a 
   }), verifyAnswer: check => Effect.succeed(check.answer === "Cuma." && check.evidence[0]?.text === "Friday") }
   const ask = (text: string) => check([request], { complete: true, messages: [entry("a", 1, text)] }, undefined, provider)
   assert.match((await ask("Friday")).replies[0].text, /Cuma\.[\s\S]+Friday/)
-  assert.match((await ask("@123 /ask 10 Was it Friday?")).replies[0].text, /Olası bir yanıt/)
+  assert.match((await ask("@123 /ask 10 Was it Friday?")).replies[0].text, /İncelediğim 0 mesajda/)
 })
 
 test("a real departure quote alone does not certify a proposed reason", async () => {
@@ -432,7 +432,7 @@ test("majority language is voted once per original message and is shared by ever
   const human = result.replies[0]!.text
   assert.match(human, /Sohbet özeti/)
   assert.match(human, /İncelenen mesaj: 4\/4/)
-  assert.match(human, /Geçmiş eksik olabilir/)
+  assert.doesNotMatch(human, /Geçmiş eksik olabilir/)
 })
 
 test("explicit chat-only refusal is fixed, localized and distinct from unsupported evidence", async () => {
@@ -475,7 +475,7 @@ test("a mixed-language /ask answers in the group's language but keeps the suppor
     verifyAnswer: (check, ctx) => Effect.succeed(ctx?.language === "tr" && check.evidence[0]?.text === quote)
   })
   assert.deepEqual(queries, [{ since, limit: MAX_MESSAGES + 1 }])
-  assert.match(replies[0]!.text, /^Erişilebilen sohbet geçmişi eksik olabilir\. Toplantı cuma günü\./)
+  assert.match(replies[0]!.text, /^Toplantı cuma günü\./)
   assert.ok(replies[0]!.text.includes("“" + quote + "”"))
 })
 
@@ -737,7 +737,8 @@ test("summary rendering is readable and WhatsApp markup never wraps untrusted na
     summary: { participants: [{ speaker: "*Fake heading*", contributions: ["A & B; stay verbatim"] }], events: [], discussions: [] }
   }
   const plain = renderSummary(report), whatsApp = formatWhatsAppSummary(report)
-  assert.match(plain, /Sohbet özeti[\s\S]*İncelenen mesaj: 2\/3[\s\S]*Geçmiş eksik olabilir/)
+  assert.match(plain, /Sohbet özeti[\s\S]*İncelenen mesaj: 2\/3/)
+  assert.doesNotMatch(plain, /Geçmiş eksik olabilir/)
   const capped = { ...report, window: { kind: "time" as const, since: 0, before: 4 }, truncated: { limit: 2 } }
   assert.match(renderSummary(capped), /son 2 mesaj kapsamda; daha eski mesajlar aranmadı/)
   assert.doesNotMatch(renderSummary({ ...capped, language: "fr" }), /older|searched/)

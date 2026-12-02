@@ -15,7 +15,7 @@ export function parseWindow(input: string, maxCount: number): { window: MessageW
   const rest = input.slice(match[0].length).trimStart()
   const suffix = match[2]!
   const candidate = (suffix || /^\S+/.exec(rest)?.[0] || "").toLowerCase()
-  const unit = units.find(u => candidate === u || candidate === u.slice(0, -1))
+  const unit = suffix.toLowerCase() === "h" ? "hours" : units.find(u => candidate === u || candidate === u.slice(0, -1))
   if (unit) return { window: { kind: "time", amount, unit }, rest: suffix ? rest : rest.slice(candidate.length).trimStart() }
   if (!suffix && amount <= Math.min(maxCount, MAX_MESSAGES)) return { window: { kind: "count", count: amount }, rest }
 }

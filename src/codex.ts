@@ -75,6 +75,6 @@ export function makeCodexProvider(options: CodexOptions = {}): SummaryProvider {
   const transport = generateText(options)
   return makeModelProvider(transport, {
     maxInputBytes: (options.maxInputChars ?? DEFAULT_INPUT_CHARS) * 4,
-    generateGeneralText: transport
+    generateGeneralText: transport, generateTopicText: transport
   })
 }

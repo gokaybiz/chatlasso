@@ -12,6 +12,8 @@ export interface TranscriptRecord {
 }
 export interface AnswerInput {
   readonly question: string
+  /** A quoted previous bot response helps interpret a clarification; never source evidence. */
+  readonly previousReply?: string
   readonly messages: readonly TranscriptRecord[]
   /** Query-scoped matches from original speaker labels; untrusted data, never filters. */
   readonly participantHints?: readonly ParticipantHint[]
@@ -21,6 +23,7 @@ export type EvidenceSelection = typeof EvidenceSelectionSchema.Type
 const decodeSelection = Schema.decodeUnknownEffect(EvidenceSelectionSchema, { onExcessProperty: "error" })
 export interface AnswerVerification {
   readonly question: string
+  readonly previousReply?: string
   readonly answer: string
   /** Whole source messages, not just excerpts: a quote can leave out a negation. */
   readonly evidence: readonly (TranscriptRecord & { readonly quote: string })[]
@@ -75,9 +78,10 @@ export const answerQuestion = Effect.fn("ChatSummarizer.answer")(function*(
   const ui = replyText(language), missing = () => notFound(input, window, language)
   const records = input.messages
   if (!records.length) return missing()
-  // Use the entire window's name resolution even in batches containing only third-party accounts.
-  const identity = input.participantHints ? { participantHints: input.participantHints } : {}
-  const request = (messages: readonly TranscriptRecord[]): AnswerInput => ({ question: input.question, messages, ...identity })
+  // Retain name hints and the quoted clarification context in each bounded stage.
+  const questionContext = { ...(input.participantHints ? { participantHints: input.participantHints } : {}),
+    ...(input.previousReply === undefined ? {} : { previousReply: input.previousReply }) }
+  const request = (messages: readonly TranscriptRecord[]): AnswerInput => ({ question: input.question, messages, ...questionContext })
   const overhead = JSON.stringify(request([])).length
   const starts = batchStarts(records, overhead, maxChars)
   if (!starts) return ui.askTooLarge
@@ -112,7 +116,7 @@ export const answerQuestion = Effect.fn("ChatSummarizer.answer")(function*(
     const direct = sources.findIndex(s => s.text.trim() === answer && s.quote.trim() === answer)
     return direct < 0 ? ui.unconfirmed : quotes[direct]!
   }
-  const check: AnswerVerification = { question: input.question, answer, evidence: sources, ...identity }
+  const check: AnswerVerification = { question: input.question, answer, evidence: sources, ...questionContext }
   if (JSON.stringify(check).length > maxChars) return ui.evidenceTooLarge
   if ((yield* service.verify(check)) !== true) return ui.unconfirmed
   return [answer, ...quotes].join("\n")

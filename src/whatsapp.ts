@@ -6,6 +6,7 @@ import { whatsAppProfile } from "./whatsapp/profile.js"
 import { setTimeout as delay } from "node:timers/promises"
 import type { ChatDriver, ChatMessage } from "./core.js"
 import { formatWhatsAppSummary } from "./whatsapp/format.js"
+import { isChatCommand } from "./question-context.js"
 import { HistoryStore, readHistory } from "./whatsapp/history.js"
 import { messageFrom } from "./whatsapp/messages.js"
 import { connect, type Socket } from "./whatsapp/socket.js"
@@ -66,7 +67,7 @@ export function makeWhatsAppDriver(options: WhatsAppOptions = {}, overrides: Par
     return stored
   }
 
-  async function listen(mode: Mode, emit: (message: ChatMessage) => void, signal: AbortSignal, onConnected?: () => void): Promise<Chats> {
+  async function listen(mode: Mode, emit: (message: ChatMessage) => void, signal: AbortSignal, onConnected?: () => void, isTrackedReply?: (chatId: string, threadId: string, nativeParentId: string) => boolean): Promise<Chats> {
     let chats: Chats = []
     const setup = mode === "setup"
     const phone = setup ? options.pairingPhone : undefined
@@ -113,10 +114,13 @@ export function makeWhatsAppDriver(options: WhatsAppOptions = {}, overrides: Par
           if (settled || !live || !me?.id || jidNormalizedUser(me.id) !== identity) return
           try {
             for (const raw of batch) {
-              if (!raw.key.remoteJid || !permits(raw.key.remoteJid)) continue
-              const message = messageFrom(raw, me, historical || !opened)
+              const chat = raw.key.remoteJid
+              if (!chat || !permits(chat)) continue
+              const tracked = (id: string) => isTrackedReply?.(chat, chat, id) === true
+              const message = messageFrom(raw, me, historical || !opened, tracked)
               if (!message) continue
-              const sequence = message.fromSelf ? live.store.reserveId(message.chatId, message.id, message.timestamp) : live.store.remember(message)
+              const interaction = message.fromSelf || isChatCommand(message.commandText ?? message.text) || (message.replyToId && tracked(message.replyToId))
+              const sequence = interaction ? live.store.reserveId(chat, message.id, message.timestamp) : live.store.remember(message)
               if (sequence === undefined || message.historical) continue
               // Only now is a live account-sent command known not to be a reply we reserved.
               const event: ChatMessage = { ...message, sequence, selfOrigin: message.fromSelf ? "operator" : undefined }
@@ -190,16 +194,16 @@ export function makeWhatsAppDriver(options: WhatsAppOptions = {}, overrides: Par
     return chats
   }
 
-  const session = (mode: Mode, emit: (message: ChatMessage) => void, onConnected?: () => void) => Effect.callback<Chats, Error>((resume) => {
+  const session = (mode: Mode, emit: (message: ChatMessage) => void, onConnected?: () => void, isTrackedReply?: (chatId: string, threadId: string, nativeParentId: string) => boolean) => Effect.callback<Chats, Error>((resume) => {
     const stop = new AbortController()
-    const done = listen(mode, emit, stop.signal, onConnected).then(chats => resume(Effect.succeed(chats)), err => resume(Effect.fail(err instanceof Error ? err : new Error("WhatsApp session failed"))))
+    const done = listen(mode, emit, stop.signal, onConnected, isTrackedReply).then(chats => resume(Effect.succeed(chats)), err => resume(Effect.fail(err instanceof Error ? err : new Error("WhatsApp session failed"))))
     return Effect.promise(async () => { stop.abort(); await done })
   })
   return {
     setup: session("setup", () => {}).pipe(Effect.asVoid),
     listChats: session("list", () => {}),
     listenOnly: onConnected => session("listen-only", () => {}, onConnected).pipe(Effect.asVoid),
-    run: emit => session("start", emit).pipe(Effect.asVoid),
+    run: (emit, isTrackedReply) => session("start", emit, undefined, isTrackedReply).pipe(Effect.asVoid),
     history: (request, query) => Effect.tryPromise({
       try: signal => {
         const { raw, live } = receipt(request)
@@ -207,12 +211,13 @@ export function makeWhatsAppDriver(options: WhatsAppOptions = {}, overrides: Par
       }, catch: () => new Error("WhatsApp history unavailable")
     }),
     formatSummary: formatWhatsAppSummary,
-    reply: (request, text) => Effect.tryPromise({
+    reply: (request, text, onNativeId) => Effect.tryPromise({
       try: async () => {
         const { raw, live } = receipt(request)
         const messageId = generateMessageIDV2(live.socket.user?.id)
         // Reserve before send: an echo can beat its acknowledgement, or the acknowledgement can be lost.
         if (live.store.reserveId(request.chatId, messageId, Date.now()) === undefined) throw new Error("WhatsApp reply ID reservation failed")
+        onNativeId?.(messageId)
         await live.socket.sendMessage(request.chatId, { text, linkPreview: null }, { quoted: raw, messageId })
       }, catch: () => new Error("WhatsApp reply unavailable")
     })

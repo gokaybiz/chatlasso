@@ -1,8 +1,12 @@
 import { Cause, DateTime, Effect, Option, Queue, Schema, Stream } from "effect"
 import { matchParticipants } from "./participants.js"
+import { activityIntent, activityReport, followupActivity } from "./activity.js"
+import type { TopicInput, TopicReport } from "./activity-topics.js"
+export type { TopicInput, TopicReport } from "./activity-topics.js"
+import { AskReplies, type AskReplyTarget } from "./ask-replies.js"
 import { summarizeRecords } from "./summary-batches.js"
 import { largerWindow, MAX_MESSAGES, parseWindow, timeSince, type MessageWindow } from "./windows.js"
-import { withReplyLinks } from "./question-context.js"
+import { isChatCommand, withReplyLinks } from "./question-context.js"
 import { answerQuestion, GeneralAnswerSchema, MAX_QUESTION_CHARS, type Answer, type AnswerInput, type AnswerVerification, type EvidenceSelection, type GeneralAnswer } from "./questions.js"
 import { languageCode, questionLanguage, selectLanguage, type LanguageContext } from "./language.js"
 export type { ParticipantHint } from "./participants.js"
@@ -34,6 +38,8 @@ export interface ChatMessage {
   readonly sequence?: number
   /** Attribution label. Drivers can include a stable, conversation-local disambiguator; never a routing ID. */
   readonly speaker: string
+  /** Optional stable group-local attribution key for counts, never sent to the model. Null means unidentifiable. */
+  readonly speakerKey?: string | null
   /** Human name for matching questions. Null means unknown; legacy drivers default to their speaker label. */
   readonly speakerName?: string | null
   readonly text: string
@@ -67,9 +73,10 @@ export interface ChatDriver {
   /** Optional passive session: no archive, model, or chat sends. Notify once connected. */
   listenOnly?(onConnected: () => void): Effect.Effect<void, Error>
   /** Emit only authorized group messages; keep running while connected and stop emitting/release on interruption. */
-  run(onMessage: (message: ChatMessage) => void): Effect.Effect<void, Error>
+  run(onMessage: (message: ChatMessage) => void, isTrackedReply?: (chatId: string, threadId: string, nativeParentId: string) => boolean): Effect.Effect<void, Error>
   history(request: ChatMessage, query: HistoryQuery): Effect.Effect<HistoryPage, Error>
-  reply(request: ChatMessage, text: string): Effect.Effect<void, Error>
+  /** Native drivers may publish the actual outgoing ID once reserved. The continuation is usable only if delivery succeeds. */
+  reply(request: ChatMessage, text: string, onNativeId?: (outgoingId: string) => void): Effect.Effect<void, Error>
   /** Optional synchronous presentation hook; default delivery is readable plain text. */
   formatSummary?(report: SummaryReport): string
 }
@@ -78,6 +85,8 @@ export interface SummaryProvider {
   summarize(transcript: string, language?: LanguageContext): Effect.Effect<Summary, Error>
   /** Combine summaries of adjacent transcript batches. */
   merge?(summaries: readonly Summary[], language?: LanguageContext): Effect.Effect<Summary, Error>
+  /** Optional: identify discussion topics using only bounded, anonymized per-speaker examples. */
+  describeTopics?(input: TopicInput, language?: LanguageContext): Effect.Effect<TopicReport, Error>
   /** Optional tool-free selection of original records for a bounded final answer. */
   selectEvidence?(input: AnswerInput, language?: LanguageContext): Effect.Effect<EvidenceSelection, Error>
   /** Optional grounded answer over the exact supplied chronological records. */
@@ -96,11 +105,11 @@ export interface BotOptions {
 }
 
 type Command = { kind: "summary"; window: MessageWindow } | { kind: "ask"; window: MessageWindow; question: string } | { kind: "general"; question: string } | { kind: "usage" }
-interface Job { message: ChatMessage; command: Command }
+interface Job { message: ChatMessage; command: Command; followup?: AskReplyTarget }
 
+const commandBody = (m: ChatMessage) => (m.mentionsSelf ? m.commandText ?? m.text : m.text).trim()
 const parseCommand = (message: ChatMessage, max: number): Command | undefined => {
-  if (message.historical || message.isDirect || message.selfOrigin === "bot" || (message.fromSelf && message.selfOrigin !== "operator")) return
-  const text = (message.mentionsSelf ? message.commandText ?? message.text : message.text).trim()
+  const text = commandBody(message)
   if (/^\/help$/i.test(text)) return { kind: "usage" }
   const verb = /^\/(summarize|ask)(?=\s|$)/i.exec(text)
   if (!verb) return
@@ -121,8 +130,9 @@ const parseCommand = (message: ChatMessage, max: number): Command | undefined =>
 }
 
 const report = Effect.fn("ChatSummarizer.report")(function*(
-  driver: ChatDriver, provider: SummaryProvider, { message, command }: Job, max: number, monthMax: number, maxChars: number, fallback: string
+  driver: ChatDriver, provider: SummaryProvider, { message, command, followup }: Job, max: number, monthMax: number, maxChars: number, fallback: string
 ) {
+  const anchorMessage = followup?.root ?? message
   if (command.kind === "usage") return usageText(max, monthMax, fallback, MAX_QUESTION_CHARS)
   if (command.kind === "general") {
     const ui = replyText(fallback)
@@ -134,22 +144,23 @@ const report = Effect.fn("ChatSummarizer.report")(function*(
     const answer = decoded.answer.trim()
     return answer && answer.length <= MAX_QUESTION_CHARS ? answer : ui.generalFailed
   }
-  const before = message.timestamp
+  const before = anchorMessage.timestamp
   const anchor = DateTime.make(before)
   if (Option.isNone(anchor)) return usageText(max, monthMax, fallback, MAX_QUESTION_CHARS)
   const selectedWindow = command.window
+  const activity = command.kind !== "ask" ? undefined : followup ? followupActivity(followup.question, commandBody(message)) : activityIntent(command.question)
   const since = selectedWindow.kind === "time" ? timeSince(anchor.value, selectedWindow) : undefined
   if (selectedWindow.kind === "time" && since === undefined) return usageText(max, monthMax, fallback, MAX_QUESTION_CHARS)
-  if (command.kind === "ask" && !provider.answer) return replyText(fallback).unsupported
+  if (command.kind === "ask" && !provider.answer && !activity) return replyText(fallback).unsupported
   // One extra eligible row distinguishes an exactly-full time range from an oversized one.
   const limit = selectedWindow.kind === "count" ? selectedWindow.count : monthMax + 1
-  const page = yield* driver.history(message, { limit, since })
+  const page = yield* driver.history(anchorMessage, { limit, since })
   const unique = new Map<string, ChatMessage>()
   for (const item of page.messages) {
-    if (item.isDirect || item.chatId !== message.chatId || item.threadId !== message.threadId || item.id === message.id ||
+    if (isChatCommand(commandBody(item)) || item.isDirect || item.chatId !== anchorMessage.chatId || item.threadId !== anchorMessage.threadId || item.id === anchorMessage.id ||
         item.fromSelf || item.selfOrigin === "bot" || !item.text.trim() || Option.isNone(DateTime.make(item.timestamp)) ||
         item.timestamp > before || (item.timestamp === before && !(item.sequence !== undefined &&
-          message.sequence !== undefined && item.sequence < message.sequence)) || (since !== undefined && item.timestamp < since)) continue
+          anchorMessage.sequence !== undefined && item.sequence < anchorMessage.sequence)) || (since !== undefined && item.timestamp < since)) continue
     unique.set(item.id, item)
   }
   const eligibleLimit = selectedWindow.kind === "time" ? monthMax : limit
@@ -157,17 +168,22 @@ const report = Effect.fn("ChatSummarizer.report")(function*(
   const language = selectLanguage(eligible.map(item => item.text), fallback), context = { language }
   const ui = replyText(language)
   const timeTruncated = since !== undefined && unique.size > monthMax
+  if (activity) {
+    const result = yield* activityReport(activity, eligible, language, provider.describeTopics ? input => provider.describeTopics!(input, context) : undefined, maxChars)
+    return timeTruncated ? `${ui.limitedHistory(eligible.length)}\n${result}` : result
+  }
   const records = eligible.map(({ timestamp, speaker, text }) => ({ time: DateTime.formatIso(DateTime.makeUnsafe(timestamp)), speaker, text }))
   if (command.kind === "ask") {
-    const participants = matchParticipants(command.question, eligible)
+    const clarified = followup ? matchParticipants(commandBody(message), eligible) : undefined
+    const participants = clarified && (clarified.ambiguous || clarified.hints.length) ? clarified : matchParticipants(followup?.question ?? command.question, eligible)
     if (participants.ambiguous) return ui.whichPerson(participants.ambiguous)
-    const coverage = timeTruncated ? ui.limitedHistory(records.length) : !page.complete ? ui.incompleteHistory : ""
+    const coverage = timeTruncated ? ui.limitedHistory(records.length) : ""
     return yield* answerQuestion({
       answer: input => provider.answer!(input, context),
       verify: provider.verifyAnswer ? check => provider.verifyAnswer!(check, context) : undefined,
       select: provider.selectEvidence ? input => provider.selectEvidence!(input, context) : undefined
-    }, { question: command.question, messages: withReplyLinks(records, eligible), ...(participants.hints.length ? { participantHints: participants.hints } : {}) },
-    { kind: selectedWindow.kind, max, next: timeTruncated ? undefined : largerWindow(selectedWindow, max, anchor.value) }, maxChars, language).pipe(
+    }, { question: command.question, messages: withReplyLinks(records, eligible), ...(followup ? { previousReply: followup.previousReply } : {}), ...(participants.hints.length ? { participantHints: participants.hints } : {}) },
+    { kind: selectedWindow.kind, max, next: timeTruncated || command.question.length > MAX_QUESTION_CHARS ? undefined : largerWindow(selectedWindow, max, anchor.value) }, maxChars, language).pipe(
       Effect.map(text => coverage && text !== ui.refused && text !== ui.askFailed ? `${coverage} ${text}` : text),
       Effect.catch(() => Effect.succeed(ui.askFailed))
     )
@@ -201,16 +217,27 @@ export const runBot = Effect.fn("ChatSummarizer.run")(function*(driver: ChatDriv
   }
   const jobs = yield* Queue.make<Job, Cause.Done>({ capacity: 32, strategy: "dropping" })
   const seen = new Set<string>()
-  const feed = driver.run((message) => {
-    const command = parseCommand(message, max)
-    if (!command) return
+  const replies = new AskReplies()
+  const feed = driver.run(message => {
+    if (message.historical || message.isDirect || (message.fromSelf ? message.selfOrigin !== "operator" : message.selfOrigin !== undefined)) return
     const key = JSON.stringify([message.chatId, message.threadId, message.id])
-    if (seen.has(key) || !Queue.offerUnsafe(jobs, { message, command })) return
+    if (seen.has(key)) return
+    let command = parseCommand(message, max), followup: AskReplyTarget | undefined
+    if (!command) {
+      if (!message.replyToId) return
+      const text = commandBody(message)
+      if (!text || text.length > MAX_QUESTION_CHARS || text.startsWith("/") || isChatCommand(text)) return
+      followup = replies.lookup(message.chatId, message.threadId, message.replyToId)
+      if (!followup) return
+      command = { kind: "ask", window: followup.window, question: `${followup.question}\nFollow-up: ${text}` }
+    }
+    if (!Queue.offerUnsafe(jobs, { message, command, followup })) return
     seen.add(key)
     if (seen.size > 4096) seen.delete(seen.values().next().value!)
-  }).pipe(Effect.tap(() => Queue.end(jobs)))
+  }, (chat, thread, id) => replies.lookup(chat, thread, id) !== undefined).pipe(Effect.tap(() => Queue.end(jobs)))
 
   const work = Stream.runForEach(Stream.fromQueue(jobs), (job) => {
+    if (job.followup && !replies.confirmed(job.followup)) return Effect.void
     const fallback = job.command.kind === "ask" || job.command.kind === "general" ? questionLanguage(job.command.question, defaultLanguage) : defaultLanguage
     return report(driver, provider, job, max, monthMax, maxChars, fallback).pipe(
       Effect.catch(() => {
@@ -218,7 +245,9 @@ export const runBot = Effect.fn("ChatSummarizer.run")(function*(driver: ChatDriv
         return Effect.succeed(job.command.kind === "general" ? ui.generalFailed : job.command.kind === "ask" ? ui.askFailed : ui.summaryFailed)
       }),
       // Do not retry sends blindly: a rejected send may already have reached the chat.
-      Effect.flatMap((text) => driver.reply(job.message, text)),
+      Effect.flatMap(text => replies.send(driver, job.message, text, job.command.kind === "ask" ? {
+        root: job.followup?.root ?? job.message, window: job.command.window, question: job.followup?.question ?? job.command.question
+      } : undefined)),
       Effect.catch(() => Effect.logWarning("Could not deliver a chat summary reply"))
     )
   })

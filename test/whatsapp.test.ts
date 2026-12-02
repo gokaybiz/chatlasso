@@ -187,7 +187,8 @@ test("only allowlisted groups enter the live feed or archive, including synced h
   const db = new HistoryStore(join(root, "account-default"), me.id)
   try {
     const count = (chat: string) => db.count({ ...seen[0]!, id: "after", timestamp: 300_000, chatId: chat }, { limit: 50 })
-    assert.deepEqual([room, pn, lid, foreign].map(count), [2, 0, 0, 0])
+    assert.deepEqual([room, pn, lid, foreign].map(count), [1, 0, 0, 0]) // peer ask is a replay receipt, not a second original
+    assert.equal(db.reserveId(room, "ask", 200_000), undefined)
   } finally { db.close() }
 })
 
@@ -321,6 +322,8 @@ test("history resolves missing push names only through a stable observed group p
   assert.equal(selected[0]!.speaker, named.speaker)
   assert.equal(selected[1]!.speaker, named.speaker)
   assert.notEqual(selected[2]!.speaker, selected[3]!.speaker)
+  assert.ok(selected[0]!.speakerKey); assert.equal(selected[0]!.speakerKey, selected[1]!.speakerKey)
+  assert.equal(selected[2]!.speakerKey, null); assert.equal(selected[3]!.speakerKey, null)
   // Earlier databases assigned *every* missing sender the group hash. Never transfer a name across that tag.
   const legacy = participantTag(room, room)
   store.remember({ ...missing, id: "legacy-unknown", speaker: `Participant [${legacy}]` })
@@ -378,6 +381,30 @@ test("bare /ask posts one quoted fallback or grounded answer in its allowed grou
   }
 })
 
+test("a linked owner can quote a delivered grounded answer and continue the original ask", { timeout:5000 }, async t => {
+  const { root } = await profile(t,true), stop = new AbortController(), {sock,ev}=fakeSocket(me)
+  const command = raw("root-ask",200,"/ask 2 what was agreed?")
+  const ownerQuote = (parent: string): WAMessage => ({ ...raw("owner-followup",300,"please clarify"), key:{remoteJid:room,participant:me.id,id:"owner-followup",fromMe:true},
+    message:{extendedTextMessage:{text:"please clarify",contextInfo:{stanzaId:parent,participant:pn,quotedMessage:{conversation:"untrusted preview"}}}} })
+  const sends: Parameters<Socket["sendMessage"]>[] = [], observedQuestions: string[]=[]
+  sock.sendMessage = async (...args) => {
+    sends.push(args)
+    if(sends.length===1) notify(ev,[{...ownerQuote(args[2].messageId), key:{remoteJid:room,participant:pn,id:"peer-followup",fromMe:false}}])
+    else if(sends.length===2) notify(ev,[ownerQuote(args[2].messageId)])
+    else setImmediate(()=>stop.abort())
+  }
+  const driver=makeWhatsAppDriver({stateDir:root,allowedChats:[room]},{connect(){setImmediate(()=>{ev.emit("connection.update",{connection:"open"});sync(ev,[raw("source",100,"We agreed to meet Friday.")]);notify(ev,[command])});return sock}})
+  const provider={summarize:()=>Effect.die("unused"),answer:(input:{question:string})=>Effect.sync(()=>{observedQuestions.push(input.question);return {found:true,language:"en",answer:"We agreed to meet Friday.",evidence:[{message:1,quote:"We agreed to meet Friday."}]}})}
+  await assert.rejects(Effect.runPromise(runBot(driver,provider),{signal:AbortSignal.any([stop.signal,t.signal])}))
+  assert.equal(sends.length,3)
+  assert.equal(sends[0]![2].quoted,command)
+  assert.deepEqual(sends.slice(1).map(s=>s[2].quoted.key.id),["peer-followup","owner-followup"])
+  assert.match(observedQuestions[1]!,/please clarify/)
+  const cache = new HistoryStore(join(root,"account-default"),me.id)
+  try { assert.deepEqual(cache.select({...cmdForHistory(), timestamp:400_000},{limit:10}).map(r=>r.id),["source"]) }
+  finally { cache.close() }
+})
+
 test("real adapter: sync/notify, correlated older page, duplicate suppression and actual Baileys quote encoding", { timeout:5000 }, async t => {
   const { root }=await profile(t,true), stop=new AbortController()
   const {sock,ev}=fakeSocket(me), request=mention(); const calls: WAMessageKey[]=[]
@@ -409,7 +436,7 @@ test("real adapter: sync/notify, correlated older page, duplicate suppression an
   assert.equal(ctx?.stanzaId,"command");assert.equal(ctx?.participant,pn);assert.equal(ctx?.quotedMessage?.extendedTextMessage?.text,request.message?.extendedTextMessage?.text)
   assert.match(replies[0]!, /^\*Sohbet özeti\*/)
   assert.match(replies[0]!, /İncelenen mesaj: 3\/3/)
-  assert.match(replies[0]!, /Geçmiş eksik olabilir/)
+  assert.doesNotMatch(replies[0]!, /Geçmiş eksik olabilir/)
   assert.match(replies[0]!, /\*Olaylar\*[\s\S]*• fixture/)
   assert.doesNotMatch(replies[0]!, /\{\s*"window"/)
   assert.equal(ev.listenerCount("messages.upsert"),0)
@@ -417,6 +444,18 @@ test("real adapter: sync/notify, correlated older page, duplicate suppression an
   let delivered=0
   const restart=makeWhatsAppDriver({ stateDir:root,allowedChats:[room] },{connect(){ const {sock,ev}=fakeSocket(me);setImmediate(()=>{ev.emit("connection.update",{connection:"open"});notify(ev,[request]);close(ev,DisconnectReason.connectionReplaced)});return sock }})
   await assert.rejects(Effect.runPromise(restart.run(()=>delivered++)),/replaced/);assert.equal(delivered,0)
+})
+
+test("old cached slash commands do not displace originals before the SQL count limit", async t => {
+  const { root } = await profile(t, true), store = new HistoryStore(join(root,"account-default"),me.id)
+  const request = {...cmdForHistory(), timestamp:300}
+  try {
+    for (const [i,text] of ["original A","original B","@123 /ask 1 why?","/help"].entries()) {
+      store.remember({...request,id:String(i),timestamp:100+i,text})
+    }
+    assert.deepEqual(store.select(request,{limit:2}).map(r=>r.text), ["original A","original B"])
+    assert.equal(store.count(request,{limit:4}),2)
+  } finally {store.close()}
 })
 
 test("durable receipts share row order but never become transcript text or older anchors", async t => {

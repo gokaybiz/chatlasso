@@ -25,6 +25,7 @@ CHAT_DEFAULT_LANGUAGE selects the fallback (e.g. tr). Chat-grounded replies use 
 The only built-in model backend is Codex CLI (gpt-6-luna, medium reasoning by default; CODEX_MODEL and CODEX_BIN override it). Its read-only sandbox is not a guarantee of no tools. CHAT_MODEL_TRANSPORT is retained only to reject stale non-codex settings; custom model plugins are selected independently with CHAT_PROVIDER_MODULE.
 Commands in allowed groups (no mention needed):
   /help · /summarize 50 · /summarize 3 months · /ask 50 <question> · /ask 1year <question>
+  /ask 72h <question>  ask about the last 72 hours; quote a recent history-based answer in WhatsApp to clarify it
   /ask -1 <question>   answer from general knowledge, without chat history or live lookup (e.g. /ask -1 5*5=?)
 Counts 1-${MAX_MESSAGES}; UTC units: seconds, minutes, hours, days, weeks, months, years (compact or spaced). Time ranges search up to ${MAX_MESSAGES} eligible messages by default (CHAT_MAX_TIME_MESSAGES may lower this cap).`
 
@@ -57,7 +58,8 @@ function isProvider(value: unknown): value is SummaryProvider {
     (value.selectEvidence === undefined || Predicate.isFunction(value.selectEvidence)) &&
     (value.answer === undefined || Predicate.isFunction(value.answer)) &&
     (value.verifyAnswer === undefined || Predicate.isFunction(value.verifyAnswer)) &&
-    (value.answerGeneral === undefined || Predicate.isFunction(value.answerGeneral))
+    (value.answerGeneral === undefined || Predicate.isFunction(value.answerGeneral)) &&
+    (value.describeTopics === undefined || Predicate.isFunction(value.describeTopics))
 }
 
 function validateModelTransport(): void {
@@ -70,7 +72,7 @@ async function selectProvider(): Promise<SummaryProvider> {
   if (!modulePath) return makeCodexProvider({ model: process.env.CODEX_MODEL })
   const provider: unknown = (await import(pathToFileURL(resolve(modulePath)).href)).default
   if (!isProvider(provider)) {
-    throw new Error("CHAT_PROVIDER_MODULE must export a default SummaryProvider: summarize is required; merge, selectEvidence, answer, verifyAnswer and answerGeneral must be methods if provided.")
+    throw new Error("CHAT_PROVIDER_MODULE must export a default SummaryProvider: summarize is required; merge, selectEvidence, answer, verifyAnswer, answerGeneral and describeTopics must be methods if provided.")
   }
   return provider
 }

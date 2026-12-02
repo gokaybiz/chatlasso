@@ -5,6 +5,7 @@ import { DatabaseSync, type StatementSync } from "node:sqlite"
 import { jidNormalizedUser, type BaileysEventMap, type WAMessageKey } from "@whiskeysockets/baileys"
 import type { ChatMessage, HistoryPage, HistoryQuery } from "../core.js"
 import { MAX_MESSAGES } from "../windows.js"
+import { isChatCommand } from "../question-context.js"
 import type { Socket } from "./socket.js"
 import { participantTag, unlinkedTag } from "./messages.js"
 
@@ -36,7 +37,9 @@ export class HistoryStore {
       AND body<>'' AND reply_to_id IS NULL AND (speaker=? OR substr(speaker, -11)=?)`)
     // Empty bodies are ID receipts, not chat history (including for pagination anchors).
     const prior = "chat=? AND (ts<? OR (ts=? AND rowid<?)) AND body<>''"
-    const eligible = `${prior} AND ts>=? AND id<>?`
+    // Old caches may contain peer commands as text. Exclude those before LIMIT, not after paging.
+    this.db.function("is_chat_command", { deterministic: true }, body => typeof body === "string" && isChatCommand(body) ? 1 : 0)
+    const eligible = `${prior} AND ts>=? AND id<>? AND CASE WHEN instr(body,'/') THEN NOT is_chat_command(body) ELSE 1 END`
     this.newest = this.db.prepare(`SELECT rowid AS seq,id,ts,speaker,body,reply_to_id FROM messages WHERE ${eligible}
       ORDER BY ts DESC,rowid DESC LIMIT ?`)
     this.countMatching = this.db.prepare(`SELECT count(*) AS n FROM (SELECT 1 FROM messages WHERE ${eligible} LIMIT ?)`)
@@ -91,7 +94,8 @@ export class HistoryStore {
     }
     return rows.map(row => {
       const name = row.speaker.replace(/ \[[0-9a-f]{8}\]$/u, "")
-      return { ...row, speakerName: name === "Participant" ? null : name }
+      const tag = / \[([0-9a-f]{8})\]$/u.exec(row.speaker)?.[1]
+      return { ...row, ...(tag ? { speakerKey: tag === unlinkedTag(m.chatId, row.id) ? null : tag } : {}), speakerName: name === "Participant" ? null : name }
     })
   }
   anchor(m: ChatMessage, fallback: WAMessageKey): Anchor {

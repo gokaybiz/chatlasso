@@ -4,7 +4,7 @@ interface ReplyText {
   summaryTooLarge: string; summaryFailed: string; askTooLarge: string; askFailed: string; unsupported: string; refused: string
   generalFailed: string; generalUnsupported: string; generalUnknown: string; generalRefused: string
   evidenceTooLarge: string; unconfirmed: string; whichPerson(labels: readonly string[]): string; limitedHistory(n: number): string
-  notFound(n: number): string; atLimit(n: number): string; moreTime: string; moreMessages: string; incompleteHistory: string
+  notFound(n: number): string; atLimit(n: number): string; moreTime: string; moreMessages: string
 }
 
 // Display only short inline labels from this conversation; don't turn a display name into chat markup.
@@ -25,7 +25,7 @@ const notices: Record<UiLanguage, ReplyText> = {
     generalFailed: "I couldn't provide a standalone answer. Please try again.", generalUnsupported: "Standalone questions are not supported by this provider.",
     generalUnknown: "I don't know for sure, and I can't check live sources.", generalRefused: "I can answer questions, but I can't perform outside actions like opening files or running commands.",
     notFound: n => `I couldn't find an answer in the ${n} available ${n === 1 ? "message" : "messages"} I checked.`,
-    atLimit: n => `The message limit (${n}) has been reached.`, moreTime: "Try a longer time range:", moreMessages: "Try a larger message count:", incompleteHistory: "Available chat history may be incomplete."
+    atLimit: n => `The message limit (${n}) has been reached.`, moreTime: "Try a longer time range:", moreMessages: "Try a larger message count:"
   },
   tr: {
     summaryTooLarge: "Bu aralık özetlenemeyecek kadar büyük. Daha az mesaj veya daha kısa bir süre deneyin.",
@@ -41,7 +41,7 @@ const notices: Record<UiLanguage, ReplyText> = {
     generalFailed: "Soruyu yanıtlayamadım. Lütfen tekrar deneyin.", generalUnsupported: "Bu sağlayıcı sohbet geçmişinden bağımsız soruları desteklemiyor.",
     generalUnknown: "Emin değilim. Güncel bilgiyi buradan doğrulayamıyorum.", generalRefused: "Soru yanıtlayabilirim ama dosya açamam, komut çalıştıramam veya internette arama yapamam.",
     notFound: n => `İncelediğim ${n} mesajda bu sorunun yanıtını bulamadım.`,
-    atLimit: n => `Mesaj sınırına (${n}) ulaşıldı.`, moreTime: "Daha geniş bir zaman aralığıyla tekrar deneyin:", moreMessages: "Daha fazla mesajla tekrar deneyin:", incompleteHistory: "Erişilebilen sohbet geçmişi eksik olabilir."
+    atLimit: n => `Mesaj sınırına (${n}) ulaşıldı.`, moreTime: "Daha geniş bir zaman aralığıyla tekrar deneyin:", moreMessages: "Daha fazla mesajla tekrar deneyin:"
   },
   sv: {
     summaryTooLarge: "Intervallet är för stort för att sammanfatta. Försök med färre meddelanden eller kortare tid.",
@@ -56,7 +56,7 @@ const notices: Record<UiLanguage, ReplyText> = {
     generalFailed: "Jag kunde inte ge ett fristående svar. Försök igen.", generalUnsupported: "Den här leverantören stöder inte fristående frågor.",
     generalUnknown: "Jag är inte säker och kan inte kontrollera det mot en aktuell källa.", generalRefused: "Jag kan svara på frågor men inte öppna filer, köra kommandon eller söka på nätet.",
     notFound: n => `Jag hittade inget svar i de ${n} meddelanden jag kontrollerade.`,
-    atLimit: n => `Meddelandegränsen (${n}) har nåtts.`, moreTime: "Försök med en längre tidsperiod:", moreMessages: "Försök med fler meddelanden:", incompleteHistory: "Den tillgängliga chatthistoriken kan vara ofullständig."
+    atLimit: n => `Meddelandegränsen (${n}) har nåtts.`, moreTime: "Försök med en längre tidsperiod:", moreMessages: "Försök med fler meddelanden:"
   },
   es: {
     summaryTooLarge: "El intervalo es demasiado grande para resumirlo. Prueba con menos mensajes o un periodo más corto.",
@@ -71,13 +71,13 @@ const notices: Record<UiLanguage, ReplyText> = {
     generalFailed: "No pude ofrecer una respuesta independiente. Inténtalo de nuevo.", generalUnsupported: "Este proveedor no admite preguntas independientes.",
     generalUnknown: "No lo sé con certeza y no puedo comprobarlo en una fuente actual.", generalRefused: "Puedo responder preguntas, pero no abrir archivos, ejecutar comandos ni buscar en Internet.",
     notFound: n => `No encontré una respuesta en los ${n} mensajes que revisé.`,
-    atLimit: n => `Se alcanzó el límite de mensajes (${n}).`, moreTime: "Prueba con un periodo más amplio:", moreMessages: "Prueba con más mensajes:", incompleteHistory: "El historial de chat disponible podría estar incompleto."
+    atLimit: n => `Se alcanzó el límite de mensajes (${n}).`, moreTime: "Prueba con un periodo más amplio:", moreMessages: "Prueba con más mensajes:"
   }
 }
 const neutral: ReplyText = {
   evidenceTooLarge: "🔎 💬↓ /ask", unconfirmed: "⚠ 🔎 /ask", whichPerson: labels => `👤? ${choices(labels)}`, limitedHistory: n => `⚠ 🕒 ≤ ${n} 💬.`,
   summaryTooLarge: "⚠ 💬↓ /summarize", summaryFailed: "⚠ /summarize", askTooLarge: "⚠ 💬↓ /ask", askFailed: "⚠ /ask",
-  unsupported: "⛔ /ask", refused: "⛔ 🖥 · 💬 ✓", generalFailed: "⚠ /ask -1", generalUnsupported: "⛔ /ask -1", generalUnknown: "❔ 🌐", generalRefused: "⛔ 🖥", notFound: n => `🔎 ${n} 💬 → ∅`, atLimit: n => `≤ ${n} 💬`, moreTime: "↗ 🕒", moreMessages: "↗ 💬", incompleteHistory: "⚠ 💬 …"
+  unsupported: "⛔ /ask", refused: "⛔ 🖥 · 💬 ✓", generalFailed: "⚠ /ask -1", generalUnsupported: "⛔ /ask -1", generalUnknown: "❔ 🌐", generalRefused: "⛔ 🖥", notFound: n => `🔎 ${n} 💬 → ∅`, atLimit: n => `≤ ${n} 💬`, moreTime: "↗ 🕒", moreMessages: "↗ 💬"
 }
 export const replyText = (language: string): ReplyText => {
   const code = uiLanguage(language)
@@ -87,23 +87,23 @@ export const replyText = (language: string): ReplyText => {
 /** Help must not fetch history just to choose its language. Command units are always as shown. */
 export function usageText(max: number, timeMax: number, language: string, questionMax: number): string {
   const count = Math.min(50, max)
-  const units = "second(s), minute(s), hour(s), day(s), week(s), month(s), year(s)"
+  const units = "second(s), minute(s), hour(s) (h), day(s), week(s), month(s), year(s)"
   switch (uiLanguage(language)) {
     case "tr": return [`Kullanım: /summarize <1–${max} mesaj veya süre> · /ask <mesaj sayısı veya süre> <soru> · /ask -1 <genel soru> (sohbet geçmişi kullanılmaz)`,
-      `/summarize ${count} · /summarize 1month · /summarize 3 months`, `/ask ${count} Hangi tarihte anlaştık? · /ask 2 days Ne oldu?`,
+      `/summarize ${count} · /summarize 1month · /summarize 3 months`, `/ask ${count} Hangi tarihte anlaştık? · /ask 72h Ne oldu?`,
       `UTC süreleri: ${units}. Zaman aralığı: en fazla ${timeMax} mesaj. Soru: en fazla ${questionMax} karakter.`,
-      "Yalnızca izin verilen gruplarda çalışır. Botu etiketlemek gerekmez. Özel mesajlar yanıtlanmaz."].join("\n")
+      "Yalnızca izin verilen gruplarda çalışır. Botu etiketlemek gerekmez. WhatsApp’ta geçmişe dayalı /ask yanıtını alıntılayarak devam edebilirsiniz. Özel mesajlar yanıtlanmaz."].join("\n")
     case "sv": return [`Kommandon: /summarize <1–${max} meddelanden eller tidsperiod> · /ask <antal eller tid> <fråga> · /ask -1 <allmän fråga> (ingen chatthistorik)`,
       `/summarize ${count} · /summarize 1month · /summarize 3 months`, `/ask ${count} Vilken dag valde vi? · /ask 2 days Vad hände?`,
       `UTC: ${units}. Högst ${timeMax} meddelanden per tidsperiod och ${questionMax} tecken per fråga.`,
-      "Endast tillåtna grupper, inte direktmeddelanden. Du behöver inte nämna botten."].join("\n")
+      "Endast tillåtna grupper, inte direktmeddelanden. Du behöver inte nämna botten. Citera ett /ask-svar i WhatsApp för att fortsätta."].join("\n")
     case "es": return [`Uso: /summarize <1–${max} mensajes o un periodo> · /ask <cantidad o periodo> <pregunta> · /ask -1 <pregunta general> (sin historial)`,
       `/summarize ${count} · /summarize 1month · /summarize 3 months`, `/ask ${count} ¿Qué día elegimos? · /ask 2 days ¿Qué pasó?`,
       `UTC: ${units}. Máximo: ${timeMax} mensajes por periodo y ${questionMax} caracteres por pregunta.`,
-      "Solo en grupos permitidos; no se admiten mensajes directos. No hace falta mencionar al bot."].join("\n")
+      "Solo en grupos permitidos; no se admiten mensajes directos. No hace falta mencionar al bot. En WhatsApp, responde citando la respuesta de /ask para continuar."].join("\n")
     case "en": return [`Usage: /summarize <count 1–${max} | amount unit>`, `/ask <count 1–${max} | amount unit> <question up to ${questionMax} characters> · /ask -1 <general question> (no chat history)`,
-      `/summarize ${count} · /summarize 1month · /summarize 3 months`, `/ask ${count} Did we agree on a date? · /ask 2 days What happened?`,
-      `UTC ranges: ${units}, up to ${timeMax} available messages.`, "Send the command in an allowed group. Mentioning the bot is optional. Direct messages are ignored."].join("\n")
+      `/summarize ${count} · /summarize 1month · /summarize 3 months`, `/ask ${count} Did we agree on a date? · /ask 72h What happened?`,
+      `UTC ranges: ${units}, up to ${timeMax} available messages.`, "Send the command in an allowed group. Mentioning the bot is optional. In WhatsApp, quote a history-based /ask reply to follow up. Direct messages are ignored."].join("\n")
     default: return [`/summarize ${count} · /summarize 3 months`, `/ask ${count} …? · /ask 2 days …? · /ask -1 …? 🚫💬`, `1–${max} 💬 · UTC: ${units} · ≤ ${timeMax} 💬`].join("\n")
   }
 }

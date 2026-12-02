@@ -9,7 +9,7 @@ export const participantTag = (chat: string, jid: string) => tag(chat, jidNormal
 export const unlinkedTag = (chat: string, id: string) => tag(chat, "anonymous\0" + id)
 const tag = (chat: string, key: string) => createHash("sha256").update(chat + "\0" + key).digest("hex").slice(0, 8)
 
-export function messageFrom(raw: WAMessage, me: Contact, historical: boolean): ChatMessage | undefined {
+export function messageFrom(raw: WAMessage, me: Contact, historical: boolean, allowSelfReply?: (nativeParentId: string) => boolean): ChatMessage | undefined {
   const { remoteJid: chatId, id, fromMe } = raw.key
   const isSelf = fromMe === true
   const timestamp = Number(raw.messageTimestamp) * 1000
@@ -27,18 +27,18 @@ export function messageFrom(raw: WAMessage, me: Contact, historical: boolean): C
   const mentionsSelf = payload?.contextInfo?.mentionedJid?.some(jid => aliases.has(jidNormalizedUser(jid))) ?? false
   const selfTokens = new Set([...aliases].map(jid => "@" + jidDecode(jid)?.user))
   const commandText = mentionsSelf ? text.replace(/\S+/g, word => selfTokens.has(word) ? "" : word).trim() : undefined
-  if (isSelf && !(commandText ?? text).trimStart().startsWith("/")) return
   const participant = isSelf ? me.id : raw.key.participant ?? raw.participant
   // A missing participant JID is not an identity: keep such records deliberately unlinked.
-  const senderTag = participant && jidDecode(participant)?.user && !isJidGroup(participant)
-    ? participantTag(chatId, participant) : unlinkedTag(chatId, id)
+  const speakerKey = participant && jidDecode(participant)?.user && !isJidGroup(participant) ? participantTag(chatId, participant) : null
+  const senderTag = speakerKey ?? unlinkedTag(chatId, id)
   const context = payload?.contextInfo
   // Baileys decodes an absent remoteJid as null. Never import an embedded quotation or a foreign-chat link.
   const replyToId = context?.remoteJid == null || context.remoteJid === chatId ? context?.stanzaId : undefined
+  if (isSelf && !(commandText ?? text).trimStart().startsWith("/") && (historical || typeof replyToId !== "string" || replyToId === id || !allowSelfReply?.(replyToId))) return
   return {
     chatId, threadId: chatId, id, timestamp, fromSelf: isSelf, historical, text,
     ...(typeof replyToId === "string" && replyToId.trim() && replyToId !== id ? { replyToId } : {}),
-    speakerName: raw.pushName?.trim() || null,
+    speakerKey, speakerName: raw.pushName?.trim() || null,
     speaker: (raw.pushName?.trim() || "Participant") + " [" + senderTag + "]",
     isDirect: false, mentionsSelf, commandText
   }
