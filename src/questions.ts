@@ -3,6 +3,7 @@ import type { ParticipantHint } from "./participants.js"
 import { batchStarts, evidenceRecords, isChatCommand } from "./question-context.js"
 import { botReply, replyText, type BotReply } from "./reply-text.js"
 import { fitDialogue } from "./dialogue.js"
+import { omitSourceMarkers } from "./source-markers.js"
 
 export interface TranscriptRecord {
   readonly time: string; readonly speaker: string; readonly text: string
@@ -176,11 +177,14 @@ export const answerQuestion = Effect.fn("ChatSummarizer.answer")(function*(
   const cited = citedSources(result, context, service.verify ? records : undefined)
   if (!cited) return result.found || prior?.referenceOnly ? botReply(ui.unconfirmed) : missing()
   const { sources, positions } = cited
-  const answer = result.answer.trim(), quotes = sources.map(s => `“${s.quote}” — ${s.speaker.slice(0, 120)}`)
+  const proposed = result.answer.trim(), quotes = sources.map(s => `“${s.quote}” — ${s.speaker.slice(0, 120)}`)
   if (!service.verify) {
-    const direct = sources.findIndex(s => s.text.trim() === answer && s.quote.trim() === answer)
+    const direct = sources.findIndex(s => s.text.trim() === proposed && s.quote.trim() === proposed)
     return direct < 0 ? botReply(ui.unconfirmed) : { ...botReply(quotes[direct]!, "answer"), sourcePositions: [positions[direct]!] }
   }
+  const answer = omitSourceMarkers(proposed,
+    n => n >= 1 && n <= context.length || context.some(r => r.sourcePosition === n || r.replyToPosition === n), sources.map(s => s.text))
+  if (!answer) return botReply(ui.unconfirmed)
   const verifies = (candidate: typeof fields) => JSON.stringify({ ...candidate, answer, evidence: sources }).length <= maxChars
   const verificationContext = fitDialogue(questionContext, verifies)
   if (!verifies(verificationContext)) return botReply(ui.evidenceTooLarge, "clarification")

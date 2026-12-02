@@ -1,4 +1,5 @@
 import { Effect, Schema } from "effect"
+import { omitSourceMarkers } from "./source-markers.js"
 
 /** Anonymous numeric speaker slots, not group identifiers. Indexes are local to this one small request. */
 export interface TopicInput { readonly examples: readonly { readonly index: number; readonly speaker: number; readonly text: string; readonly senderHash?: string }[] }
@@ -21,6 +22,22 @@ function topicInput(samples: readonly (readonly { readonly text: string; readonl
   return { examples }
 }
 
+const numbers = (s: string) => s.normalize("NFKC").match(/\p{Nd}+/gu) ?? []
+const wholeWords = (s: string) => " " + (s.normalize("NFKC").toLowerCase().match(/[\p{L}\p{M}\p{N}]+/gu) ?? []).join(" ") + " "
+
+function publicTopicLabel(raw: string, examples: readonly string[], sampleCount: number) {
+  const mentioned = new Set(examples.flatMap(numbers))
+  const isSlot = (n: number) => n >= 1 && n <= sampleCount
+  const label = omitSourceMarkers(raw, n => isSlot(n) || !mentioned.has(String(n)), examples)
+  const values = numbers(label)
+  // Digits in metadata do not substantiate a numeric topic. "Route 42" needs 42, not 142.
+  if (!label || label.length > 64 || !/\p{L}/u.test(label) || !values.every(n => mentioned.has(n))) return
+  // Prefer a local phrase unless an ambiguous low number is part of an actual topic ("Formula 1").
+  const subject = wholeWords(label)
+  if (values.some(n => isSlot(Number(n))) && !examples.some(s => wholeWords(s).includes(subject))) return
+  return label
+}
+
 export const sampledTopics = Effect.fn("ChatSummarizer.sampledTopics")(function*(samples: readonly (readonly { readonly text: string; readonly senderHash?: string }[])[], maxChars: number, describe: (input: TopicInput) => Effect.Effect<TopicReport, Error>) {
   const input = topicInput(samples, Math.min(12_000, maxChars))
   const result = new Map<number, { label: string; examples: string[] }>()
@@ -28,11 +45,12 @@ export const sampledTopics = Effect.fn("ChatSummarizer.sampledTopics")(function*
   if (new Set(ids).size === ids.length) return result // Not even two examples for one speaker.
   const report = yield* describe(input).pipe(Effect.flatMap(decode), Effect.catch(() => Effect.succeed(undefined)))
   for (const topic of report?.topics.slice(0, 20) ?? []) {
-    const label = topic.label.trim()
-    if (result.has(topic.speaker) || !label || label.length > 64 || /[\p{C}\n@*_~`]/u.test(label) || topic.examples.length < 2 || topic.examples.length > 4) continue
+    if (result.has(topic.speaker) || topic.label.length > 128 || /[\p{C}@*_~`]/u.test(topic.label) || topic.examples.length < 2 || topic.examples.length > 4) continue
     const rows = [...new Set(topic.examples)].map(i => input.examples[i - 1])
     if (rows.length < 2 || !rows.every(e => e?.speaker === topic.speaker)) continue
-    result.set(topic.speaker, { label, examples: rows.slice(0, 2).map(e => e!.text) })
+    const examples = rows.map(e => e!.text)
+    const label = publicTopicLabel(topic.label, examples, input.examples.length)
+    if (label) result.set(topic.speaker, { label, examples: examples.slice(0, 2) })
   }
   return result
 })
