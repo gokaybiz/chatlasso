@@ -2,6 +2,11 @@ import { Cause, DateTime, Effect, Option, Queue, Schema, Stream } from "effect"
 import { summarizeRecords } from "./summary-batches.js"
 import { largerWindow, parseWindow, timeSince, type MessageWindow } from "./windows.js"
 import { answerQuestion, MAX_QUESTION_CHARS, type Answer, type AnswerInput, type AnswerVerification } from "./questions.js"
+import { languageCode, questionLanguage, selectLanguage, type LanguageContext } from "./language.js"
+export type { LanguageContext, ReplyLanguage } from "./language.js"
+import { renderSummary, type SummaryReport } from "./report.js"
+import { replyText, usageText } from "./reply-text.js"
+export type { SummaryReport } from "./report.js"
 export { AnswerSchema, type Answer, type AnswerInput, type AnswerVerification } from "./questions.js"
 
 export const SummarySchema = Schema.Struct({
@@ -56,18 +61,22 @@ export interface ChatDriver {
   run(onMessage: (message: ChatMessage) => void): Effect.Effect<void, Error>
   history(request: ChatMessage, query: HistoryQuery): Effect.Effect<HistoryPage, Error>
   reply(request: ChatMessage, text: string): Effect.Effect<void, Error>
+  /** Optional synchronous presentation hook; default delivery is readable plain text. */
+  formatSummary?(report: SummaryReport): string
 }
 export interface SummaryProvider {
   /** JSON array of chronological { time, speaker, text } records; no platform credentials or routing IDs. */
-  summarize(transcript: string): Effect.Effect<Summary, Error>
+  summarize(transcript: string, language?: LanguageContext): Effect.Effect<Summary, Error>
   /** Combine summaries of adjacent transcript batches. */
-  merge?(summaries: readonly Summary[]): Effect.Effect<Summary, Error>
+  merge?(summaries: readonly Summary[], language?: LanguageContext): Effect.Effect<Summary, Error>
   /** Optional grounded answer over the exact supplied chronological records. */
-  answer?(input: AnswerInput): Effect.Effect<Answer, Error>
+  answer?(input: AnswerInput, language?: LanguageContext): Effect.Effect<Answer, Error>
   /** Certify that the cited messages directly support the proposed answer. Without this, only an exact whole-message quote can be posted. */
-  verifyAnswer?(check: AnswerVerification): Effect.Effect<boolean, Error>
+  verifyAnswer?(check: AnswerVerification, language?: LanguageContext): Effect.Effect<boolean, Error>
 }
 export interface BotOptions {
+  /** Used when no history language is known, including for /help. Defaults to English. */
+  readonly defaultLanguage?: string
   readonly maxMessages?: number
   readonly maxMonthMessages?: number
   readonly maxTranscriptChars?: number
@@ -92,30 +101,17 @@ const parseCommand = (message: ChatMessage, max: number): Command | undefined =>
   return { kind: "usage" }
 }
 
-const smallerRange = "That window is too large to summarize safely. Try a smaller message count or time range."
-const serviceFailure = "I couldn't retrieve or summarize these messages. Check the service configuration and try again."
-
-const usageText = (max: number, timeMax: number) => [
-  `Usage: /summarize <count 1-${max} | amount unit>`,
-  `/ask <count 1-${max} | amount unit> <question up to ${MAX_QUESTION_CHARS} characters>`,
-  `/summarize ${Math.min(50, max)} — summarize the most recent messages.`,
-  `/ask ${Math.min(50, max)} Did we agree on a date? — ask about recent messages.`,
-  "/summarize 1month or /summarize 3 months; /ask 1year Ne oldu? — UTC ranges (compact units also work).",
-  `Time units: seconds, minutes, hours, days, weeks, months, years. Time ranges include up to ${timeMax} available messages.`,
-  "Send the command in an allowed group. Mentioning the bot is optional. Direct messages are ignored."
-].join("\n")
-
 const report = Effect.fn("ChatSummarizer.report")(function*(
-  driver: ChatDriver, provider: SummaryProvider, { message, command }: Job, max: number, monthMax: number, maxChars: number
+  driver: ChatDriver, provider: SummaryProvider, { message, command }: Job, max: number, monthMax: number, maxChars: number, fallback: string
 ) {
-  if (command.kind === "usage") return usageText(max, monthMax)
+  if (command.kind === "usage") return usageText(max, monthMax, fallback, MAX_QUESTION_CHARS)
   const before = message.timestamp
   const anchor = DateTime.make(before)
-  if (Option.isNone(anchor)) return usageText(max, monthMax)
+  if (Option.isNone(anchor)) return usageText(max, monthMax, fallback, MAX_QUESTION_CHARS)
   const selectedWindow = command.window
   const since = selectedWindow.kind === "time" ? timeSince(anchor.value, selectedWindow) : undefined
-  if (selectedWindow.kind === "time" && since === undefined) return usageText(max, monthMax)
-  if (command.kind === "ask" && !provider.answer) return "Question answering is not supported by this summary provider."
+  if (selectedWindow.kind === "time" && since === undefined) return usageText(max, monthMax, fallback, MAX_QUESTION_CHARS)
+  if (command.kind === "ask" && !provider.answer) return replyText(fallback).unsupported
   // One extra eligible row distinguishes an exactly-full time range from an oversized one.
   const limit = selectedWindow.kind === "count" ? selectedWindow.count : monthMax + 1
   const page = yield* driver.history(message, { limit, since })
@@ -127,24 +123,35 @@ const report = Effect.fn("ChatSummarizer.report")(function*(
           message.sequence !== undefined && item.sequence < message.sequence)) || (since !== undefined && item.timestamp < since)) continue
     unique.set(item.id, item)
   }
-  if (since !== undefined && unique.size > monthMax) return command.kind === "ask"
-    ? "That question window is too large to check safely. Try /ask with a shorter time range." : smallerRange
   const eligible = [...unique.values()].sort((a, b) => a.timestamp - b.timestamp || (a.sequence ?? 0) - (b.sequence ?? 0)).slice(-limit)
+  const language = selectLanguage(eligible.map(item => item.text), fallback), context = { language }
+  const ui = replyText(language)
+  if (since !== undefined && unique.size > monthMax) return command.kind === "ask" ? ui.askTooLarge : ui.summaryTooLarge
   const records = eligible.map(({ timestamp, speaker, text }) => ({ time: DateTime.formatIso(DateTime.makeUnsafe(timestamp)), speaker, text }))
   if (command.kind === "ask") return yield* answerQuestion(
-    input => provider.answer!(input), { question: command.question, messages: records },
-    { kind: selectedWindow.kind, max, next: largerWindow(selectedWindow, max, anchor.value) }, maxChars, provider.verifyAnswer?.bind(provider))
-  const end = DateTime.formatIso(anchor.value)
-  const requested = since === undefined ? `last ${limit} eligible messages before ${end}` :
-    `${DateTime.formatIso(DateTime.makeUnsafe(since))} through ${end} (end exclusive)`
-  const coverage = { complete: page.complete, note: page.coverage ?? (page.complete ? "" : "Only available history was included.") }
-  const window = { requested, included: eligible.length }
-  if (!eligible.length) return JSON.stringify({ window, coverage, summary: null })
-  const summary = yield* summarizeRecords(records, provider, maxChars)
-  return summary === undefined ? smallerRange : JSON.stringify({ window, coverage, summary })
+    input => provider.answer!(input, context), { question: command.question, messages: records },
+    { kind: selectedWindow.kind, max, next: largerWindow(selectedWindow, max, anchor.value) }, maxChars, language,
+    provider.verifyAnswer ? check => provider.verifyAnswer!(check, context) : undefined
+  ).pipe(Effect.catch(() => Effect.succeed(ui.askFailed)))
+
+  const format = (summary: Summary | null) => Effect.try(() => {
+    const report: SummaryReport = {
+      language, window: selectedWindow.kind === "count" ? { kind: "count", requestedCount: limit, before } : { kind: "time", before, since: since! },
+      included: eligible.length, coverage: { complete: page.complete, note: page.coverage ?? (page.complete ? "" : "Only available history was included.") }, summary
+    }
+    const result = driver.formatSummary ? driver.formatSummary(report) : renderSummary(report)
+    if (typeof result !== "string" || !result.trim()) throw new Error("Empty summary format")
+    return result
+  })
+  const rendered = records.length ? summarizeRecords(records, provider, maxChars, context).pipe(
+    Effect.flatMap(summary => summary === undefined ? Effect.succeed(ui.summaryTooLarge) : format(summary))
+  ) : format(null)
+  return yield* rendered.pipe(Effect.catch(() => Effect.succeed(ui.summaryFailed)))
 })
 
 export const runBot = Effect.fn("ChatSummarizer.run")(function*(driver: ChatDriver, provider: SummaryProvider, options: BotOptions = {}) {
+  const defaultLanguage = languageCode(options.defaultLanguage ?? "en")
+  if (!defaultLanguage) return yield* Effect.fail(new Error("Expected a language code such as en or tr"))
   const max = options.maxMessages ?? 900
   const monthMax = options.maxMonthMessages ?? 5_000
   const maxChars = options.maxTranscriptChars ?? 60_000
@@ -162,13 +169,15 @@ export const runBot = Effect.fn("ChatSummarizer.run")(function*(driver: ChatDriv
     if (seen.size > 4096) seen.delete(seen.values().next().value!)
   }).pipe(Effect.tap(() => Queue.end(jobs)))
 
-  const work = Stream.runForEach(Stream.fromQueue(jobs), (job) =>
-    report(driver, provider, job, max, monthMax, maxChars).pipe(
-      Effect.catch(() => Effect.succeed(job.command.kind === "ask" ? "I couldn't check these messages for an answer. Please try again." : serviceFailure)),
+  const work = Stream.runForEach(Stream.fromQueue(jobs), (job) => {
+    const fallback = job.command.kind === "ask" ? questionLanguage(job.command.question, defaultLanguage) : defaultLanguage
+    return report(driver, provider, job, max, monthMax, maxChars, fallback).pipe(
+      Effect.catch(() => Effect.succeed(job.command.kind === "ask" ? replyText(fallback).askFailed : replyText(fallback).summaryFailed)),
       // Do not retry sends blindly: a rejected send may already have reached the chat.
       Effect.flatMap((text) => driver.reply(job.message, text)),
       Effect.catch(() => Effect.logWarning("Could not deliver a chat summary reply"))
-    ))
+    )
+  })
   // Finite feeds drain on success. A disconnect error or interruption cancels both sides.
   yield* Effect.all([feed, work], { concurrency: 2, discard: true })
 })

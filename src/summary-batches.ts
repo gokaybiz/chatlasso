@@ -1,6 +1,7 @@
 import { Effect } from "effect"
 import type { Summary, SummaryProvider } from "./core.js"
 import type { TranscriptRecord } from "./questions.js"
+import type { LanguageContext } from "./language.js"
 
 const MAX_CALLS = 16
 
@@ -25,16 +26,16 @@ function pack<A>(items: readonly A[], size: (item: A) => number, maxChars: numbe
 
 /** Undefined means the window cannot fit the size/call budget, not a partial summary. */
 export const summarizeRecords = Effect.fn("ChatSummarizer.batches")(function*(
-  records: readonly TranscriptRecord[], provider: SummaryProvider, maxChars: number
+  records: readonly TranscriptRecord[], provider: SummaryProvider, maxChars: number, language: LanguageContext = { language: "en" }
 ) {
   // Leave at least one call for the final synthesis if more than one map call is needed.
   const batches = pack(records, r => r.text.length + r.speaker.length > maxChars ? Infinity : JSON.stringify(r).length,
     maxChars, MAX_CALLS - 1)
   if (!batches?.length) return
-  if (batches.length === 1) return yield* provider.summarize(JSON.stringify(batches[0]))
+  if (batches.length === 1) return yield* provider.summarize(JSON.stringify(batches[0]), language)
   if (!provider.merge) return
   let summaries: Summary[] = []
-  for (const batch of batches) summaries.push(yield* provider.summarize(JSON.stringify(batch)))
+  for (const batch of batches) summaries.push(yield* provider.summarize(JSON.stringify(batch), language))
   let remaining = MAX_CALLS - batches.length
   while (summaries.length > 1) {
     const groups = pack(summaries, s => JSON.stringify(s).length, maxChars, summaries.length)
@@ -42,7 +43,7 @@ export const summarizeRecords = Effect.fn("ChatSummarizer.batches")(function*(
     const merges = groups.filter(g => g.length > 1).length
     if (!merges || merges + (groups.length > 1 ? 1 : 0) > remaining) return
     const next: Summary[] = []
-    for (const group of groups) next.push(group.length === 1 ? group[0]! : yield* provider.merge(group))
+    for (const group of groups) next.push(group.length === 1 ? group[0]! : yield* provider.merge(group, language))
     remaining -= merges
     summaries = next
   }

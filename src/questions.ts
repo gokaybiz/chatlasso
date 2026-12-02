@@ -1,4 +1,5 @@
 import { Effect, Schema } from "effect"
+import { replyText } from "./reply-text.js"
 
 export interface TranscriptRecord {
   readonly time: string
@@ -19,25 +20,18 @@ export const AnswerSchema = Schema.Struct({
   found: Schema.Boolean,
   language: Schema.String,
   answer: Schema.String,
-  evidence: Schema.Array(Schema.Struct({ message: Schema.Int, quote: Schema.String }))
+  evidence: Schema.Array(Schema.Struct({ message: Schema.Int, quote: Schema.String })),
+  refused: Schema.optionalKey(Schema.Boolean)
 })
 export type Answer = typeof AnswerSchema.Type
 export const MAX_QUESTION_CHARS = 2_000
 const decodeAnswer = Schema.decodeUnknownEffect(AnswerSchema, { onExcessProperty: "error" })
 
 interface RetryWindow { readonly kind: "count" | "time"; readonly max: number; readonly next?: string }
-function notFound(input: AnswerInput, window: RetryWindow, language?: string) {
-  // With no messages we don't ask a model just to translate a status notice.
-  const turkish = language ? /^tr(?:-|$)/i.test(language) :
-    /(?:^|\s)(?:neden|niye|niçin|nasıl|nasil|kim|hangi|nerede|kaç|kac|ne)(?=\s|[?!.]|$)/iu.test(input.question)
-  const n = input.messages.length
-  const notice = turkish ? `İncelediğim ${n} mesajda bu sorunun yanıtını bulamadım.` :
-    `I couldn't find an answer in the ${n} available ${n === 1 ? "message" : "messages"} I checked.`
-  if (!window.next) return window.kind === "time" ? notice : notice + (turkish
-    ? ` Mesaj sınırına (${window.max}) ulaşıldı.` : ` The message limit (${window.max}) has been reached.`)
-  const hint = window.kind === "time" ? (turkish ? "Daha geniş bir zaman aralığıyla tekrar deneyin:" : "Try a longer time range:") :
-    (turkish ? "Daha fazla mesajla tekrar deneyin:" : "Try a larger message count:")
-  return `${notice} ${hint}\n/ask ${window.next} ${input.question}`
+function notFound(input: AnswerInput, window: RetryWindow, language: string) {
+  const ui = replyText(language), notice = ui.notFound(input.messages.length)
+  if (!window.next) return window.kind === "count" ? `${notice} ${ui.atLimit(window.max)}` : notice
+  return `${notice} ${window.kind === "time" ? ui.moreTime : ui.moreMessages}\n/ask ${window.next} ${input.question}`
 }
 
 function fitsInput(input: AnswerInput, maxChars: number) {
@@ -65,15 +59,16 @@ function citedSources(answer: Answer, records: readonly TranscriptRecord[]) {
 }
 
 export const answerQuestion = Effect.fn("ChatSummarizer.answer")(function*(
-  query: (input: AnswerInput) => Effect.Effect<Answer, Error>, input: AnswerInput,
-  window: RetryWindow, maxChars: number, verify?: (check: AnswerVerification) => Effect.Effect<boolean, Error>
+  query: (input: AnswerInput) => Effect.Effect<Answer, Error>, input: AnswerInput, window: RetryWindow,
+  maxChars: number, language: string, verify?: (check: AnswerVerification) => Effect.Effect<boolean, Error>
 ) {
-  if (!input.messages.length) return notFound(input, window)
-  if (!fitsInput(input, maxChars)) return "That question window is too large to check safely. Try /ask with a smaller count or shorter time range."
+  const missing = () => notFound(input, window, language)
+  if (!input.messages.length) return missing()
+  if (!fitsInput(input, maxChars)) return replyText(language).askTooLarge
   // A JavaScript provider's result needs the same shape check as the default CLI's output.
   const result = yield* decodeAnswer(yield* query(input))
+  if (result.refused === true) return replyText(language).refused
   const sources = citedSources(result, input.messages)
-  const missing = () => notFound(input, window, result.language)
   if (!sources) return missing()
   const answer = result.answer.trim()
   const quotes = sources.map(s => `“${s.quote}” — ${s.speaker.slice(0, 120)}`)
@@ -83,7 +78,7 @@ export const answerQuestion = Effect.fn("ChatSummarizer.answer")(function*(
     return direct < 0 ? missing() : quotes[direct]!
   }
   const check: AnswerVerification = { question: input.question, answer, evidence: sources }
-  if (JSON.stringify(check).length > maxChars) return "The cited messages are too large to verify safely. Try /ask with a smaller count or shorter time range."
+  if (JSON.stringify(check).length > maxChars) return replyText(language).askTooLarge
   if ((yield* verify(check)) !== true) return missing()
   return [answer, ...quotes].join("\n")
 })

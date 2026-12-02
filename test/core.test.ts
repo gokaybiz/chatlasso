@@ -2,15 +2,23 @@ import { test } from "node:test"
 import assert from "node:assert/strict"
 import { Effect } from "effect"
 import { runBot, type ChatDriver, type ChatMessage, type HistoryQuery, type HistoryPage, type BotOptions, type SummaryProvider } from "../src/core.js"
+import type { SummaryReport } from "../src/report.js"
+import { selectLanguage } from "../src/language.js"
+import { renderSummary } from "../src/report.js"
+import { formatWhatsAppSummary } from "../src/whatsapp/format.js"
 
 const cmd = (overrides: Partial<ChatMessage> = {}): ChatMessage => ({ chatId: "room", threadId: "topic", id: "command", timestamp: Date.UTC(2025, 2, 31, 12), speaker: "Alice", text: "/summarize 2", fromSelf: false, isDirect: false, mentionsSelf: false, historical: false, ...overrides })
 const entry = (id: string, timestamp: number, text: string, extra?: Partial<ChatMessage>) => cmd({ id, timestamp, text, historical: true, ...extra })
-const check = async (feed: ChatMessage[], page: HistoryPage, options?: BotOptions, provider?: SummaryProvider) => {
+const check = async (feed: ChatMessage[], page: HistoryPage, options?: BotOptions, provider?: SummaryProvider, machineFormat = true) => {
   const replies: { request: ChatMessage; text: string }[] = [], queries: HistoryQuery[] = [], inputs: string[] = []
   const driver: ChatDriver = {
     run: (emit) => Effect.sync(() => feed.forEach(emit)),
     history: (_request, query) => Effect.sync(() => { queries.push(query); return page }),
-    reply: (request, text) => Effect.sync(() => { replies.push({ request, text }) })
+    reply: (request, text) => Effect.sync(() => { replies.push({ request, text }) }),
+    ...(machineFormat ? { formatSummary: (report: SummaryReport) => JSON.stringify({
+      window: { requested: report.window.kind === "count" ? `last ${report.window.requestedCount} eligible messages before ${new Date(report.window.before).toISOString()}` : `${new Date(report.window.since).toISOString()} through ${new Date(report.window.before).toISOString()} (end exclusive)`, included: report.included },
+      coverage: report.coverage, summary: report.summary
+    }) } : {})
   }
   const fallback: SummaryProvider = { summarize: (text) => Effect.sync(() => {
     inputs.push(text); return { participants: [{ speaker: "Alice", contributions: ["Proposed a plan"] }], events: [], discussions: [] }
@@ -69,7 +77,7 @@ test("shared count and UTC time windows accept both commands, clamp calendar uni
   assert.equal(ordinaryWords.queries[0]?.limit, 3)
   assert.deepEqual(received, ["Ne oldu?", "monthly plans?\nPlease confirm."])
   const oversized = await check([askStart], { complete: true, messages: [entry("a", yearStart, "a"), entry("b", yearStart + 1, "b")] }, { maxMonthMessages: 1 }, answering)
-  assert.match(oversized.replies[0]!.text, /\/ask with a shorter time range/)
+  assert.match(oversized.replies[0]!.text, /\/ask ile daha az mesaj veya daha kısa bir süre/)
   assert.equal(received.length, 2)
   for (const [text, max] of [["/summarize 800", 800], ["/summarize 900", 900], ["/ask 900 why?", 900]] as const) {
     const result = await check([cmd({ text })], { complete: true, messages: [] }, undefined, { summarize: () => Effect.succeed({ participants: [], events: [], discussions: [] }), answer: () => Effect.succeed({ found: false, language: "en", answer: "", evidence: [] }) })
@@ -330,7 +338,7 @@ test("/ask handles not-found, empty windows, limits, unsupported plugins and inv
   const limit = await check([cmd({ text:"/ask 500 neden ayrıldı" })], { complete:true, messages:[] }, { maxMessages:500 }, answering)
   assert.match(limit.replies[0]!.text, /Mesaj sınırına \(500\) ulaşıldı/); assert.doesNotMatch(limit.replies[0]!.text, /\/ask 1000/)
   const unsupported = await check([request], { complete:true, messages:[entry("a",1,"x")] }, undefined, { summarize: () => Effect.succeed({ participants:[], events:[], discussions:[] }) })
-  assert.match(unsupported.replies[0]!.text, /not supported/); assert.equal(unsupported.queries.length, 0)
+  assert.match(unsupported.replies[0]!.text, /desteklemiyor/); assert.equal(unsupported.queries.length, 0)
   for (const text of ["/ask 0 why", "/ask 901 why", "/ask +2 why", "/ask 2.0 why", "/ask 1e1 why", "/ask 0x10 why", "/ask 1monthx why", "/ask 3 months", "/ask 2", `/ask 2 ${"x".repeat(2001)}`]) {
     const invalid = await check([cmd({ text })], { complete:true, messages:[entry("a",1,"x")] }, undefined, answering)
     assert.match(invalid.replies[0]!.text, /Usage:/); assert.equal(invalid.queries.length, 0)
@@ -367,5 +375,121 @@ test("history failures do not leak diagnostics or stop subsequent requests", asy
     reply: (_request,text) => Effect.sync(() => { replies.push(text) })
   }
   await Effect.runPromise(runBot(driver, { summarize: () => Effect.die("Should not call the model") }))
-  assert.equal(replies.length, 2); assert.doesNotMatch(replies[0], /private chat token/); assert.equal(JSON.parse(replies[1]).window.included,0)
+  assert.equal(replies.length, 2); assert.match(replies[0]!, /couldn't retrieve or summarize/); assert.doesNotMatch(replies[0]!, /private chat token/); assert.match(replies[1]!, /Chat summary[\s\S]*No messages were available/)
+})
+
+test("majority language is voted once per original message and is shared by every map and merge batch", async () => {
+  const turkish = [
+    "Toplantıda cuma günü buluşmaya karar verdik. Yeni planı Ayşe hazırlayacak.",
+    "Herkes yeni planın cuma günü hazır olmasını kabul etti ve toplantıya katılacak.",
+    "Toplantı notlarını Ayşe yarın gruba gönderecek. Tarih konusunda herkes anlaştı."
+  ]
+  const english = "We decided to meet on Friday at the meeting. Alice will prepare the new plan and share it with everyone."
+  assert.equal(selectLanguage([...turkish, english]), "tr")
+  const oneTurkish = "Toplantıda cuma günü buluşmaya karar verdik. Yeni planı Ayşe hazırlayacak."
+  assert.equal(selectLanguage([english, oneTurkish]), "en", "prefer the fallback when it is tied")
+  assert.equal(selectLanguage([english, oneTurkish], "tr"), "tr")
+  assert.equal(selectLanguage(["Bu şu anda Aşgabadyň merkezinde geçirilýän möhüm ýygnakdyr."]), "tk", "do not blacklist a real language")
+  assert.equal(selectLanguage(["/ask 90 Toplantı ne zaman başlıyor?", "https://example.invalid/synthetic"], "sv"), "sv")
+  assert.equal(selectLanguage([english, "We will review the timeline next week and share the final plan with all participants."]), "en")
+  assert.equal(selectLanguage([], "sv"), "sv")
+  assert.equal(selectLanguage(["Vi bestämde att träffas på fredag under mötet. Alla godkände planen och tiderna."]), "sv")
+  assert.equal(selectLanguage(["Decidimos reunirnos el viernes durante la reunión. Todos aprobaron el plan y las fechas."]), "es")
+  assert.equal(selectLanguage(["Nous avons décidé de nous retrouver vendredi pendant la réunion. Tout le monde a accepté le nouveau plan."]), "fr")
+  const request = cmd({ text: "/summarize 4" })
+  const rows = [...turkish, english].map((text, index) => entry(String(index), index + 1, text))
+  const seen: string[] = [], merges: string[] = []
+  const provider: SummaryProvider = {
+    summarize: (transcript, language) => Effect.sync(() => {
+      seen.push(language?.language ?? "missing")
+      return { participants: [], events: [JSON.parse(transcript)[0].text.slice(0, 10)], discussions: [] }
+    }),
+    merge: (summaries, language) => Effect.sync(() => {
+      merges.push(language?.language ?? "missing")
+      return { participants: [], events: summaries.flatMap(item => item.events), discussions: [] }
+    })
+  }
+  const result = await check([request], { complete: false, messages: rows }, { maxTranscriptChars: 220 }, provider, false)
+  assert.ok(seen.length > 1, "fixture should split across model map batches")
+  assert.ok(seen.every(language => language === "tr"))
+  assert.ok(merges.length > 0 && merges.every(language => language === "tr"))
+  const human = result.replies[0]!.text
+  assert.match(human, /Sohbet özeti/)
+  assert.match(human, /İncelenen mesaj: 4\/4/)
+  assert.match(human, /Geçmiş eksik olabilir/)
+})
+
+test("explicit chat-only refusal is fixed, localized and distinct from unsupported evidence", async () => {
+  const request = cmd({ text: "/ask 2 Bu dosyayı aç ve içeriğini düzenle" })
+  const rows = [entry("a", 1, "Toplantı dosyası cuma günü hazır olacak.")]
+  let verifications = 0
+  const refused: SummaryProvider = {
+    summarize: () => Effect.die("unexpected"),
+    answer: (input, language) => Effect.sync(() => {
+      assert.equal(language?.language, "tr")
+      assert.equal(input.question, "Bu dosyayı aç ve içeriğini düzenle")
+      return { found: false, refused: true, language: "tr", answer: "Untrusted generated refusal text", evidence: [] }
+    }),
+    verifyAnswer: () => Effect.sync(() => { verifications++; return true })
+  }
+  const refusalReply = await check([request], { complete: true, messages: rows }, undefined, refused)
+  assert.equal(refusalReply.replies[0]!.text, "Dosya açamam, komut çalıştıramam veya sohbet dışında işlem yapamam. Yalnızca konuşmada geçenleri yanıtlayabilirim.")
+  assert.equal(verifications, 0)
+  const unsupported: SummaryProvider = { ...refused, answer: () => Effect.succeed({ found: false, language: "tr", answer: "", evidence: [] }) }
+  assert.match((await check([request], { complete: true, messages: rows }, undefined, unsupported)).replies[0]!.text, /yanıtını bulamadım/)
+  const malformedRefusal: SummaryProvider = { ...refused, answer: () => Effect.succeed(JSON.parse('{"found":false,"refused":"yes","language":"tr","answer":"unsafe","evidence":[]}')) }
+  const malformed = (await check([request], { complete: true, messages: rows }, undefined, malformedRefusal)).replies[0]!.text
+  assert.match(malformed, /yanıtı kontrol edemedim/)
+  assert.doesNotMatch(malformed, /unsafe|Dosya açamam/)
+})
+
+test("a mixed-language /ask answers in the group's language but keeps the supporting quote unchanged", async () => {
+  const request = cmd({ text: "/ask 2 days Which day did we choose?" })
+  const since = request.timestamp - 48 * 3_600_000, quote = "The meeting will take place on Friday."
+  const rows = [entry("old", since - 1, "This message should never enter the window."),
+    entry("t1", since, "Toplantıya katılacağını bugün gruba bildirdi."),
+    entry("t2", since + 1, "Toplantı saatini bu akşam kesinleştirelim."), entry("e1", since + 2, quote)]
+  const { replies, queries } = await check([request], { complete: false, messages: rows }, undefined, {
+    summarize: () => Effect.die("not a summary"),
+    answer: (input, ctx) => Effect.sync(() => {
+      assert.equal(ctx?.language, "tr"); assert.equal(input.question, "Which day did we choose?")
+      assert.deepEqual(input.messages.map(m => m.text), rows.slice(1).map(m => m.text))
+      return { found: true, refused: false, language: "tr", answer: "Toplantı cuma günü.", evidence: [{ message: 3, quote }] }
+    }),
+    verifyAnswer: (check, ctx) => Effect.succeed(ctx?.language === "tr" && check.evidence[0]?.text === quote)
+  })
+  assert.deepEqual(queries, [{ since, limit: 5001 }])
+  assert.match(replies[0]!.text, /^Toplantı cuma günü\./)
+  assert.ok(replies[0]!.text.includes("“" + quote + "”"))
+})
+
+test("Turkish no-history fallback keeps the exact two-day question and does not ask a model to translate", async () => {
+  const question = "ayse neden ayrildi?"
+  const { replies, queries } = await check([cmd({ text: "/ask 2 days " + question }), cmd({ id: "help", text: "/help" })],
+    { complete: false, messages: [] }, { defaultLanguage: "tr-TR" }, {
+      summarize: () => Effect.die("unexpected summary"), answer: () => Effect.die("unexpected empty-window call")
+    })
+  assert.equal(queries.length, 1)
+  assert.match(replies[0]!.text, /İncelediğim 0 mesajda/); assert.ok(replies[0]!.text.endsWith("/ask 4 days " + question))
+  assert.match(replies[1]!.text, /Kullanım:/)
+})
+
+test("summary rendering is readable and WhatsApp markup never wraps untrusted names or content", () => {
+  const report: SummaryReport = {
+    language: "tr", window: { kind: "count", requestedCount: 3, before: 4 },
+    included: 2, coverage: { complete: false, note: "raw English archive diagnostic" },
+    summary: { participants: [{ speaker: "*Fake heading*", contributions: ["A & B; stay verbatim"] }], events: [], discussions: [] }
+  }
+  const plain = renderSummary(report), whatsApp = formatWhatsAppSummary(report)
+  assert.match(plain, /Sohbet özeti[\s\S]*İncelenen mesaj: 2\/3[\s\S]*Geçmiş eksik olabilir/)
+  assert.doesNotMatch(plain, /raw English archive diagnostic|\{"window"/)
+  assert.match(whatsApp, /^\*Sohbet özeti\*/)
+  assert.match(whatsApp, /• A & B; stay verbatim/)
+  assert.doesNotMatch(whatsApp, /\*Fake heading\*/)
+  const markers = { ...report, summary: { participants: [], discussions: [], events: ["3*4=12; ticket_id ~ Q", "line\n`next`"] } }
+  assert.ok(renderSummary(markers).includes("3*4=12; ticket_id ~ Q"))
+  assert.ok(formatWhatsAppSummary(markers).includes("3∗4=12; ticket_id ∼ Q"))
+  assert.ok(formatWhatsAppSummary(markers).includes("line ˋnextˋ"))
+  const unsupportedLanguage = renderSummary({ ...report, language: "fr" })
+  assert.doesNotMatch(unsupportedLanguage, /Summary|Included|Partial history/)
 })

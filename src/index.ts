@@ -19,6 +19,7 @@ Use CHAT_DRIVER_MODULE or CHAT_PROVIDER_MODULE for a trusted local default expor
 Set WHATSAPP_ALLOWED_CHATS to comma-separated group IDs (@g.us). DMs and unlisted groups are ignored.
 Use WHATSAPP_PAIRING_PHONE during setup for phone-code linking instead of QR (international digits only).
 State: ~/.chat-summarizer/account-default/; override the parent directory with CHAT_SUMMARIZER_STATE_DIR.
+CHAT_DEFAULT_LANGUAGE selects the fallback for help/empty history (e.g. tr); chat output uses the majority language.
 Codex CLI must be installed and logged in. Default: gpt-6-luna, medium reasoning (CODEX_MODEL/CODEX_BIN overrides).
 Commands in allowed groups: /help, /summarize 50 or 3 months, /ask 50 <question> or 1year <question>. Counts 1-900; UTC units: seconds, minutes, hours, days, weeks, months, years (compact or spaced). Time ranges allow 5,000 messages by default. No mention needed.`
 
@@ -26,7 +27,8 @@ function isDriver(value: unknown): value is ChatDriver {
   return Predicate.isObject(value) && Predicate.isFunction(value.run) && Predicate.isFunction(value.history) &&
     Predicate.isFunction(value.reply) && (value.setup === undefined || Effect.isEffect(value.setup)) &&
     (value.listChats === undefined || Effect.isEffect(value.listChats)) &&
-    (value.listenOnly === undefined || Predicate.isFunction(value.listenOnly))
+    (value.listenOnly === undefined || Predicate.isFunction(value.listenOnly)) &&
+    (value.formatSummary === undefined || Predicate.isFunction(value.formatSummary))
 }
 
 async function selectDriver(mode: "setup" | "start" | "list"): Promise<ChatDriver> {
@@ -93,7 +95,7 @@ export async function main(args = process.argv.slice(2)): Promise<void> {
         if (!driver.listenOnly) throw new Error("This driver does not implement listen-only mode. Nothing started.")
         await Effect.runPromise(driver.listenOnly(() => console.log("Connected in listen-only mode. No chat archive, model calls, or group posts.")), { signal: stop.signal })
       } else {
-        await Effect.runPromise(runBot(driver, await selectProvider()), { signal: stop.signal })
+        await Effect.runPromise(runBot(driver, await selectProvider(), { defaultLanguage: process.env.CHAT_DEFAULT_LANGUAGE }), { signal: stop.signal })
       }
     }
   } catch (error) { if (!stop.signal.aborted) throw error } finally {

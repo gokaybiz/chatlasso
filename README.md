@@ -1,8 +1,8 @@
 # Chat Summarizer
 
-In an allowed group, send `/summarize 50` for a structured summary, or `/ask 50 neden ayse gruptan ayrildi` to ask why Ayşe left. The bot quotes your command when it replies. No mention is needed. It ignores direct messages and groups outside the allowlist.
+In an allowed group, send `/summarize 50` for a readable summary, or `/ask 50 neden ayse gruptan ayrildi` to ask why Ayşe left. The bot quotes your command when it replies. No mention is needed. It ignores direct messages and groups outside the allowlist.
 
-The bot has two independent interfaces: a **chat driver** supplies messages and delivers replies; a **summary provider** turns a transcript into a summary and can also answer questions about it. [Baileys](https://github.com/WhiskeySockets/Baileys) is the default driver. Codex CLI with `gpt-6-luna` and medium reasoning is the default provider. Neither is required by the [Effect core](src/core.ts).
+The bot has two independent interfaces: a **chat driver** supplies messages and delivers replies; a **summary provider** turns a transcript into a summary and can also answer questions about it. [Baileys](https://github.com/WhiskeySockets/Baileys) is the default driver. Codex CLI with `gpt-6-luna` and medium reasoning is the default provider. Neither is required by the [Effect core](src/core.ts). Replies are human-readable by default; the driver can format structured summary reports for its platform.
 
 ## Try it without an account
 
@@ -48,25 +48,33 @@ Baileys is an unofficial WhatsApp Web client. Use an account and conversations y
 
 Time ranges accept one positive integer and singular/plural unit, compact or separated. Their independent default ceiling is 5,000 messages. `/ask 3 months` without a question is invalid; ordinary question words such as `/ask 3 monthly plans?` remain question text.
 
-`/ask` quotes evidence from the selected messages. “Ayşe left” does not establish *why* she left. If the messages don't answer the question, the bot says so and suggests a larger count or (for a time range) a doubled time range when representable. At the configured maximum, it tells you the count limit instead. Codex reads the original messages, not a summary. If it proposes an answer, a second call checks whether the cited messages actually support that answer before it is posted. A missing or rejected answer gets the retry hint, not a guess. If the messages are too long to check safely, use a smaller count. Read the quotes as well as the answer: model checks can still make mistakes.
+The reply language is selected once from eligible original messages before batching: each classifiable message gets one vote, regardless of length or batch. Ties prefer the question or fallback language if tied, then the earliest tied language. With no useful evidence, `/ask` uses the detectable question language; other replies use `CHAT_DEFAULT_LANGUAGE` (English by default). For example, `CHAT_DEFAULT_LANGUAGE=tr` gives Turkish help and empty-window notices without fetching history to translate them. Short or mixed messages can be misclassified; URL-only and command messages do not vote. Language detection runs locally with tinyld; UI status phrases are localized in English, Turkish, Swedish and Spanish. For language tags without translated UI phrases, the report uses a language-neutral layout rather than English headings. Source quotes in Q&A remain verbatim.
+
+`/ask` quotes evidence from the selected messages. “Ayşe left” does not establish *why* she left. If the messages don't answer the question, the bot says so and suggests a larger count or (for a time range) a doubled time range when representable. At the configured maximum, it tells you the count limit instead. Codex reads the original messages, not a summary. If it proposes an answer, a second call checks whether the cited messages actually support that answer before it is posted. A missing or rejected answer gets the retry hint, not a guess. If the messages are too long to check safely, use a smaller count. If the model classifies a question as requesting work outside the chat, the bot discards its free-form text and sends a fixed localized refusal without a retry hint; asking what participants said about commands or files remains answerable from evidence. This prompt policy is not a security boundary and does not change the existing Codex transport into an API-only service. Read the quotes as well as the answer: model checks can still make mistakes.
 
 Messages go to the provider in chronological order. The triggering command, account-sent messages, and bot echoes are excluded from the transcript. The adapter reserves each bot reply's ID before sending, so even a reply that begins with a slash command cannot trigger itself on echo or restart. When several WhatsApp messages share a timestamp, already-observed messages are ordered by their local arrival sequence. The WhatsApp adapter handles text and media captions, not the contents of attachments. It excludes broadcast/status/newsletter traffic, view-once content and messages marked as disappearing.
 
 WhatsApp cannot guarantee a complete export. The driver combines synced and observed messages with older-history requests to the linked phone. It requests up to 128 messages per page, stopping at the count or date boundary, lack of progress, a 25-second retrieval budget, or the page limit (up to eight for counts; 40 for time ranges). Each page gets at most five seconds. The phone may return nothing. A summary reply reports how much was included and marks WhatsApp coverage as partial, even if the request returned 50 rows. For an empty summary window, `summary` is `null` and the model is not called. Time-range queries accept up to 5,000 available messages by default. Large transcripts are split at message boundaries into chronological batches of at most 60,000 characters; Codex combines their structured summaries into **one** reply. A request can use at most 16 model calls including merges. If the time window, one record, or the merge exceeds those limits, the bot asks for a smaller count or time range instead of silently omitting messages. Requests run one at a time; when the 32-command queue fills, additional commands are dropped.
 
-Example reply (abbreviated conversation):
+Example WhatsApp reply (abbreviated, fictional conversation):
 
-```json
-{
-  "window": { "requested": "last 50 eligible messages before 2025-03-31T12:00:00.000Z", "included": 2 },
-  "coverage": { "complete": false, "note": "Available WhatsApp text only; linked-device history can have gaps." },
-  "summary": {
-    "participants": [{ "speaker": "Lea [1a2b3c4d]", "contributions": ["Proposed shipping Friday."] }],
-    "events": [],
-    "discussions": [{ "topic": "Release date", "points": ["Friday depends on tests passing."], "agreement": "Conditional agreement on Friday.", "disagreementOrUncertainty": "The test results are unknown." }]
-  }
-}
+```text
+*Chat summary*
+_Messages included: 2/50_
+_History may be incomplete_
+
+*Participants*
+*Lea*
+• Proposed shipping Friday.
+
+*Discussions*
+*Release date*
+• Friday depends on tests passing.
+Agreement: Conditional agreement on Friday.
+Unresolved: The test results are unknown.
 ```
+
+The report includes the actual number of eligible messages used and indicates partial coverage without repeating driver diagnostics or raw JSON. Empty sections are omitted. WhatsApp sends one reply, with the original command quoted and link previews disabled.
 
 ## Write a driver for your client
 
@@ -87,6 +95,7 @@ For TypeScript during development, use `CHAT_DRIVER_MODULE=./examples/feed.ts np
 | `run(emit)` | Connect or resume. Apply your explicit group allowlist **before** archiving or emitting SDK events as `ChatMessage`. Never emit DMs or unlisted groups. Set `fromSelf`, `historical`, `isDirect`, and `mentionsSelf` using SDK metadata. Set `commandText` with only the verified self marker removed. To support commands typed by the account owner, mark them `fromSelf: true, selfOrigin: "operator"` only after ruling out your own automated sends by their persistent outgoing IDs. Otherwise leave self messages unmarked and they will be ignored. Keep the Effect alive while listening and close subscriptions on interruption. |
 | `history(request, { limit, since? })` | Read **the requesting account, chat and thread only**. Return the newest eligible rows before the command, respecting an inclusive `since` in UTC epoch milliseconds. Implement pagination or local storage in the driver. Set `complete: false` when you cannot establish coverage. |
 | `reply(request, text)` | Check the group is still authorized and deliver the text to that command in that conversation. Keep native quote/reply handles inside the driver. |
+| `formatSummary?(report)` | Optional synchronous renderer for the typed `SummaryReport` (language, numeric scope, included count, coverage and structured summary). Without it, the core sends readable plain text; WhatsApp supplies native single-asterisk styling. Machine drivers can explicitly JSON-encode the report. |
 
 For [Teleproto](https://github.com/sanyok12345/teleproto), setup can collect an OTP and optional 2FA, save a session, and then listen for new messages; a history method can use Telegram's history API. For [Eris](https://github.com/abalabahaha/eris), use a Discord bot token with the required intents and channel permissions, consume `messageCreate`, and resolve self mentions against the bot's user ID. Keep Discord thread IDs in the request and disable outbound mentions when sending generated text. A Signal adapter with no remote history API can query messages it has already observed and return partial coverage. These are extension paths, not shipped drivers.
 
@@ -96,7 +105,7 @@ The default provider serializes the selected records (timestamps, speaker labels
 
 Set `CODEX_BIN` or `CODEX_MODEL` to change the executable or model; there is no fallback to another model. For a dedicated login, set the same `CODEX_HOME` for `codex login` and the bot.
 
-To replace Codex without editing the CLI, default-export a `SummaryProvider` from a local module and set `CHAT_PROVIDER_MODULE` to its path. Implement `summarize(transcript)` for a single JSON transcript and `merge(summaries)` to support multi-batch summaries. For `/ask`, optionally implement `answer({ question, messages })`. Return `{ found, language, answer, evidence }`; each evidence item has a one-based `message` index and a short verbatim `quote` from that record. To send paraphrases or translations, implement `verifyAnswer({ question, answer, evidence })` and return true only when the cited source messages support the answer. Without a verifier, the bot can quote a whole source message but won't post free-form claims. Summary-only providers still work; they report that `/ask` is unavailable. This is separate from `CHAT_DRIVER_MODULE`: use either, both, or neither. Setup, chat discovery and listen-only mode do not load the provider. The following runs through the actual CLI with two example plugins and no accounts; its only reply goes to stdout:
+To replace Codex without editing the CLI, default-export a `SummaryProvider` from a local module and set `CHAT_PROVIDER_MODULE` to its path. Implement `summarize(transcript, language?)` for a single JSON transcript and `merge(summaries, language?)` to support multi-batch summaries; the same selected language is passed to every batch and merge. For `/ask`, optionally implement `answer({ question, messages }, language?)`. Return `{ found, language, answer, evidence }`; each evidence item has a one-based `message` index and a short verbatim `quote` from that record. Providers may also return `refused: true` to classify an explicit request for out-of-chat action; the application ignores free-form refusal text and sends its own localized response. Older providers may omit `refused`. To send paraphrases or translations, implement `verifyAnswer({ question, answer, evidence })` and return true only when the cited source messages support the answer. Without a verifier, the bot can quote a whole source message but won't post free-form claims. Summary-only providers still work; they report that `/ask` is unavailable. This is separate from `CHAT_DRIVER_MODULE`: use either, both, or neither. Setup, chat discovery and listen-only mode do not load the provider. The following runs through the actual CLI with two example plugins and no accounts; its only reply goes to stdout:
 
 ```sh
 CHAT_DRIVER_MODULE=./examples/feed.ts CHAT_PROVIDER_MODULE=./examples/fixture-provider.ts \\

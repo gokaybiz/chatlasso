@@ -5,6 +5,7 @@ import { chmod, mkdir } from "node:fs/promises"
 import { whatsAppProfile } from "./whatsapp/profile.js"
 import { setTimeout as delay } from "node:timers/promises"
 import type { ChatDriver, ChatMessage } from "./core.js"
+import { formatWhatsAppSummary } from "./whatsapp/format.js"
 import { HistoryStore, readHistory } from "./whatsapp/history.js"
 import { messageFrom } from "./whatsapp/messages.js"
 import { connect, type Socket } from "./whatsapp/socket.js"
@@ -205,6 +206,7 @@ export function makeWhatsAppDriver(options: WhatsAppOptions = {}, overrides: Par
         return readHistory(live.store, live.socket, request, raw.key, query, AbortSignal.any([signal, live.signal]), runtime.historyWaitMs)
       }, catch: () => new Error("WhatsApp history unavailable")
     }),
+    formatSummary: formatWhatsAppSummary,
     reply: (request, text) => Effect.tryPromise({
       try: async () => {
         const { raw, live } = receipt(request)

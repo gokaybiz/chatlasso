@@ -311,7 +311,7 @@ test("real adapter: sync/notify, correlated older page, duplicate suppression an
     calls.push(key);assert.equal(count,1);assert.equal(Number(ts),100_000)
     // Real ordering hazard: the history event can arrive before fetch returns its ID.
     sync(ev,[raw("foreign",50,"SECRET","not-authorized@g.us")],"wrong")
-    sync(ev,[raw("old",50,"older milestone")],"page-1")
+    sync(ev,[raw("old",50,"Toplantı notlarını Ayşe yarın gruba gönderecek.")],"page-1")
     return "page-1"
   }
   sock.sendMessage=async(chat,content,options)=>{
@@ -321,17 +321,22 @@ test("real adapter: sync/notify, correlated older page, duplicate suppression an
   }
   const driver=makeWhatsAppDriver({stateDir:root,allowedChats:[room]},{connect(){
     setImmediate(()=>{
-      ev.emit("connection.update",{connection:"open"});sync(ev,[raw("a",100,"first statement")]);notify(ev,[raw("b",300,"second statement")]);
+      ev.emit("connection.update",{connection:"open"});sync(ev,[raw("a",100,"Toplantıda cuma günü buluşmaya karar verdik.")]);notify(ev,[raw("b",300,"Herkes yeni planın cuma günü hazır olmasını kabul etti.")]);
       notify(ev,[{...raw("echo",250,"bot response"),key:{remoteJid:room,id:"echo",fromMe:true}}]);
       sync(ev,[mention("archive",500)]); notify(ev,[mention("archive",500),request,request,raw("after",300,"after command in same second")]);
     });return sock
   }})
   await assert.rejects(Effect.runPromise(runBot(driver,{summarize:s=>Effect.sync(()=>{transcripts.push(s);return {participants:[],events:["fixture"],discussions:[]}})}),{signal:stop.signal}))
   assert.equal(calls.length,1);assert.equal(transcripts.length,1);assert.equal(replies.length,1)
-  assert.deepEqual(JSON.parse(transcripts[0]).map((m:{text:string})=>m.text),["older milestone","first statement","second statement"])
+  assert.deepEqual(JSON.parse(transcripts[0]).map((m:{text:string})=>m.text),["Toplantı notlarını Ayşe yarın gruba gönderecek.","Toplantıda cuma günü buluşmaya karar verdik.","Herkes yeni planın cuma günü hazır olmasını kabul etti."])
   const ctx=decodedQuote?.message?.extendedTextMessage?.contextInfo
   assert.equal(ctx?.stanzaId,"command");assert.equal(ctx?.participant,pn);assert.equal(ctx?.quotedMessage?.extendedTextMessage?.text,request.message?.extendedTextMessage?.text)
-  assert.equal(JSON.parse(replies[0]).coverage.complete,false);assert.equal(ev.listenerCount("messages.upsert"),0)
+  assert.match(replies[0]!, /^\*Sohbet özeti\*/)
+  assert.match(replies[0]!, /İncelenen mesaj: 3\/3/)
+  assert.match(replies[0]!, /Geçmiş eksik olabilir/)
+  assert.match(replies[0]!, /\*Olaylar\*[\s\S]*• fixture/)
+  assert.doesNotMatch(replies[0]!, /\{\s*"window"/)
+  assert.equal(ev.listenerCount("messages.upsert"),0)
   // Replaying the same notify after process restart cannot run the command again.
   let delivered=0
   const restart=makeWhatsAppDriver({ stateDir:root,allowedChats:[room] },{connect(){ const {sock,ev}=fakeSocket(me);setImmediate(()=>{ev.emit("connection.update",{connection:"open"});notify(ev,[request]);close(ev,DisconnectReason.connectionReplaced)});return sock }})
