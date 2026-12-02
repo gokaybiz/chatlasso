@@ -39,7 +39,12 @@ export class WhatsAppAttribution {
         reserved.add(label); identities.set(key, label)
       }
     }
-    return rows.map(m => ({ ...m, speaker: bases.get(publicName(m))!.get(identity(m))! }))
+    return rows.map(m => {
+      const speaker = bases.get(publicName(m))!.get(identity(m))!
+      // Use the same public name in report rows, source citations and clarification choices.
+      // Independently numbering duplicate names in rank order could give "(1)" to the other person.
+      return { ...m, speaker, ...(m.speakerName ? { speakerName: speaker } : {}) }
+    })
   }
 
   outgoing(chat: string, text: string) {

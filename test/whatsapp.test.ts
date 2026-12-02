@@ -14,6 +14,7 @@ import {
 import { runBot, type ChatMessage } from "../src/core.js"
 import { makeWhatsAppDriver } from "../src/whatsapp.js"
 import { WhatsAppAttribution } from "../src/whatsapp/attribution.js"
+import { activityReport } from "../src/activity.js"
 import { messageFrom, participantTag } from "../src/whatsapp/messages.js"
 import { HistoryStore, readHistory } from "../src/whatsapp/history.js"
 import type { Socket } from "../src/whatsapp/socket.js"
@@ -345,6 +346,9 @@ test("public attribution never prints archive tags and does not merge colliding 
   const visible = attribution.window(rows)
   assert.deepEqual(visible.map(m => m.speaker), ["Sam (2)", "Sam (3)", "Sam (1)", "👤 (1)", "👤 (2)", "👤 (3)", "Sam (2)"])
   assert.deepEqual(visible.map(m => m.speakerKey), rows.map(m => m.speakerKey)); assert.equal(visible[3]!.speakerName, null)
+  const ranked = Effect.runSync(activityReport({ top: 3, topics: false }, [visible[0]!, visible[1]!, visible[1]!, visible[2]!], "en"))
+  assert.match(ranked, /1\. Sam \(3\): 2 \(50%\)/, "the top sender keeps the label on their cited originals")
+  assert.match(ranked, /Sam \(2\): 1/); assert.match(ranked, /Sam \(1\): 1/)
   assert.equal(attribution.outgoing(room, "Sam [AAAAAAAA] · dddddddd · commit [defaced0] · 12345678"), "Sam […] · … · commit [defaced0] · 12345678")
   assert.equal(attribution.outgoing("other", "commit aaaaaaaa"), "commit aaaaaaaa")
   assert.equal(attribution.outgoing(room, "Participant [abcd1234]"), "Participant […]")
