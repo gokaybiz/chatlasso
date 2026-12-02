@@ -2,11 +2,12 @@ import { Effect, Predicate } from "effect"
 import { resolve } from "node:path"
 import { pathToFileURL } from "node:url"
 import { makeCodexProvider } from "./codex.js"
-import { runBot, type ChatDriver, type SummaryProvider } from "./core.js"
+import { MAX_MESSAGES, runBot, type ChatDriver, type SummaryProvider } from "./core.js"
 
 export * from "./core.js"
 export * from "./codex.js"
 export * from "./model.js"
+export * from "./driver.js"
 
 const help = `Chat Summarizer — default driver: WhatsApp (Baileys)
   npm start -- --session-info  show the WhatsApp session path and credential-file presence (offline)
@@ -22,7 +23,7 @@ Use WHATSAPP_PAIRING_PHONE during setup for phone-code linking instead of QR (in
 State: ~/.chat-summarizer/account-default/; override the parent directory with CHAT_SUMMARIZER_STATE_DIR.
 CHAT_DEFAULT_LANGUAGE selects the fallback for help/empty history (e.g. tr); chat output uses the majority language.
 The only built-in model backend is Codex CLI (gpt-6-luna, medium reasoning by default; CODEX_MODEL and CODEX_BIN override it). Its read-only sandbox is not a guarantee of no tools. CHAT_MODEL_TRANSPORT is retained only to reject stale non-codex settings; custom model plugins are selected independently with CHAT_PROVIDER_MODULE.
-Commands in allowed groups: /help, /summarize 50 or 3 months, /ask 50 <question> or 1year <question>. Counts 1-900; UTC units: seconds, minutes, hours, days, weeks, months, years (compact or spaced). Time ranges search up to 5,000 available messages by default (CHAT_MAX_TIME_MESSAGES). No mention needed.`
+Commands in allowed groups: /help, /summarize 50 or 3 months, /ask 50 <question> or 1year <question>. Counts 1-${MAX_MESSAGES}; UTC units: seconds, minutes, hours, days, weeks, months, years (compact or spaced). Time ranges search up to ${MAX_MESSAGES} eligible messages by default (CHAT_MAX_TIME_MESSAGES may lower this cap). No mention needed.`
 
 function isDriver(value: unknown): value is ChatDriver {
   return Predicate.isObject(value) && Predicate.isFunction(value.run) && Predicate.isFunction(value.history) &&
@@ -105,8 +106,8 @@ export async function main(args = process.argv.slice(2)): Promise<void> {
       } else {
         const timeLimit = process.env.CHAT_MAX_TIME_MESSAGES
         const maxMonthMessages = timeLimit === undefined ? undefined : Number(timeLimit)
-        if (timeLimit !== undefined && (!/^\d+$/.test(timeLimit) || !Number.isSafeInteger(maxMonthMessages) || !maxMonthMessages || maxMonthMessages >= Number.MAX_SAFE_INTEGER)) {
-          throw new Error("CHAT_MAX_TIME_MESSAGES must be a positive decimal integer below Number.MAX_SAFE_INTEGER.")
+        if (timeLimit !== undefined && (!/^\d+$/.test(timeLimit) || !Number.isSafeInteger(maxMonthMessages) || !maxMonthMessages || maxMonthMessages > MAX_MESSAGES)) {
+          throw new Error(`CHAT_MAX_TIME_MESSAGES must be a positive decimal integer no greater than ${MAX_MESSAGES}.`)
         }
         await Effect.runPromise(runBot(driver, await selectProvider(), { defaultLanguage: process.env.CHAT_DEFAULT_LANGUAGE, maxMonthMessages }), { signal: stop.signal })
       }

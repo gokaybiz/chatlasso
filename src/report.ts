@@ -1,5 +1,6 @@
 import { DateTime } from "effect"
 import type { Summary } from "./core.js"
+import { replyText } from "./reply-text.js"
 import { uiLanguage, type UiLanguage } from "./language.js"
 
 export interface SummaryReport {
@@ -9,6 +10,8 @@ export interface SummaryReport {
     { readonly kind: "time"; readonly since: number; readonly before: number }
   readonly included: number
   readonly coverage: { readonly complete: boolean; readonly note: string }
+  /** Present when older eligible rows were not searched due to the configured rolling-window cap. */
+  readonly truncated?: { readonly limit: number }
   readonly summary: Summary | null
 }
 
@@ -36,7 +39,8 @@ export function renderSummary(report: SummaryReport, style: Style = plainStyle):
   const utc = (t: number) => DateTime.formatIso(DateTime.makeUnsafe(t))
   const scope = w.kind === "count" ? `${report.included}/${w.requestedCount}` : `${report.included} · ${utc(w.since)} → ${utc(w.before)}`
   const lines = [style.heading(l.title), style.detail(`${l.included}: ${scope}`)]
-  if (!report.coverage.complete) lines.push(style.detail(l.partial))
+  if (report.truncated) lines.push(style.detail(replyText(report.language).limitedHistory(report.truncated.limit)))
+  else if (!report.coverage.complete) lines.push(style.detail(l.partial))
   const s = report.summary
   if (!s) return [...lines, l.empty].join("\n")
   const section = (name: string, rows: string[]) => { if (rows.length) lines.push("", style.heading(name), ...rows) }

@@ -11,6 +11,7 @@
     "./core": "./dist/core.js",
     "./codex": "./dist/codex.js",
     "./model": "./dist/model.js",
+    "./driver": "./dist/driver.js",
     "./whatsapp": "./dist/whatsapp.js"
   },
   "scripts": {

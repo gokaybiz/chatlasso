@@ -415,10 +415,10 @@ test("month pagination seeds from request, stops at lower bound; unknown respons
   const other=new HistoryStore(root,"3333@s.whatsapp.net");try { assert.deepEqual(other.select(request,{limit:5}),[]) }finally {other.close()}
 })
 
-test("count backfill reaches 900 records within eight bounded pages", async t => {
+test("count backfill reaches 3,000 records within 24 bounded pages", async t => {
   const { root } = await profile(t)
   const store = new HistoryStore(root, me.id); t.after(() => store.close())
-  const rawCommand = mention("count-900", 2000), request = messageFrom(rawCommand, me, false)!, { sock, ev } = fakeSocket(me)
+  const rawCommand = mention("count-3000", 10_000), request = messageFrom(rawCommand, me, false)!, { sock, ev } = fakeSocket(me)
   ev.on("messaging-history.set", (e: { messages: WAMessage[] }) => e.messages.forEach(m => store.remember(messageFrom(m, me, true)!)))
   let pages = 0
   sock.fetchMessageHistory = async (count, _key, timestamp) => {
@@ -427,9 +427,9 @@ test("count backfill reaches 900 records within eight bounded pages", async t =>
     sync(ev, Array.from({ length: count }, (_, i) => raw(`count-${pages}-${i}`, before - i - 1, "fixture")), id)
     return id
   }
-  const page = await readHistory(store, sock, request, rawCommand.key, { limit: 900 }, new AbortController().signal, 1000)
-  assert.equal(pages, 8)
-  assert.equal(page.messages.length, 900)
+  const page = await readHistory(store, sock, request, rawCommand.key, { limit: 3000 }, new AbortController().signal, 1000)
+  assert.equal(pages, 24)
+  assert.equal(page.messages.length, 3000)
   assert.equal(page.complete, false)
 })
 

@@ -1,5 +1,6 @@
 import { DateTime } from "effect"
 
+export const MAX_MESSAGES = 3_000
 const units = ["seconds", "minutes", "hours", "days", "weeks", "months", "years"] as const
 type Unit = typeof units[number]
 type TimeWindow = { readonly kind: "time"; readonly amount: number; readonly unit: Unit }
@@ -16,7 +17,7 @@ export function parseWindow(input: string, maxCount: number): { window: MessageW
   const candidate = (suffix || /^\S+/.exec(rest)?.[0] || "").toLowerCase()
   const unit = units.find(u => candidate === u || candidate === u.slice(0, -1))
   if (unit) return { window: { kind: "time", amount, unit }, rest: suffix ? rest : rest.slice(candidate.length).trimStart() }
-  if (!suffix && amount <= maxCount) return { window: { kind: "count", count: amount }, rest }
+  if (!suffix && amount <= Math.min(maxCount, MAX_MESSAGES)) return { window: { kind: "count", count: amount }, rest }
 }
 
 /** Calendar arithmetic on the message's UTC instant, never on a worker's current clock. */

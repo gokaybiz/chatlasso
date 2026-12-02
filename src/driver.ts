@@ -1,0 +1,106 @@
+import { Effect } from "effect"
+import type { ChatDriver, ChatMessage, HistoryPage, HistoryQuery } from "./core.js"
+import { MAX_MESSAGES } from "./windows.js"
+
+export type NormalizedChatMessage = Omit<ChatMessage, "threadId" | "mentionsSelf"> & {
+  readonly threadId?: string
+  readonly mentionsSelf?: boolean
+}
+export type ChatHistory<Native> =
+  | { readonly kind: "platform"; readonly read: (native: Native, request: ChatMessage, query: HistoryQuery) => Effect.Effect<HistoryPage, Error> }
+  | { readonly kind: "observed"; readonly capacity?: number }
+  | { readonly kind: "none" }
+export type ChatDelivery<Native> =
+  | { readonly kind: "native"; readonly reply: (native: Native, text: string, request: ChatMessage) => Effect.Effect<void, Error> }
+  | { readonly kind: "text"; readonly send: (destination: Pick<ChatMessage, "chatId" | "threadId">, text: string) => Effect.Effect<void, Error> }
+
+export interface ChatDriverOptions<Native> extends Pick<ChatDriver, "setup" | "listChats" | "listenOnly" | "formatSummary"> {
+  readonly allowedChats: readonly string[]
+  /** Stop emitting and release the subscription on interruption. */
+  readonly subscribe: (emit: (event: Native) => void) => Effect.Effect<void, Error>
+  /** Pure projection of SDK metadata. It is also used to recheck the native handle before I/O. */
+  readonly normalize: (event: Native) => NormalizedChatMessage | undefined
+  readonly history: ChatHistory<Native>
+  readonly delivery: ChatDelivery<Native>
+}
+
+const invalid = () => Effect.fail(new Error("Chat request was not admitted by this driver"))
+const keyOf = (m: ChatMessage) => JSON.stringify([m.chatId, m.threadId, m.id])
+const before = (a: ChatMessage, b: ChatMessage) => a.timestamp < b.timestamp ||
+  (a.timestamp === b.timestamp && a.sequence !== undefined && b.sequence !== undefined && a.sequence < b.sequence)
+
+function scopeHistory(rows: Iterable<ChatMessage>, request: ChatMessage, query: HistoryQuery) {
+  const unique = new Map<string, ChatMessage>()
+  for (const m of rows) {
+    if (m.isDirect === false && m.fromSelf === false && m.selfOrigin === undefined && m.chatId === request.chatId && m.threadId === request.threadId &&
+      m.id !== request.id && typeof m.text === "string" && m.text.trim() && before(m, request) && (query.since === undefined || m.timestamp >= query.since)) unique.set(m.id, m)
+  }
+  return [...unique.values()].sort((a, b) => a.timestamp - b.timestamp || (a.sequence ?? 0) - (b.sequence ?? 0)).slice(-query.limit)
+}
+
+/** Platform-specific authentication, raw events, and I/O remain inside the adapter. */
+export function makeChatDriver<Native>(options: ChatDriverOptions<Native>): ChatDriver {
+  const { allowedChats, subscribe, normalize, history, delivery, ...lifecycle } = options
+  const allowed = new Set(allowedChats)
+  const handles = new WeakMap<ChatMessage, Native>()
+  const observed = new Map<string, ChatMessage>()
+  let arrival = 0
+  // One extra retained row can disclose a truncated rolling window without sending it to the model.
+  const capacity = history.kind === "observed" ? history.capacity ?? MAX_MESSAGES + 1 : 0
+  if (history.kind === "observed" && !(Number.isSafeInteger(capacity) && capacity > 0)) throw new RangeError("Observed history capacity must be a positive safe integer")
+
+  function admitted(event: Native) {
+    let m: NormalizedChatMessage | undefined
+    try { m = normalize(event) } catch { return }
+    // JS plugins must supply the provenance too: a missing direct/self/replay flag is not an authorized peer.
+    if (!m || m.isDirect !== false || typeof m.historical !== "boolean" || !allowed.has(m.chatId) || typeof m.chatId !== "string" || !m.chatId || typeof m.id !== "string" || !m.id ||
+      (m.threadId !== undefined && (typeof m.threadId !== "string" || !m.threadId)) || (m.speakerName != null && typeof m.speakerName !== "string") ||
+      (m.commandText !== undefined && typeof m.commandText !== "string") || typeof m.text !== "string" || typeof m.speaker !== "string" || !Number.isSafeInteger(m.timestamp) ||
+      (m.sequence !== undefined && !Number.isSafeInteger(m.sequence))) return
+    if (!(m.fromSelf === false && m.selfOrigin === undefined) && !(m.fromSelf === true && m.selfOrigin === "operator")) return
+    return m
+  }
+  function sameNativeTarget(event: Native, request: ChatMessage) {
+    const m = admitted(event)
+    return m !== undefined && m.chatId === request.chatId && (m.threadId ?? m.chatId) === request.threadId &&
+      m.id === request.id && m.timestamp === request.timestamp && m.fromSelf === request.fromSelf && m.historical === request.historical
+  }
+  return {
+    ...lifecycle,
+    run: emit => !allowed.size || allowed.has("*") ? Effect.fail(new Error("An explicit list of allowed groups is required")) : subscribe(event => {
+      const m = admitted(event)
+      if (!m) return
+      // Only normalized scalar fields cross the boundary; never put native SDK objects in observed history.
+      const { chatId, id, timestamp, speaker, speakerName, text, fromSelf, selfOrigin, historical, commandText } = m
+      const sequence = m.sequence ?? arrival + 1
+      if (!Number.isSafeInteger(sequence)) return
+      arrival = Math.max(arrival, sequence)
+      const message: ChatMessage = Object.freeze({ chatId, threadId: m.threadId ?? chatId, id, timestamp, sequence, speaker, speakerName,
+        text, fromSelf, selfOrigin, historical, isDirect: false, mentionsSelf: m.mentionsSelf === true, commandText })
+      const command = (message.mentionsSelf ? commandText ?? text : text).trimStart()
+      if (history.kind === "observed" && !fromSelf && text.trim() && !/^\/(?:ask|summarize|help)(?:\s|$)/i.test(command)) {
+        const key = keyOf(message)
+        if (!observed.has(key)) {
+          // Separate snapshot: keeping a receipt key in the cache would also keep its native event alive.
+          observed.set(key, Object.freeze({ ...message }))
+          if (observed.size > capacity) observed.delete(observed.keys().next().value!)
+        }
+      }
+      handles.set(message, event); emit(message)
+    }),
+    history: (request, query) => Effect.suspend((): Effect.Effect<HistoryPage, Error> => {
+      if (!handles.has(request) || !Number.isSafeInteger(query.limit) || query.limit < 1) return invalid()
+      if (history.kind === "none") return Effect.succeed({ messages: [], complete: false })
+      if (history.kind === "observed") return Effect.succeed({ messages: scopeHistory(observed.values(), request, query), complete: false })
+      const native = handles.get(request)!
+      if (!sameNativeTarget(native, request)) return invalid()
+      return history.read(native, request, query).pipe(Effect.map(page => ({ ...page, messages: scopeHistory(page.messages, request, query) })))
+    }),
+    reply: (request, text) => Effect.suspend(() => {
+      if (!handles.has(request)) return invalid()
+      if (delivery.kind === "text") return delivery.send({ chatId: request.chatId, threadId: request.threadId }, text)
+      const native = handles.get(request)!
+      return sameNativeTarget(native, request) ? delivery.reply(native, text, request) : invalid()
+    })
+  }
+}

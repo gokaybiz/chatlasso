@@ -1,7 +1,7 @@
 import { Cause, DateTime, Effect, Option, Queue, Schema, Stream } from "effect"
 import { matchParticipants } from "./participants.js"
 import { summarizeRecords } from "./summary-batches.js"
-import { largerWindow, parseWindow, timeSince, type MessageWindow } from "./windows.js"
+import { largerWindow, MAX_MESSAGES, parseWindow, timeSince, type MessageWindow } from "./windows.js"
 import { answerQuestion, MAX_QUESTION_CHARS, type Answer, type AnswerInput, type AnswerVerification, type EvidenceSelection } from "./questions.js"
 import { languageCode, questionLanguage, selectLanguage, type LanguageContext } from "./language.js"
 export type { ParticipantHint } from "./participants.js"
@@ -10,6 +10,7 @@ import { renderSummary, type SummaryReport } from "./report.js"
 import { replyText, usageText } from "./reply-text.js"
 export type { SummaryReport } from "./report.js"
 export { AnswerSchema, type Answer, type AnswerInput, type AnswerVerification, type EvidenceSelection } from "./questions.js"
+export { MAX_MESSAGES } from "./windows.js"
 
 export const SummarySchema = Schema.Struct({
   participants: Schema.Array(Schema.Struct({ speaker: Schema.String, contributions: Schema.Array(Schema.String) })),
@@ -135,7 +136,6 @@ const report = Effect.fn("ChatSummarizer.report")(function*(
   const language = selectLanguage(eligible.map(item => item.text), fallback), context = { language }
   const ui = replyText(language)
   const timeTruncated = since !== undefined && unique.size > monthMax
-  if (timeTruncated && command.kind === "summary") return ui.summaryTooLarge
   const records = eligible.map(({ timestamp, speaker, text }) => ({ time: DateTime.formatIso(DateTime.makeUnsafe(timestamp)), speaker, text }))
   if (command.kind === "ask") {
     const participants = matchParticipants(command.question, eligible)
@@ -155,7 +155,9 @@ const report = Effect.fn("ChatSummarizer.report")(function*(
   const format = (summary: Summary | null) => Effect.try(() => {
     const report: SummaryReport = {
       language, window: selectedWindow.kind === "count" ? { kind: "count", requestedCount: limit, before } : { kind: "time", before, since: since! },
-      included: eligible.length, coverage: { complete: page.complete, note: page.coverage ?? (page.complete ? "" : "Only available history was included.") }, summary
+      included: eligible.length, coverage: { complete: page.complete && !timeTruncated,
+        note: timeTruncated ? ui.limitedHistory(eligible.length) : page.coverage ?? (page.complete ? "" : "Only available history was included.") },
+      ...(timeTruncated ? { truncated: { limit: monthMax } } : {}), summary
     }
     const result = driver.formatSummary ? driver.formatSummary(report) : renderSummary(report)
     if (typeof result !== "string" || !result.trim()) throw new Error("Empty summary format")
@@ -170,11 +172,11 @@ const report = Effect.fn("ChatSummarizer.report")(function*(
 export const runBot = Effect.fn("ChatSummarizer.run")(function*(driver: ChatDriver, provider: SummaryProvider, options: BotOptions = {}) {
   const defaultLanguage = languageCode(options.defaultLanguage ?? "en")
   if (!defaultLanguage) return yield* Effect.fail(new Error("Expected a language code such as en or tr"))
-  const max = options.maxMessages ?? 900
-  const monthMax = options.maxMonthMessages ?? 5_000
+  const max = options.maxMessages ?? MAX_MESSAGES
+  const monthMax = options.maxMonthMessages ?? MAX_MESSAGES
   const maxChars = options.maxTranscriptChars ?? 60_000
-  if (!Number.isSafeInteger(max) || max < 1 || max >= Number.MAX_SAFE_INTEGER || !Number.isSafeInteger(monthMax) || monthMax < 1 || monthMax >= Number.MAX_SAFE_INTEGER || !Number.isSafeInteger(maxChars) || maxChars < 3) {
-    return yield* Effect.fail(new Error("Bot limits must be positive safe integers"))
+  if (!Number.isSafeInteger(max) || max < 1 || max > MAX_MESSAGES || !Number.isSafeInteger(monthMax) || monthMax < 1 || monthMax > MAX_MESSAGES || !Number.isSafeInteger(maxChars) || maxChars < 3) {
+    return yield* Effect.fail(new Error(`Message limits must be between 1 and ${MAX_MESSAGES}; transcript limit must be at least 3`))
   }
   const jobs = yield* Queue.make<Job, Cause.Done>({ capacity: 32, strategy: "dropping" })
   const seen = new Set<string>()

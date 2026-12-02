@@ -1,0 +1,139 @@
+import { test } from "node:test"
+import assert from "node:assert/strict"
+import { Effect } from "effect"
+import { makeChatDriver } from "../src/driver.js"
+import type { ChatMessage } from "../src/core.js"
+
+type Event = { id: string; room: string; thread?: string; text: string; timestamp: number; self?: boolean; direct?: boolean }
+const event = (id: string, text: string, extra: Partial<Event> = {}): Event => ({ id, room: "#ok", thread: undefined,
+  text, timestamp: Number(id) || 1, ...extra })
+const normalize = (raw: Event) => ({ chatId: raw.room, ...(raw.thread ? { threadId: raw.thread } : {}), id: raw.id,
+  timestamp: raw.timestamp, speaker: raw.self ? "operator" : "peer", text: raw.text,
+  fromSelf: raw.self ?? false, ...(raw.self ? { selfOrigin: "operator" as const } : {}), isDirect: raw.direct ?? false, historical: false })
+test("observed text profile defaults to channel thread, scopes and bounds process-local history, and sends plain text", async () => {
+  const messages: Event[] = [event("1", "older"), event("2", "later"), event("3", "/help")]
+  let destination: unknown
+  const driver = makeChatDriver<Event>({ allowedChats: ["#ok"], subscribe: emit => Effect.sync(() => messages.forEach(emit)), normalize,
+    history: { kind: "observed", capacity: 2 }, delivery: { kind: "text", send: (where, text) => Effect.sync(() => { destination = [where, text] }) } })
+  const emitted: ChatMessage[] = []
+  await Effect.runPromise(driver.run(message => emitted.push(message)))
+  assert.equal(emitted[2]?.threadId, "#ok")
+  const page = await Effect.runPromise(driver.history(emitted[2]!, { limit: 5 }))
+  assert.equal(page.complete, false)
+  assert.deepEqual(page.messages.map(row => row.id), ["1", "2"]) // the command doesn't evict evidence
+  assert.equal(Reflect.set(emitted[2]!, "chatId", "#private"), false)
+  await Effect.runPromise(driver.reply(emitted[2]!, "reply"))
+  assert.deepEqual(destination, [{ chatId: "#ok", threadId: "#ok" }, "reply"])
+  await assert.rejects(Effect.runPromise(driver.reply({ ...emitted[2]! }, "forged")), /not admitted/)
+  await assert.rejects(Effect.runPromise(driver.history({ ...emitted[2]!, chatId: "#private" }, { limit: 1 })), /not admitted/)
+})
+
+test("observed feeds without platform sequences retain same-timestamp arrival order", async () => {
+  const messages = [event("a", "first", { timestamp: 500 }), event("b", "second", { timestamp: 500 }), event("c", "/help", { timestamp: 500 })]
+  const driver = makeChatDriver<Event>({ allowedChats: ["#ok"], subscribe: emit => Effect.sync(() => messages.forEach(emit)), normalize,
+    history: { kind: "observed", capacity: 10 }, delivery: { kind: "text", send: () => Effect.succeed(undefined) } })
+  const emitted: ChatMessage[] = []
+  await Effect.runPromise(driver.run(message => emitted.push(message)))
+  assert.ok(emitted[0]!.sequence! < emitted[1]!.sequence! && emitted[1]!.sequence! < emitted[2]!.sequence!)
+  const page = await Effect.runPromise(driver.history(emitted[2]!, { limit: 10 }))
+  assert.deepEqual(page.messages.map(message => message.id), ["a", "b"])
+})
+
+test("none history remains explicitly incomplete and never fetches a made-up archive", async () => {
+  const source = event("1", "/help")
+  const driver = makeChatDriver<Event>({ allowedChats: ["#ok"], subscribe: emit => Effect.sync(() => emit(source)), normalize,
+    history: { kind: "none" }, delivery: { kind: "native", reply: () => Effect.succeed(undefined) } })
+  const emitted: ChatMessage[] = []
+  await Effect.runPromise(driver.run(message => emitted.push(message)))
+  const page = await Effect.runPromise(driver.history(emitted[0]!, { limit: 10 }))
+  assert.equal(page.complete, false)
+  assert.deepEqual(page.messages, [])
+})
+
+test("native history and reply use the exact admitted raw event; authorization and provenance fail closed", async () => {
+  const command = event("9", "/help", { thread: "thread-9" })
+  const unlisted = event("10", "secret", { room: "#no" })
+  const dms = event("11", "private", { direct: true })
+  const unknownSelf = event("12", "unverified", { self: true })
+  const readKeys: Event[] = [], replyKeys: Event[] = []
+  const driver = makeChatDriver<Event>({ allowedChats: ["#ok"], subscribe: emit => Effect.sync(() => [command, unlisted, dms, unknownSelf].forEach(emit)),
+    normalize: raw => raw.id === "12" ? { ...normalize(raw), selfOrigin: undefined } : normalize(raw),
+    history: { kind: "platform", read: (raw, request, query) => Effect.sync(() => {
+      readKeys.push(raw); assert.equal(request.threadId, "thread-9"); assert.equal(query.limit, 2)
+      return { complete: true, messages: [] }
+    }) },
+    delivery: { kind: "native", reply: (raw, text) => Effect.sync(() => { replyKeys.push(raw); assert.equal(text, "quoted") }) } })
+  const emitted: ChatMessage[] = []
+  await Effect.runPromise(driver.run(message => emitted.push(message)))
+  assert.deepEqual(emitted.map(message => message.id), ["9"])
+  await Effect.runPromise(driver.history(emitted[0]!, { limit: 2 }))
+  await Effect.runPromise(driver.reply(emitted[0]!, "quoted"))
+  assert.equal(readKeys[0], command)
+  assert.equal(replyKeys[0], command)
+  await assert.rejects(Effect.runPromise(driver.reply({ ...emitted[0]!, id: "forged" }, "no")), /not admitted/)
+})
+
+test("a reused native event cannot redirect a pending SDK reply or history read", async () => {
+  const line = event("1", "/help", { thread: "blue" }); let calls = 0
+  const driver = makeChatDriver<Event>({ allowedChats: ["#ok", "#other"], normalize, subscribe: emit => Effect.sync(() => emit(line)),
+    history: { kind: "platform", read: () => Effect.sync(() => { calls++; return { messages: [], complete: true } }) },
+    delivery: { kind: "native", reply: () => Effect.sync(() => { calls++ }) } })
+  const messages: ChatMessage[] = []
+  await Effect.runPromise(driver.run(m => messages.push(m)))
+  const send = driver.reply(messages[0]!, "one"), read = driver.history(messages[0]!, { limit: 1 })
+  line.room = "#other"
+  await assert.rejects(Effect.runPromise(send), /not admitted/)
+  line.room = "#ok"; line.thread = "red"
+  await assert.rejects(Effect.runPromise(read), /not admitted/)
+  assert.equal(calls, 0)
+})
+
+test("a full observed cache retains 3,000 eligible rows for the triggering command", async () => {
+  const driver = makeChatDriver<Event>({ allowedChats: ["#ok"], normalize, subscribe: emit => Effect.sync(() => {
+    emit(event("old", "evict", { timestamp: 0 }))
+    for (let i = 1; i <= 3_000; i++) emit(event(String(i), "Meeting note"))
+    emit(event("3001", "/ask 3000 why?")); emit(event("1", "replayed copy"))
+  }), history: { kind: "observed", capacity: 3_000 }, delivery: { kind: "text", send: () => Effect.void } })
+  let command!: ChatMessage
+  await Effect.runPromise(driver.run(m => { if (m.id === "3001") command = m }))
+  const page = await Effect.runPromise(driver.history(command, { limit: 3_000 }))
+  assert.equal(page.complete, false); assert.equal(page.messages.length, 3_000)
+  assert.equal(page.messages[0]?.id, "1"); assert.equal(page.messages[0]?.text, "Meeting note"); assert.equal(page.messages.at(-1)?.id, "3000")
+})
+
+test("interruption releases native subscription and a rejected delivery is never retried or downgraded", async () => {
+  const stop = new AbortController(); let subscribed = 0, released = 0, sends = 0
+  const driver = makeChatDriver<string>({ allowedChats: ["#ok"],
+    subscribe: () => Effect.scoped(Effect.acquireRelease(Effect.sync(() => { subscribed++ }), () => Effect.sync(() => { released++ }))
+      .pipe(Effect.flatMap(() => Effect.never))),
+    normalize: () => undefined, history: { kind: "none" },
+    delivery: { kind: "text", send: () => Effect.sync(() => { sends++; throw new Error("offline") }) }
+  })
+  const running = Effect.runPromise(driver.run(() => {}), { signal: stop.signal })
+  const rejected = assert.rejects(running)
+  await new Promise(resolve => setImmediate(resolve))
+  stop.abort()
+  await rejected
+  assert.equal(subscribed, 1); assert.equal(released, 1)
+
+  const request = event("22", "/help")
+  const ready = makeChatDriver<Event>({ allowedChats: ["#ok"], subscribe: emit => Effect.sync(() => emit(request)), normalize,
+    history: { kind: "none" }, delivery: { kind: "text", send: () => Effect.sync(() => { sends++; throw new Error("offline") }) } })
+  const emitted: ChatMessage[] = []
+  await Effect.runPromise(ready.run(message => emitted.push(message)))
+  await assert.rejects(Effect.runPromise(ready.reply(emitted[0]!, "one attempt")), /offline/)
+  assert.equal(sends, 1)
+})
+
+test("replayed commands may be normalized but are left for core to ignore; observed cache excludes operator and bot text", async () => {
+  const inputs = [event("1", "replayed", { timestamp: 1 }), event("2", "operator", { self: true }),
+    event("3", "bot", { self: true })]
+  const driver = makeChatDriver<Event>({ allowedChats: ["#ok"], subscribe: emit => Effect.sync(() => inputs.forEach(emit)),
+    normalize: raw => ({ ...normalize(raw), historical: raw.id === "1", selfOrigin: raw.id === "3" ? "bot" : raw.self ? "operator" : undefined }),
+    history: { kind: "observed", capacity: 10 }, delivery: { kind: "text", send: () => Effect.succeed(undefined) } })
+  const emitted: ChatMessage[] = []
+  await Effect.runPromise(driver.run(message => emitted.push(message)))
+  assert.deepEqual(emitted.map(message => message.id), ["1", "2"])
+  const page = await Effect.runPromise(driver.history(emitted[1]!, { limit: 10 }))
+  assert.deepEqual(page.messages.map(message => message.id), ["1"])
+})

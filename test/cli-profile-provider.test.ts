@@ -76,6 +76,7 @@ test("CLI accepts a provider independently of its driver and never loads provide
   await writeFile(invalid.CHAT_PROVIDER_MODULE, "export default { summarize() {}, selectEvidence: true }")
   await assert.rejects(cli(cwd, [], invalid), { code: 1, stderr: /SummaryProvider/ })
   await assert.rejects(cli(cwd, [], { ...env, CHAT_MAX_TIME_MESSAGES: "no-limit" }), { code: 1, stderr: /CHAT_MAX_TIME_MESSAGES/ })
+  await assert.rejects(cli(cwd, [], { ...env, CHAT_MAX_TIME_MESSAGES: "3001" }), { code: 1, stderr: /no greater than 3000/ })
   const result = await cli(cwd, ["setup"], { ...invalid, CHAT_PROVIDER_MODULE: "./not-installed.mjs", CHAT_MODEL_TRANSPORT: "responses" })
   assert.match(result.stdout, /does not require interactive setup/)
   const help = await cli(cwd, ["--help"], { CHAT_MODEL_TRANSPORT: "responses" })

@@ -41,12 +41,12 @@ Baileys is an unofficial WhatsApp Web client. Use an account and conversations y
 | Command | What it does |
 | --- | --- |
 | `/help` | Replies with examples. It doesn't request chat history or call the model. |
-| `/ask 50 neden ayse gruptan ayrildi` | Ask a question about the last 50 eligible messages. Counts range from 1 to 900 by default. |
-| `/summarize 50` | Up to the last 50 eligible messages before the command, in the same conversation and thread. Counts range from 1 to 900 by default. |
+| `/ask 50 neden ayse gruptan ayrildi` | Ask a question about the last 50 eligible messages. Counts range from 1 to 3,000 by default. |
+| `/summarize 50` | Up to the last 50 eligible messages before the command, in the same conversation and thread. Counts range from 1 to 3,000 by default. |
 | `/summarize 3 months` or `/summarize 3months` | Select a rolling UTC range ending at the command. Units: seconds, minutes, hours, days, weeks, months, years. Calendar months and years clamp to the last valid day (March 31 at noon minus 1 month is February 28/29 at noon). |
 | `/ask 1year Ne oldu?` | Ask about a rolling UTC range; only `Ne oldu?` is sent as the question. |
 
-Time ranges accept one positive integer and singular/plural unit, compact or separated. Their independent default ceiling is 5,000 messages. `/ask 3 months` without a question is invalid; ordinary question words such as `/ask 3 monthly plans?` remain question text.
+Time ranges accept one positive integer and singular/plural unit, compact or separated. Their independent default ceiling is 3,000 eligible messages (and can be lowered with `CHAT_MAX_TIME_MESSAGES`). `/ask 3 months` without a question is invalid; ordinary question words such as `/ask 3 monthly plans?` remain question text.
 
 The reply language is selected once from eligible original messages before batching: each classifiable message gets one vote, regardless of length or batch. Ties prefer the question or fallback language if tied, then the earliest tied language. With no useful evidence, `/ask` uses the detectable question language; other replies use `CHAT_DEFAULT_LANGUAGE` (English by default). For example, `CHAT_DEFAULT_LANGUAGE=tr` gives Turkish help and empty-window notices without fetching history to translate them. Short or mixed messages can be misclassified; URL-only and command messages do not vote. Language detection runs locally with tinyld; UI status phrases are localized in English, Turkish, Swedish and Spanish. For language tags without translated UI phrases, the report uses a language-neutral layout rather than English headings. Source quotes in Q&A remain verbatim.
 
@@ -54,7 +54,7 @@ The reply language is selected once from eligible original messages before batch
 
 Messages go to the provider in chronological order. The triggering command, account-sent messages, and bot echoes are excluded from the transcript. The adapter reserves each bot reply's ID before sending, so even a reply that begins with a slash command cannot trigger itself on echo or restart. When several WhatsApp messages share a timestamp, already-observed messages are ordered by their local arrival sequence. The WhatsApp adapter handles text and media captions, not the contents of attachments. It excludes broadcast/status/newsletter traffic, view-once content and messages marked as disappearing.
 
-WhatsApp cannot guarantee a complete export. The driver combines synced and observed messages with older-history requests to the linked phone. It requests up to 128 messages per page, stopping at the count or date boundary, lack of progress, a 25-second retrieval budget, or the page limit (up to eight for counts; 40 for time ranges). Each page gets at most five seconds. The phone may return nothing. A summary reply reports how much was included and marks WhatsApp coverage as partial, even if the request returned 50 rows. For an empty summary window, `summary` is `null` and the model is not called. Time-range queries retain up to 5,000 available messages by default. `CHAT_MAX_TIME_MESSAGES` can raise the retained-row budget, but cannot exceed history the driver actually fetched. If a time-range window exceeds the retained budget, `/ask` searches the newest retained rows and explicitly reports that older in-range messages were not searched; increasing the time span cannot recover rows already truncated by that cap. Only `/summarize` retains its existing reject-on-over-budget behavior. Large transcripts are split at message boundaries into chronological batches of at most 60,000 characters; Codex combines their structured summaries into **one** reply. Summary requests can use at most 16 model calls including merges. `/ask` uses bounded selector calls plus one answer and one verification call, and only posts after complete successful checks. If one message is too long to scan or the relevant passages won't fit together for a verified answer, the bot says so instead of silently dropping evidence. Requests run one at a time; when the 32-command queue fills, additional commands are dropped. After changing code or `.env`, rebuild/restart the running checkout (`npm run build` then restart `npm start`) for new ask selection and row-budget settings to take effect.
+WhatsApp cannot guarantee a complete export. The driver combines synced and observed messages with older-history requests to the linked phone. It requests up to 128 messages per page, stopping at the count or date boundary, lack of progress, a 25-second retrieval budget, or the page limit (up to 24 pages for 3,000-message counts; 40 for time ranges). Each page gets at most five seconds. The phone may return nothing. A summary reply reports how much was included and marks WhatsApp coverage as partial, even if the request returned 50 rows. For an empty summary window, `summary` is `null` and the model is not called. Time-range queries inspect at most 3,000 eligible messages by default. `CHAT_MAX_TIME_MESSAGES` can lower that limit (1–3,000). If a time-range window exceeds the limit, both commands search the newest eligible rows and explicitly report that older in-range messages were not searched. Summary maps and merges get up to 16 model calls through 1,000 records, scaled to at most 48 at 3,000; all batches must succeed before a reply is posted. `/ask` uses bounded selector calls plus one answer and one verification call, and only posts after complete successful checks. If one message is too long to scan or the relevant passages won't fit together for a verified answer, the bot says so instead of silently dropping evidence. Requests run one at a time; when the 32-command queue fills, additional commands are dropped. After changing code or `.env`, rebuild/restart the running checkout (`npm run build` then restart `npm start`) for new ask selection and row-budget settings to take effect.
 
 Example WhatsApp reply (abbreviated, fictional conversation):
 
@@ -78,7 +78,22 @@ The report includes the actual number of eligible messages used and indicates pa
 
 ## Write a driver for your client
 
-Copy [examples/feed.ts](examples/feed.ts) and replace its in-memory feed with your SDK. The file is a working driver, including a history query and a reply that identifies the thread and original message. **No Baileys imports or core edits are needed.** Default-export the driver from a trusted local module. For a compiled JavaScript driver:
+Use `makeChatDriver` from `chat-summarizer/driver`. Supply an allowlist, a subscription and a pure function that turns each native event into a message. Choose history and delivery independently; there are no per-platform flags.
+
+| Your client has… | Implement… |
+| --- | --- |
+| A history API or database | `history: { kind: "platform", read }`, scoped to the requesting chat and thread. |
+| Only messages observed since startup | `history: { kind: "observed" }`. This bounded RAM cache holds participant text, not bot commands, and always reports partial coverage. Its default fits a full 3,000-message search plus one overflow row. Use `{ kind: "none" }` to keep no history. |
+| Native replies | `delivery: { kind: "native", reply }`. The hook receives the original native event, reply text and frozen request. Use the request to route; use the native event to quote. The helper rechecks its identity before dispatch. If your SDK recycles handles during async I/O, capture the immutable reply reference before awaiting. |
+| Plain channel text | `delivery: { kind: "text", send }`. With no threads, the destination defaults to the channel. |
+
+See the [channel-only example](examples/channel-driver.ts) and the [threaded native-reply example](examples/threaded-driver.ts). Run either with the same offline model, without credentials:
+
+```sh
+CHAT_DRIVER_MODULE=./examples/channel-driver.ts CHAT_PROVIDER_MODULE=./examples/fixture-model.ts node --import tsx src/index.ts
+```
+
+You can also implement the existing low-level `ChatDriver` directly, as [examples/feed.ts](examples/feed.ts) does. WhatsApp uses that contract directly to manage its durable send receipts and linked-phone history. Neither approach requires a core change. Default-export the driver from a trusted module. For a compiled JavaScript driver:
 
 ```sh
 CHAT_DRIVER_MODULE=./my-driver.mjs npm start -- --setup  # optional, provided by the driver
