@@ -2,54 +2,71 @@ import { uiLanguage, type UiLanguage } from "./language.js"
 
 interface ReplyText {
   summaryTooLarge: string; summaryFailed: string; askTooLarge: string; askFailed: string; unsupported: string; refused: string
-  notFound(n: number): string; atLimit(n: number): string; moreTime: string; moreMessages: string
+  evidenceTooLarge: string; whichPerson(labels: readonly string[]): string; limitedHistory(n: number): string
+  notFound(n: number): string; atLimit(n: number): string; moreTime: string; moreMessages: string; incompleteHistory: string
 }
+
+// Display only short inline labels from this conversation; don't turn a display name into chat markup.
+const choices = (labels: readonly string[]) => labels.slice(0, 3).map(s => s.replace(/[\p{C}\s]+/gu, " ").replace(/[*_`~@]/gu, "").slice(0, 100)).join(" / ") + (labels.length > 3 ? " …" : "")
 
 const notices: Record<UiLanguage, ReplyText> = {
   en: {
     summaryTooLarge: "That window is too large to summarize safely. Try a smaller message count or time range.",
     summaryFailed: "I couldn't retrieve or summarize these messages. Check the service configuration and try again.",
     askTooLarge: "That question window is too large to check safely. Try /ask with a smaller count or shorter time range.",
+    evidenceTooLarge: "Too many relevant passages to compare in one answer. Ask about a more specific person, event or date.",
+    whichPerson: labels => `Which participant do you mean? Use one of these display names: ${choices(labels)}`,
+    limitedHistory: n => `Only the latest ${n} available messages in this period are in scope; older messages were not searched.`,
     askFailed: "I couldn't check these messages for an answer. Please try again.",
     unsupported: "Question answering is not supported by this summary provider.",
     refused: "I can’t perform actions outside this chat; I can only answer questions about the conversation.",
     notFound: n => `I couldn't find an answer in the ${n} available ${n === 1 ? "message" : "messages"} I checked.`,
-    atLimit: n => `The message limit (${n}) has been reached.`, moreTime: "Try a longer time range:", moreMessages: "Try a larger message count:"
+    atLimit: n => `The message limit (${n}) has been reached.`, moreTime: "Try a longer time range:", moreMessages: "Try a larger message count:", incompleteHistory: "Available chat history may be incomplete."
   },
   tr: {
     summaryTooLarge: "Bu aralık özetlenemeyecek kadar büyük. Daha az mesaj veya daha kısa bir süre deneyin.",
     summaryFailed: "Mesajları alamadım veya özetleyemedim. Ayarları kontrol edip tekrar deneyin.",
     askTooLarge: "Bu aralık tek seferde incelenemeyecek kadar büyük. /ask ile daha az mesaj veya daha kısa bir süre deneyin.",
+    evidenceTooLarge: "İlgili mesajlar tek bir yanıtta karşılaştırılamayacak kadar uzun. Soruda kişiyi, olayı veya tarihi biraz daha belirtir misiniz?",
+    whichPerson: labels => `Hangi katılımcıyı kastediyorsunuz? Aşağıdaki adlardan birini yazın: ${choices(labels)}`,
+    limitedHistory: n => `Bu aralıktaki son ${n} mesaj kapsamda; daha eski mesajlar aranmadı.`,
     askFailed: "Bu mesajlarda yanıtı kontrol edemedim. Lütfen tekrar deneyin.",
     unsupported: "Bu özet sağlayıcısı soru yanıtlamayı desteklemiyor.",
     refused: "Dosya açamam, komut çalıştıramam veya sohbet dışında işlem yapamam. Yalnızca konuşmada geçenleri yanıtlayabilirim.",
     notFound: n => `İncelediğim ${n} mesajda bu sorunun yanıtını bulamadım.`,
-    atLimit: n => `Mesaj sınırına (${n}) ulaşıldı.`, moreTime: "Daha geniş bir zaman aralığıyla tekrar deneyin:", moreMessages: "Daha fazla mesajla tekrar deneyin:"
+    atLimit: n => `Mesaj sınırına (${n}) ulaşıldı.`, moreTime: "Daha geniş bir zaman aralığıyla tekrar deneyin:", moreMessages: "Daha fazla mesajla tekrar deneyin:", incompleteHistory: "Erişilebilen sohbet geçmişi eksik olabilir."
   },
   sv: {
     summaryTooLarge: "Intervallet är för stort för att sammanfatta. Försök med färre meddelanden eller kortare tid.",
     summaryFailed: "Meddelandena kunde inte hämtas eller sammanfattas. Kontrollera inställningarna och försök igen.",
     askTooLarge: "Intervallet är för stort att granska. Försök med färre meddelanden eller en kortare tidsperiod.",
+    evidenceTooLarge: "För många relevanta avsnitt för ett enda svar. Precisera personen, händelsen eller datumet.",
+    whichPerson: labels => `Vilken deltagare menar du? Ange ett av dessa visningsnamn: ${choices(labels)}`,
+    limitedHistory: n => `Bara de senaste ${n} tillgängliga meddelandena inom perioden ingår; äldre meddelanden söktes inte igenom.`,
     askFailed: "Jag kunde inte söka efter svaret i meddelandena. Försök igen.",
     unsupported: "Den här sammanfattningstjänsten stöder inte frågor.",
     refused: "Jag kan inte utföra åtgärder utanför chatten. Jag kan bara svara på frågor om samtalet.",
     notFound: n => `Jag hittade inget svar i de ${n} meddelanden jag kontrollerade.`,
-    atLimit: n => `Meddelandegränsen (${n}) har nåtts.`, moreTime: "Försök med en längre tidsperiod:", moreMessages: "Försök med fler meddelanden:"
+    atLimit: n => `Meddelandegränsen (${n}) har nåtts.`, moreTime: "Försök med en längre tidsperiod:", moreMessages: "Försök med fler meddelanden:", incompleteHistory: "Den tillgängliga chatthistoriken kan vara ofullständig."
   },
   es: {
     summaryTooLarge: "El intervalo es demasiado grande para resumirlo. Prueba con menos mensajes o un periodo más corto.",
     summaryFailed: "No se pudieron obtener o resumir los mensajes. Revisa la configuración e inténtalo de nuevo.",
     askTooLarge: "El intervalo es demasiado grande para revisarlo. Prueba con menos mensajes o un periodo más corto.",
+    evidenceTooLarge: "Hay demasiados pasajes relevantes para compararlos en una respuesta. Especifica la persona, el hecho o la fecha.",
+    whichPerson: labels => `¿A qué participante te refieres? Indica uno de estos nombres: ${choices(labels)}`,
+    limitedHistory: n => `Solo se incluyen los últimos ${n} mensajes disponibles del periodo; no se buscaron los anteriores.`,
     askFailed: "No pude buscar la respuesta en estos mensajes. Inténtalo de nuevo.",
     unsupported: "Este proveedor de resúmenes no admite preguntas.",
     refused: "No puedo realizar acciones fuera del chat. Solo puedo responder a preguntas sobre la conversación.",
     notFound: n => `No encontré una respuesta en los ${n} mensajes que revisé.`,
-    atLimit: n => `Se alcanzó el límite de mensajes (${n}).`, moreTime: "Prueba con un periodo más amplio:", moreMessages: "Prueba con más mensajes:"
+    atLimit: n => `Se alcanzó el límite de mensajes (${n}).`, moreTime: "Prueba con un periodo más amplio:", moreMessages: "Prueba con más mensajes:", incompleteHistory: "El historial de chat disponible podría estar incompleto."
   }
 }
 const neutral: ReplyText = {
+  evidenceTooLarge: "🔎 💬↓ /ask", whichPerson: labels => `👤? ${choices(labels)}`, limitedHistory: n => `⚠ 🕒 ≤ ${n} 💬.`,
   summaryTooLarge: "⚠ 💬↓ /summarize", summaryFailed: "⚠ /summarize", askTooLarge: "⚠ 💬↓ /ask", askFailed: "⚠ /ask",
-  unsupported: "⛔ /ask", refused: "⛔ 🖥 · 💬 ✓", notFound: n => `🔎 ${n} 💬 → ∅`, atLimit: n => `≤ ${n} 💬`, moreTime: "↗ 🕒", moreMessages: "↗ 💬"
+  unsupported: "⛔ /ask", refused: "⛔ 🖥 · 💬 ✓", notFound: n => `🔎 ${n} 💬 → ∅`, atLimit: n => `≤ ${n} 💬`, moreTime: "↗ 🕒", moreMessages: "↗ 💬", incompleteHistory: "⚠ 💬 …"
 }
 export const replyText = (language: string): ReplyText => {
   const code = uiLanguage(language)

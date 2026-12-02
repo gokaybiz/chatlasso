@@ -4,6 +4,11 @@ import {
 } from "@whiskeysockets/baileys"
 import type { ChatMessage } from "../core.js"
 
+// Keep the established per-group tag for known senders, including existing SQLite rows.
+export const participantTag = (chat: string, jid: string) => tag(chat, jidNormalizedUser(jid))
+export const unlinkedTag = (chat: string, id: string) => tag(chat, "anonymous\0" + id)
+const tag = (chat: string, key: string) => createHash("sha256").update(chat + "\0" + key).digest("hex").slice(0, 8)
+
 export function messageFrom(raw: WAMessage, me: Contact, historical: boolean): ChatMessage | undefined {
   const { remoteJid: chatId, id, fromMe } = raw.key
   const isSelf = fromMe === true
@@ -23,11 +28,14 @@ export function messageFrom(raw: WAMessage, me: Contact, historical: boolean): C
   const selfTokens = new Set([...aliases].map(jid => "@" + jidDecode(jid)?.user))
   const commandText = mentionsSelf ? text.replace(/\S+/g, word => selfTokens.has(word) ? "" : word).trim() : undefined
   if (isSelf && !(commandText ?? text).trimStart().startsWith("/")) return
-  const sender = isSelf ? me.id : raw.key.participant ?? raw.participant ?? chatId
-  const tag = createHash("sha256").update(chatId + "\0" + jidNormalizedUser(sender)).digest("hex").slice(0, 8)
+  const participant = isSelf ? me.id : raw.key.participant ?? raw.participant
+  // A missing participant JID is not an identity: keep such records deliberately unlinked.
+  const senderTag = participant && jidDecode(participant)?.user && !isJidGroup(participant)
+    ? participantTag(chatId, participant) : unlinkedTag(chatId, id)
   return {
     chatId, threadId: chatId, id, timestamp, fromSelf: isSelf, historical, text,
-    speaker: (raw.pushName?.trim() || "Participant") + " [" + tag + "]",
+    speakerName: raw.pushName?.trim() || null,
+    speaker: (raw.pushName?.trim() || "Participant") + " [" + senderTag + "]",
     isDirect: false, mentionsSelf, commandText
   }
 }

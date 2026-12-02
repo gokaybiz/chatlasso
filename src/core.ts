@@ -1,13 +1,15 @@
 import { Cause, DateTime, Effect, Option, Queue, Schema, Stream } from "effect"
+import { matchParticipants } from "./participants.js"
 import { summarizeRecords } from "./summary-batches.js"
 import { largerWindow, parseWindow, timeSince, type MessageWindow } from "./windows.js"
-import { answerQuestion, MAX_QUESTION_CHARS, type Answer, type AnswerInput, type AnswerVerification } from "./questions.js"
+import { answerQuestion, MAX_QUESTION_CHARS, type Answer, type AnswerInput, type AnswerVerification, type EvidenceSelection } from "./questions.js"
 import { languageCode, questionLanguage, selectLanguage, type LanguageContext } from "./language.js"
+export type { ParticipantHint } from "./participants.js"
 export type { LanguageContext, ReplyLanguage } from "./language.js"
 import { renderSummary, type SummaryReport } from "./report.js"
 import { replyText, usageText } from "./reply-text.js"
 export type { SummaryReport } from "./report.js"
-export { AnswerSchema, type Answer, type AnswerInput, type AnswerVerification } from "./questions.js"
+export { AnswerSchema, type Answer, type AnswerInput, type AnswerVerification, type EvidenceSelection } from "./questions.js"
 
 export const SummarySchema = Schema.Struct({
   participants: Schema.Array(Schema.Struct({ speaker: Schema.String, contributions: Schema.Array(Schema.String) })),
@@ -26,7 +28,10 @@ export interface ChatMessage {
   readonly timestamp: number
   /** Optional per-chat tie-breaker when platform timestamps have coarse resolution. */
   readonly sequence?: number
+  /** Attribution label. Drivers can include a stable, conversation-local disambiguator; never a routing ID. */
   readonly speaker: string
+  /** Human name for matching questions. Null means unknown; legacy drivers default to their speaker label. */
+  readonly speakerName?: string | null
   readonly text: string
   readonly fromSelf: boolean
   /** Set "operator" only after the driver has ruled out its own automated sends by ID. */
@@ -69,6 +74,8 @@ export interface SummaryProvider {
   summarize(transcript: string, language?: LanguageContext): Effect.Effect<Summary, Error>
   /** Combine summaries of adjacent transcript batches. */
   merge?(summaries: readonly Summary[], language?: LanguageContext): Effect.Effect<Summary, Error>
+  /** Optional tool-free selection of original records for a bounded final answer. */
+  selectEvidence?(input: AnswerInput, language?: LanguageContext): Effect.Effect<EvidenceSelection, Error>
   /** Optional grounded answer over the exact supplied chronological records. */
   answer?(input: AnswerInput, language?: LanguageContext): Effect.Effect<Answer, Error>
   /** Certify that the cited messages directly support the proposed answer. Without this, only an exact whole-message quote can be posted. */
@@ -123,16 +130,27 @@ const report = Effect.fn("ChatSummarizer.report")(function*(
           message.sequence !== undefined && item.sequence < message.sequence)) || (since !== undefined && item.timestamp < since)) continue
     unique.set(item.id, item)
   }
-  const eligible = [...unique.values()].sort((a, b) => a.timestamp - b.timestamp || (a.sequence ?? 0) - (b.sequence ?? 0)).slice(-limit)
+  const eligibleLimit = selectedWindow.kind === "time" ? monthMax : limit
+  const eligible = [...unique.values()].sort((a, b) => a.timestamp - b.timestamp || (a.sequence ?? 0) - (b.sequence ?? 0)).slice(-eligibleLimit)
   const language = selectLanguage(eligible.map(item => item.text), fallback), context = { language }
   const ui = replyText(language)
-  if (since !== undefined && unique.size > monthMax) return command.kind === "ask" ? ui.askTooLarge : ui.summaryTooLarge
+  const timeTruncated = since !== undefined && unique.size > monthMax
+  if (timeTruncated && command.kind === "summary") return ui.summaryTooLarge
   const records = eligible.map(({ timestamp, speaker, text }) => ({ time: DateTime.formatIso(DateTime.makeUnsafe(timestamp)), speaker, text }))
-  if (command.kind === "ask") return yield* answerQuestion(
-    input => provider.answer!(input, context), { question: command.question, messages: records },
-    { kind: selectedWindow.kind, max, next: largerWindow(selectedWindow, max, anchor.value) }, maxChars, language,
-    provider.verifyAnswer ? check => provider.verifyAnswer!(check, context) : undefined
-  ).pipe(Effect.catch(() => Effect.succeed(ui.askFailed)))
+  if (command.kind === "ask") {
+    const participants = matchParticipants(command.question, eligible)
+    if (participants.ambiguous) return ui.whichPerson(participants.ambiguous)
+    const coverage = timeTruncated ? ui.limitedHistory(records.length) : !page.complete ? ui.incompleteHistory : ""
+    return yield* answerQuestion({
+      answer: input => provider.answer!(input, context),
+      verify: provider.verifyAnswer ? check => provider.verifyAnswer!(check, context) : undefined,
+      select: provider.selectEvidence ? input => provider.selectEvidence!(input, context) : undefined
+    }, { question: command.question, messages: records, ...(participants.hints.length ? { participantHints: participants.hints } : {}) },
+    { kind: selectedWindow.kind, max, next: timeTruncated ? undefined : largerWindow(selectedWindow, max, anchor.value) }, maxChars, language).pipe(
+      Effect.map(text => coverage && text !== ui.refused && text !== ui.askFailed ? `${coverage} ${text}` : text),
+      Effect.catch(() => Effect.succeed(ui.askFailed))
+    )
+  }
 
   const format = (summary: Summary | null) => Effect.try(() => {
     const report: SummaryReport = {

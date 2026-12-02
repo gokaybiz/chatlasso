@@ -23,7 +23,7 @@ Use WHATSAPP_PAIRING_PHONE during setup for phone-code linking instead of QR (in
 State: ~/.chat-summarizer/account-default/; override the parent directory with CHAT_SUMMARIZER_STATE_DIR.
 CHAT_DEFAULT_LANGUAGE selects the fallback for help/empty history (e.g. tr); chat output uses the majority language.
 Model transport defaults to codex: the existing subscription CLI (not guaranteed tool-free). Explicitly opt into the tool-free Responses transport with CHAT_MODEL_TRANSPORT=responses and OPENAI_API_KEY; it makes externally billed API calls and never falls back. Default model: gpt-6-luna, medium reasoning (CODEX_MODEL overrides either built-in transport; CODEX_BIN applies only to codex).
-Commands in allowed groups: /help, /summarize 50 or 3 months, /ask 50 <question> or 1year <question>. Counts 1-900; UTC units: seconds, minutes, hours, days, weeks, months, years (compact or spaced). Time ranges allow 5,000 messages by default. No mention needed.`
+Commands in allowed groups: /help, /summarize 50 or 3 months, /ask 50 <question> or 1year <question>. Counts 1-900; UTC units: seconds, minutes, hours, days, weeks, months, years (compact or spaced). Time ranges search up to 5,000 available messages by default (CHAT_MAX_TIME_MESSAGES). No mention needed.`
 
 function isDriver(value: unknown): value is ChatDriver {
   return Predicate.isObject(value) && Predicate.isFunction(value.run) && Predicate.isFunction(value.history) &&
@@ -51,6 +51,7 @@ async function selectDriver(mode: "setup" | "start" | "list"): Promise<ChatDrive
 function isProvider(value: unknown): value is SummaryProvider {
   return Predicate.isObject(value) && Predicate.isFunction(value.summarize) &&
     (value.merge === undefined || Predicate.isFunction(value.merge)) &&
+    (value.selectEvidence === undefined || Predicate.isFunction(value.selectEvidence)) &&
     (value.answer === undefined || Predicate.isFunction(value.answer)) &&
     (value.verifyAnswer === undefined || Predicate.isFunction(value.verifyAnswer))
 }
@@ -66,7 +67,7 @@ async function selectProvider(): Promise<SummaryProvider> {
   if (!modulePath) return makeCodexProvider({ model: process.env.CODEX_MODEL })
   const provider: unknown = (await import(pathToFileURL(resolve(modulePath)).href)).default
   if (!isProvider(provider)) {
-    throw new Error("CHAT_PROVIDER_MODULE must export a default SummaryProvider: summarize is required; merge, answer and verifyAnswer must be methods if provided.")
+    throw new Error("CHAT_PROVIDER_MODULE must export a default SummaryProvider: summarize is required; merge, selectEvidence, answer and verifyAnswer must be methods if provided.")
   }
   return provider
 }
@@ -103,7 +104,12 @@ export async function main(args = process.argv.slice(2)): Promise<void> {
         if (!driver.listenOnly) throw new Error("This driver does not implement listen-only mode. Nothing started.")
         await Effect.runPromise(driver.listenOnly(() => console.log("Connected in listen-only mode. No chat archive, model calls, or group posts.")), { signal: stop.signal })
       } else {
-        await Effect.runPromise(runBot(driver, await selectProvider(), { defaultLanguage: process.env.CHAT_DEFAULT_LANGUAGE }), { signal: stop.signal })
+        const timeLimit = process.env.CHAT_MAX_TIME_MESSAGES
+        const maxMonthMessages = timeLimit === undefined ? undefined : Number(timeLimit)
+        if (timeLimit !== undefined && (!/^\d+$/.test(timeLimit) || !Number.isSafeInteger(maxMonthMessages) || !maxMonthMessages || maxMonthMessages >= Number.MAX_SAFE_INTEGER)) {
+          throw new Error("CHAT_MAX_TIME_MESSAGES must be a positive decimal integer below Number.MAX_SAFE_INTEGER.")
+        }
+        await Effect.runPromise(runBot(driver, await selectProvider(), { defaultLanguage: process.env.CHAT_DEFAULT_LANGUAGE, maxMonthMessages }), { signal: stop.signal })
       }
     }
   } catch (error) { if (!stop.signal.aborted) throw error } finally {

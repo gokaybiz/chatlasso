@@ -77,8 +77,9 @@ test("shared count and UTC time windows accept both commands, clamp calendar uni
   assert.equal(ordinaryWords.queries[0]?.limit, 3)
   assert.deepEqual(received, ["Ne oldu?", "monthly plans?\nPlease confirm."])
   const oversized = await check([askStart], { complete: true, messages: [entry("a", yearStart, "a"), entry("b", yearStart + 1, "b")] }, { maxMonthMessages: 1 }, answering)
-  assert.match(oversized.replies[0]!.text, /\/ask ile daha az mesaj veya daha kısa bir süre/)
-  assert.equal(received.length, 2)
+  assert.match(oversized.replies[0]!.text, /son 1 mesaj kapsamda/)
+  assert.doesNotMatch(oversized.replies[0]!.text, /\/ask 6 months/)
+  assert.equal(received.length, 3)
   for (const [text, max] of [["/summarize 800", 800], ["/summarize 900", 900], ["/ask 900 why?", 900]] as const) {
     const result = await check([cmd({ text })], { complete: true, messages: [] }, undefined, { summarize: () => Effect.succeed({ participants: [], events: [], discussions: [] }), answer: () => Effect.succeed({ found: false, language: "en", answer: "", evidence: [] }) })
     assert.equal(result.queries[0]?.limit, max)
@@ -459,7 +460,7 @@ test("a mixed-language /ask answers in the group's language but keeps the suppor
     verifyAnswer: (check, ctx) => Effect.succeed(ctx?.language === "tr" && check.evidence[0]?.text === quote)
   })
   assert.deepEqual(queries, [{ since, limit: 5001 }])
-  assert.match(replies[0]!.text, /^Toplantı cuma günü\./)
+  assert.match(replies[0]!.text, /^Erişilebilen sohbet geçmişi eksik olabilir\. Toplantı cuma günü\./)
   assert.ok(replies[0]!.text.includes("“" + quote + "”"))
 })
 
@@ -472,6 +473,175 @@ test("Turkish no-history fallback keeps the exact two-day question and does not 
   assert.equal(queries.length, 1)
   assert.match(replies[0]!.text, /İncelediğim 0 mesajda/); assert.ok(replies[0]!.text.endsWith("/ask 4 days " + question))
   assert.match(replies[1]!.text, /Kullanım:/)
+})
+
+test("large ask scans bounded original batches and verifies late participant evidence", async () => {
+  const request = cmd({ text: "/ask 800 ayse neden ayrildi?" })
+  const rows = Array.from({ length: 800 }, (_, i) => entry(String(i), i + 1, `Günlük konuşma kaydı ${i} ` + "x".repeat(130), { speaker: i % 2 ? "Bob [b1234567]" : "Ayşe Yılmaz [a1234567]" }))
+  const target = rows[778]!
+  rows[778] = { ...target, text: "Yeni vardiyam yüzünden gruptan çıkıyorum." }
+  let selections = 0, answerCalls = 0, verified = 0, verifiedSpeaker = ""
+  const provider: SummaryProvider = {
+    summarize: () => Effect.die("unexpected"),
+    selectEvidence: input => Effect.sync(() => {
+      selections++
+      assert.ok(JSON.stringify(input).length <= 60_000)
+      assert.ok(input.participantHints?.some(h => h.speaker === "Ayşe Yılmaz [a1234567]"))
+      const messages = input.messages.flatMap((m, i) => m.text.includes("Yeni vardiyam") ? [i + 1] : [])
+      return { refused: false, messages }
+    }),
+    answer: input => Effect.sync(() => {
+      answerCalls++
+      assert.ok(JSON.stringify(input).length <= 60_000)
+      const i = input.messages.findIndex(m => m.text.includes("Yeni vardiyam"))
+      return { found: true, language: "tr", answer: "Ayşe, yeni vardiyası yüzünden ayrıldığını söyledi.", evidence: [{ message: i + 1, quote: "Yeni vardiyam yüzünden gruptan çıkıyorum." }] }
+    }),
+    verifyAnswer: check => Effect.sync(() => { verified++; verifiedSpeaker = check.evidence[0]?.speaker ?? ""; return true })
+  }
+  const { replies } = await check([request], { complete: true, messages: rows }, undefined, provider)
+  assert.ok(selections > 2)
+  assert.equal(answerCalls, 1)
+  assert.equal(verified, 1)
+  assert.match(verifiedSpeaker, /^Ayşe Yılmaz/)
+  assert.equal(replies.length, 1)
+  assert.match(replies[0]!.text, /Ayşe, yeni vardiyası/)
+  assert.ok(replies[0]!.text.includes("Yeni vardiyam yüzünden"))
+})
+
+test("batch-boundary question and first-person reply are retained and verified together", async () => {
+  const question = "ayse neden ayrildi?", name = "Ayşe Yılmaz [a1234567]", request = cmd({ text: `/ask 4 ${question}` })
+  const rows = [entry("a", 1, "Konuşma kaydı " + "a".repeat(200), { speaker: "Bob" }),
+    entry("b", 2, "Ayşe, neden ayrılıyorsun?", { speaker: "Bob" }), entry("c", 3, "Yeni vardiyam yüzünden.", { speaker: name, speakerName: "Ayşe Yılmaz" }),
+    entry("d", 4, "Konuşma kaydı " + "d".repeat(200), { speaker: "Bob" })]
+  const hints = [{ name: "Ayşe Yılmaz", speaker: name }]
+  const maxTranscriptChars = JSON.stringify({ question, participantHints: hints, messages: rows.slice(0, 2).map(r => ({
+    time: new Date(r.timestamp).toISOString(), speaker: r.speaker, text: r.text
+  })) }).length
+  const selected: string[][] = []
+  const provider: SummaryProvider = {
+    summarize: () => Effect.die("unexpected"),
+    selectEvidence: input => Effect.sync(() => {
+      assert.ok(JSON.stringify(input).length <= maxTranscriptChars)
+      assert.deepEqual(input.participantHints, hints) // even for the batch containing only Bob
+      selected.push(input.messages.map(message => message.text))
+      // The reply by itself didn't identify what it was about. Selecting the question must bring its neighbour.
+      return { refused: false, messages: input.messages.flatMap((message, index) => message.text.startsWith("Ayşe, neden") ? [index + 1] : []) }
+    }),
+    answer: input => Effect.sync(() => {
+      assert.ok(JSON.stringify(input).length <= maxTranscriptChars)
+      const a = input.messages.findIndex(r => r.sourcePosition === 2), b = input.messages.findIndex(r => r.sourcePosition === 3)
+      assert.ok(a >= 0 && b === a + 1)
+      return { found: true, language: "tr", answer: "Ayşe kendi vardiyası yüzünden ayrıldığını söyledi.", evidence: [
+        { message: a + 1, quote: "Ayşe, neden ayrılıyorsun?" }, { message: b + 1, quote: "Yeni vardiyam yüzünden." }
+      ] }
+    }),
+    verifyAnswer: check => Effect.succeed(check.evidence.length === 2 && check.evidence[1]!.speaker.startsWith("Ayşe"))
+  }
+  const result = await check([request], { complete: true, messages: rows }, { maxTranscriptChars }, provider)
+  assert.ok(selected.some(batch => batch.includes("Ayşe, neden ayrılıyorsun?")))
+  assert.ok(selected.some(batch => batch.includes("Yeni vardiyam yüzünden.")))
+  assert.equal(selected.filter(batch => batch.includes("Ayşe, neden ayrılıyorsun?") && batch.includes("Yeni vardiyam yüzünden.")).length, 0)
+  assert.match(result.replies[0]!.text, /kendi vardiyası yüzünden/)
+})
+
+test("large-ask selector refusal and invalid indices never produce partial answers", async () => {
+  const request = cmd({ text: "/ask 800 why did this happen?" })
+  const messages = Array.from({ length: 800 }, (_, i) => entry(String(i), i + 1, `Record ${i} ` + "x".repeat(130)))
+  for (const [selection, expected] of [[{ refused: true, messages: [1] }, /perform actions outside this chat/], [{ refused: false, messages: [999_999] }, /couldn't check/] ] as const) {
+    let answers = 0
+    const provider: SummaryProvider = {
+      summarize: () => Effect.die("unexpected"), selectEvidence: () => Effect.succeed(selection),
+      answer: () => Effect.sync(() => { answers++; return { found: true, language: "en", answer: "fabricated", evidence: [{ message: 1, quote: messages[0]!.text }] } })
+    }
+    const result = await check([request], { complete: true, messages }, undefined, provider)
+    assert.match(result.replies[0]!.text, expected)
+    assert.equal(answers, 0)
+  }
+})
+
+test("ambiguous matching first names ask for clarification without making a model call", async () => {
+  const request = cmd({ text: "/ask 3 ayse neden ayrildi?" }), page = { complete: true, messages: [
+    entry("a", 1, "Yeni vardiyası yüzünden ayrıldı.", { speaker: "Ayşe Yılmaz [a1234567]" }),
+    entry("b", 2, "Başka şehre taşındı.", { speaker: "Ayşe Demir [b1234567]" })
+  ] }
+  let calls = 0
+  const provider: SummaryProvider = { summarize: () => Effect.die("unexpected"), answer: () => Effect.sync(() => { calls++; return { found: false, language: "tr", answer: "", evidence: [] } }) }
+  const result = await check([request], page, undefined, provider)
+  assert.equal(calls, 0)
+  assert.match(result.replies[0]!.text, /Hangi katılımcıyı/)
+  assert.match(result.replies[0]!.text, /Ayşe Yılmaz.*Ayşe Demir/)
+})
+
+test("participant hints honor driver-supplied names, distinct people, full names, and unknown identities", async () => {
+  const page = { complete: true, messages: [
+    entry("a", 1, "A", { speaker: "moderator A", speakerName: "Ayşe Yılmaz" }),
+    entry("b", 2, "B", { speaker: "host B", speakerName: "Ayşe Kaya" }),
+    entry("c", 3, "C", { speaker: "Can Eren" }), entry("d", 4, "D", { speaker: "Ayşenur" }),
+    entry("e", 5, "E", { speaker: "Ayşe", speakerName: null })
+  ] }
+  const seen: (readonly { name: string; speaker: string }[] | undefined)[] = []
+  const provider: SummaryProvider = { summarize: () => Effect.die("unexpected"), answer: input => Effect.sync(() => {
+    seen.push(input.participantHints); assert.equal(input.messages.length, 5)
+    return { found: false, language: "en", answer: "", evidence: [] }
+  }) }
+  const ask = (q: string) => check([cmd({ text: `/ask 5 ${q}` })], page, undefined, provider)
+  await ask("Why did AYSE YILMAZ leave, and what did Can say?")
+  await ask("Ne dedi Ayşenur?")
+  await ask("stayed?")
+  await ask("What did host B say?")
+  assert.deepEqual(seen, [[{ name: "Ayşe Yılmaz", speaker: "moderator A" }, { name: "Can Eren", speaker: "Can Eren" }],
+    [{ name: "Ayşenur", speaker: "Ayşenur" }], undefined, [{ name: "Ayşe Kaya", speaker: "host B" }]])
+  const ambiguous = await ask("why did Ayse leave?")
+  assert.match(ambiguous.replies[0]!.text, /moderator A.*host B/); assert.equal(seen.length, 4)
+})
+
+test("a successful answer in a capped time range discloses the limit even on a complete driver page", async () => {
+  const ts = Date.UTC(2025, 2, 31, 12), statement = "We agreed on Friday because everyone is available after lunch."
+  const notes = "We discussed where to hold the meeting and who would take notes for the rest of the group."
+  const page = { complete: true, messages: [entry("a", ts - 3, "Earlier notes"), entry("b", ts - 2, notes), entry("c", ts - 1, statement)] }
+  const { replies } = await check([cmd({ text: "/ask 2 days Which day?", timestamp: ts })], page, { maxMonthMessages: 2 }, {
+    summarize: () => Effect.die("not a summary"), answer: input => Effect.sync(() => {
+      assert.deepEqual(input.messages.map(r => r.text), [notes, statement]); return { found: true, language: "en", answer: statement, evidence: [{ message: 2, quote: statement }] }
+    }) })
+  assert.match(replies[0]!.text, /latest 2.*not searched.*We agreed on Friday/s)
+  assert.doesNotMatch(replies[0]!.text, /4 days/)
+})
+
+test("/ask 900 does not post an early candidate when a later selector fails", async () => {
+  const rows = Array.from({ length: 900 }, (_, i) => entry(String(i), i, `Team meeting ${i}: The next meeting will be held on Friday afternoon. We should discuss the schedule and prepare the report before the end of the week.`))
+  let batches = 0, answered = false
+  const { replies, queries } = await check([cmd({ text: "/ask 900 When did it happen?" })], { complete: true, messages: rows }, undefined, {
+    summarize: () => Effect.die("unexpected"), selectEvidence: () => ++batches === 1 ? Effect.succeed({ refused: false, messages: [1] }) : Effect.fail(new Error("fixture diagnostic")),
+    answer: () => { answered = true; return Effect.die("must not answer") }
+  })
+  assert.equal(queries[0]!.limit, 900); assert.equal(batches, 2); assert.equal(answered, false)
+  assert.match(replies[0]!.text, /couldn't check/); assert.doesNotMatch(replies[0]!.text, /diagnostic|I checked|Team meeting/)
+})
+
+test("two-day ask scans the complete in-range original history in bounded calls", async () => {
+  const before = Date.UTC(2025, 2, 31, 12), question = "ayse neden ayrildi?"
+  const request = cmd({ timestamp: before, text: `/ask 2 days ${question}` })
+  const rows = Array.from({ length: 800 }, (_, i) => entry(String(i), before - 100_000 + i * 100, `Conversation record ${i} ` + "z".repeat(130), { speaker: "Ayşe Yılmaz [a1234567]" }))
+  rows[700] = { ...rows[700]!, text: "Yeni vardiyam yüzünden gruptan çıkıyorum." }
+  let calls = 0
+  const provider: SummaryProvider = {
+    summarize: () => Effect.die("unexpected"),
+    selectEvidence: input => Effect.sync(() => {
+      calls++; assert.ok(JSON.stringify(input).length <= 60_000)
+      return { refused: false, messages: input.messages.flatMap((m, i) => m.text.startsWith("Yeni vardiyam") ? [i + 1] : []) }
+    }),
+    answer: input => Effect.sync(() => {
+      const i = input.messages.findIndex(r => r.text.startsWith("Yeni vardiyam"))
+      assert.equal(input.messages[i]?.sourcePosition, 701)
+      return { found: true, language: "en", answer: "Ayşe said her new shift was the reason.", evidence: [{ message: i + 1, quote: input.messages[i]!.text }] }
+    }),
+    verifyAnswer: check => Effect.succeed(check.evidence[0]?.text === "Yeni vardiyam yüzünden gruptan çıkıyorum.")
+  }
+  const result = await check([request], { complete: true, messages: rows }, undefined, provider)
+  assert.ok(calls > 1)
+  assert.match(result.replies[0]!.text, /new shift was the reason/)
+  assert.ok(result.replies[0]!.text.includes("Yeni vardiyam"))
+  assert.equal(result.queries[0]!.limit, 5001)
 })
 
 test("summary rendering is readable and WhatsApp markup never wraps untrusted names or content", () => {

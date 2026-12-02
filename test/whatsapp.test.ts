@@ -11,7 +11,7 @@ import {
 } from "@whiskeysockets/baileys"
 import { runBot, type ChatMessage } from "../src/core.js"
 import { makeWhatsAppDriver } from "../src/whatsapp.js"
-import { messageFrom } from "../src/whatsapp/messages.js"
+import { messageFrom, participantTag } from "../src/whatsapp/messages.js"
 import { HistoryStore, readHistory } from "../src/whatsapp/history.js"
 import type { Socket } from "../src/whatsapp/socket.js"
 
@@ -255,6 +255,35 @@ test("manual self commands work while synchronously echoed slash replies are sup
   const delivered: ChatMessage[] = []
   await assert.rejects(Effect.runPromise(restart.run(m => delivered.push(m))), /replaced/)
   assert.deepEqual(delivered.map(m => [m.id, m.fromSelf, m.selfOrigin]), [["H3", true, "operator"]])
+})
+
+test("history resolves missing push names only through a stable observed group participant tag", async t => {
+  const directory = await mkdtemp(join(tmpdir(), "chat-history-attribution-"))
+  t.after(() => rm(directory, { recursive: true, force: true }))
+  const store = new HistoryStore(directory, me.id)
+  t.after(() => store.close())
+  const missing = messageFrom({ ...raw("old", 10, "I am leaving because of my shift."), pushName: undefined }, me, true)!
+  const named = messageFrom({ ...raw("new", 20, "Ayşe Yılmaz"), pushName: "Ayşe Yılmaz" }, me, true)!
+  assert.match(missing.speaker, /^Participant \[[0-9a-f]{8}\]$/)
+  assert.equal(named.speaker.replace(/^Ayşe Yılmaz/, "Participant"), missing.speaker)
+  const noIdentityA = messageFrom({ ...raw("anonymous-a", 30, "A"), key: { remoteJid: room, id: "anonymous-a", fromMe: false, participant: undefined }, pushName: undefined }, me, true)!
+  const noIdentityB = messageFrom({ ...raw("anonymous-b", 31, "B"), key: { remoteJid: room, id: "anonymous-b", fromMe: false, participant: undefined }, pushName: undefined }, me, true)!
+  assert.notEqual(noIdentityA.speaker, noIdentityB.speaker)
+  store.remember(missing); store.remember(named); store.remember(noIdentityA); store.remember(noIdentityB)
+  const selected = store.select({ chatId: room, threadId: room, id: "anchor", timestamp: 100_000, speaker: "operator", text: "/ask", fromSelf: false, isDirect: false, mentionsSelf: false, historical: false }, { limit: 4 })
+  assert.equal(selected[0]!.speaker, named.speaker)
+  assert.equal(selected[1]!.speaker, named.speaker)
+  assert.notEqual(selected[2]!.speaker, selected[3]!.speaker)
+  // Earlier databases assigned *every* missing sender the group hash. Never transfer a name across that tag.
+  const legacy = participantTag(room, room)
+  store.remember({ ...missing, id: "legacy-unknown", speaker: `Participant [${legacy}]` })
+  store.remember({ ...named, id: "legacy-named", speaker: `Someone else [${legacy}]` })
+  store.remember({ ...named, id: "changed", speaker: named.speaker.replace("Ayşe Yılmaz", "Different name") })
+  const later = store.select({ ...missing, timestamp: 100_000, id: "later" }, { limit: 10 })
+  assert.equal(later.find(m => m.id === "old")!.speaker, missing.speaker) // conflicting names, no backfill
+  const unknown = later.find(m => m.id === "legacy-unknown")!.speaker
+  assert.match(unknown, /^Participant /); assert.ok(!unknown.includes(legacy))
+  assert.notEqual(unknown.slice(-10), later.find(m => m.id === "legacy-named")!.speaker.slice(-10))
 })
 
 test("bare /ask posts one quoted fallback or grounded answer in its allowed group", { timeout: 5000 }, async t => {

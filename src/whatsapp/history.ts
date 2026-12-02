@@ -5,6 +5,7 @@ import { DatabaseSync, type StatementSync } from "node:sqlite"
 import { jidNormalizedUser, type BaileysEventMap, type WAMessageKey } from "@whiskeysockets/baileys"
 import type { ChatMessage, HistoryPage, HistoryQuery } from "../core.js"
 import type { Socket } from "./socket.js"
+import { participantTag, unlinkedTag } from "./messages.js"
 
 interface Anchor { key: WAMessageKey; timestamp: number }
 
@@ -52,10 +53,31 @@ export class HistoryStore {
     return Number(this.countMatching.get(...this.bounds(m, query))!.n)
   }
   select(m: ChatMessage, query: HistoryQuery): ChatMessage[] {
-    return this.newest.all(...this.bounds(m, query)).reverse().map(row => ({
+    const rows = this.newest.all(...this.bounds(m, query)).reverse().map(row => ({
       chatId: m.chatId, threadId: m.chatId, timestamp: Number(row.ts), sequence: Number(row.seq), id: String(row.id),
       speaker: String(row.speaker), text: String(row.body), historical: true, isDirect: m.isDirect, mentionsSelf: false, fromSelf: false
     }))
+    const names = new Map<string, string | null>()
+    // Older versions hashed the group JID when the participant was unknown. That shared tag is never a sender.
+    const legacy = ` [${participantTag(m.chatId, m.chatId)}]`
+    for (const row of rows) {
+      if (row.speaker.endsWith(legacy)) {
+        row.speaker = row.speaker.slice(0, -legacy.length) + ` [${unlinkedTag(m.chatId, row.id)}]`
+        continue
+      }
+      const label = /^(.+) \[([0-9a-f]{8})\]$/u.exec(row.speaker)
+      if (!label || label[1] === "Participant") continue
+      const key = label[2]!, previous = names.get(key)
+      names.set(key, previous === undefined || previous === row.speaker ? row.speaker : null)
+    }
+    for (const row of rows) {
+      const key = /^Participant \[([0-9a-f]{8})\]$/u.exec(row.speaker)?.[1]
+      if (key) row.speaker = names.get(key) ?? row.speaker
+    }
+    return rows.map(row => {
+      const name = row.speaker.replace(/ \[[0-9a-f]{8}\]$/u, "")
+      return { ...row, speakerName: name === "Participant" ? null : name }
+    })
   }
   anchor(m: ChatMessage, fallback: WAMessageKey): Anchor {
     const row = this.oldest.get(m.chatId, m.timestamp, m.timestamp, m.sequence ?? 0)
