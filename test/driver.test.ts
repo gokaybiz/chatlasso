@@ -89,17 +89,20 @@ test("a reused native event cannot redirect a pending SDK reply or history read"
   assert.equal(calls, 0)
 })
 
-test("a full observed cache retains 3,000 eligible rows for the triggering command", async () => {
+test("the default observed cache retains 20,000 eligible rows and one overflow row", async () => {
   const driver = makeChatDriver<Event>({ allowedChats: ["#ok"], normalize, subscribe: emit => Effect.sync(() => {
-    emit(event("old", "evict", { timestamp: 0 }))
-    for (let i = 1; i <= 3_000; i++) emit(event(String(i), "Meeting note"))
-    emit(event("3001", "/ask 3000 why?")); emit(event("1", "replayed copy"))
-  }), history: { kind: "observed", capacity: 3_000 }, delivery: { kind: "text", send: () => Effect.void } })
+    emit(event("old", "evict", { timestamp: -1 }))
+    emit(event("0", "overflow sentinel", { timestamp: 0 }))
+    for (let i = 1; i <= 20_000; i++) emit(event(String(i), "Meeting note"))
+    emit(event("20001", "/ask 20000 why?")); emit(event("1", "replayed copy"))
+  }), history: { kind: "observed" }, delivery: { kind: "text", send: () => Effect.void } })
   let command!: ChatMessage
-  await Effect.runPromise(driver.run(m => { if (m.id === "3001") command = m }))
-  const page = await Effect.runPromise(driver.history(command, { limit: 3_000 }))
-  assert.equal(page.complete, false); assert.equal(page.messages.length, 3_000)
-  assert.equal(page.messages[0]?.id, "1"); assert.equal(page.messages[0]?.text, "Meeting note"); assert.equal(page.messages.at(-1)?.id, "3000")
+  await Effect.runPromise(driver.run(m => { if (m.id === "20001") command = m }))
+  const page = await Effect.runPromise(driver.history(command, { limit: 20_000 }))
+  assert.equal(page.complete, false); assert.equal(page.messages.length, 20_000)
+  assert.equal(page.messages[0]?.id, "1"); assert.equal(page.messages[0]?.text, "Meeting note"); assert.equal(page.messages.at(-1)?.id, "20000")
+  const timePage = await Effect.runPromise(driver.history(command, { since: -1, limit: 20_002 }))
+  assert.equal(timePage.messages.length, 20_001); assert.equal(timePage.messages[0]?.id, "0")
 })
 
 test("interruption releases native subscription and a rejected delivery is never retried or downgraded", async () => {

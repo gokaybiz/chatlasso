@@ -8,6 +8,7 @@ import { MAX_MESSAGES } from "../windows.js"
 import type { Socket } from "./socket.js"
 import { participantTag, unlinkedTag } from "./messages.js"
 
+const PAGE_SIZE = 128
 interface Anchor { key: WAMessageKey; timestamp: number }
 
 export class HistoryStore {
@@ -138,7 +139,10 @@ export async function readHistory(store: HistoryStore, socket: Socket, request: 
   let rows = store.count(request, query)
   let anchor = store.anchor(request, key)
   let coverage = "Available WhatsApp text only; linked-device history can have gaps."
-  const maxPages = query.since === undefined ? Math.max(5, Math.ceil(Math.min(query.limit, MAX_MESSAGES) / 128)) : 40
+  const timeRange = query.since !== undefined
+  // Allow enough full pages for the window (and a time-range overflow row), without extending the deadline.
+  const windowLimit = Math.min(query.limit, MAX_MESSAGES + (timeRange ? 1 : 0))
+  const maxPages = Math.max(timeRange ? 40 : 5, Math.ceil(windowLimit / PAGE_SIZE))
   const deadline = performance.now() + 5 * waitMs
   for (let page = 0; rows < query.limit; page++) {
     if (query.since !== undefined && anchor.timestamp <= query.since) break
@@ -147,7 +151,7 @@ export async function readHistory(store: HistoryStore, socket: Socket, request: 
       coverage = "Only available WhatsApp text was included; the history retrieval budget was reached."
       break
     }
-    const count = Math.min(128, query.limit - rows)
+    const count = Math.min(PAGE_SIZE, query.limit - rows)
     const confirmed = await requestPage(socket, anchor, count, signal, Math.min(waitMs, timeLeft))
     signal.throwIfAborted()
     // History events are ingested independently, including uncorrelated sync batches.

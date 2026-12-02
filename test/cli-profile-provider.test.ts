@@ -63,7 +63,7 @@ test("CLI accepts a provider independently of its driver and never loads provide
   const cwd = await temp(t)
   const file = join(cwd, "provider.mjs")
   await writeFile(file, `import { Effect } from ${JSON.stringify(import.meta.resolve("effect"))};\nexport default { summarize: transcript => Effect.succeed({ participants: [], discussions: [], events: ['records=' + JSON.parse(transcript).length] }) }`)
-  const env = { CHAT_DRIVER_MODULE: fileURLToPath(new URL("../examples/feed.ts", import.meta.url)), CHAT_PROVIDER_MODULE: file, CODEX_BIN: "does-not-exist" }
+  const env = { CHAT_DRIVER_MODULE: fileURLToPath(new URL("../examples/feed.ts", import.meta.url)), CHAT_PROVIDER_MODULE: file, CODEX_BIN: "does-not-exist", CHAT_MAX_TIME_MESSAGES: "20000" }
   const { stdout, stderr } = await cli(cwd, [], env)
   assert.match(stdout, /engineering\/release#3/)
   assert.match(stdout, /records=2/)
@@ -76,10 +76,11 @@ test("CLI accepts a provider independently of its driver and never loads provide
   await writeFile(invalid.CHAT_PROVIDER_MODULE, "export default { summarize() {}, selectEvidence: true }")
   await assert.rejects(cli(cwd, [], invalid), { code: 1, stderr: /SummaryProvider/ })
   await assert.rejects(cli(cwd, [], { ...env, CHAT_MAX_TIME_MESSAGES: "no-limit" }), { code: 1, stderr: /CHAT_MAX_TIME_MESSAGES/ })
-  await assert.rejects(cli(cwd, [], { ...env, CHAT_MAX_TIME_MESSAGES: "3001" }), { code: 1, stderr: /no greater than 3000/ })
+  await assert.rejects(cli(cwd, [], { ...env, CHAT_MAX_TIME_MESSAGES: "20001" }), { code: 1, stderr: /no greater than 20000/ })
   const result = await cli(cwd, ["setup"], { ...invalid, CHAT_PROVIDER_MODULE: "./not-installed.mjs", CHAT_MODEL_TRANSPORT: "responses" })
   assert.match(result.stdout, /does not require interactive setup/)
   const help = await cli(cwd, ["--help"], { CHAT_MODEL_TRANSPORT: "responses" })
   assert.match(help.stdout, /only built-in model backend is Codex CLI/)
+  assert.match(help.stdout, /Counts 1-20000/)
   await assert.rejects(cli(cwd, [], { CHAT_DRIVER_MODULE: env.CHAT_DRIVER_MODULE, CHAT_MODEL_TRANSPORT: "typo" }), { code: 1, stderr: /supports only codex/ })
 })

@@ -462,21 +462,24 @@ test("month pagination seeds from request, stops at lower bound; unknown respons
   const other=new HistoryStore(root,"3333@s.whatsapp.net");try { assert.deepEqual(other.select(request,{limit:5}),[]) }finally {other.close()}
 })
 
-test("count backfill reaches 3,000 records within 24 bounded pages", async t => {
+for (const mode of ["count", "time"] as const) test(`maximum ${mode} backfill reaches its limit within 157 bounded pages`, async t => {
   const { root } = await profile(t)
   const store = new HistoryStore(root, me.id); t.after(() => store.close())
-  const rawCommand = mention("count-3000", 10_000), request = messageFrom(rawCommand, me, false)!, { sock, ev } = fakeSocket(me)
+  const limit = mode === "count" ? 20_000 : 20_001 // one overflow row for a rolling window
+  const rawCommand = mention("max-window", 50_000), request = messageFrom(rawCommand, me, false)!, { sock, ev } = fakeSocket(me)
   ev.on("messaging-history.set", (e: { messages: WAMessage[] }) => e.messages.forEach(m => store.remember(messageFrom(m, me, true)!)))
-  let pages = 0
+  const pages: number[] = []
   sock.fetchMessageHistory = async (count, _key, timestamp) => {
-    pages++
-    const before = Number(timestamp) / 1000, id = "count-page-" + pages
-    sync(ev, Array.from({ length: count }, (_, i) => raw(`count-${pages}-${i}`, before - i - 1, "fixture")), id)
+    pages.push(count)
+    const before = Number(timestamp) / 1000, id = "page-" + pages.length
+    sync(ev, Array.from({ length: count }, (_, i) => raw(`${id}-${i}`, before - i - 1, "fixture")), id)
     return id
   }
-  const page = await readHistory(store, sock, request, rawCommand.key, { limit: 3000 }, new AbortController().signal, 1000)
-  assert.equal(pages, 24)
-  assert.equal(page.messages.length, 3000)
+  const query = mode === "count" ? { limit } : { limit, since: 1 }
+  const page = await readHistory(store, sock, request, rawCommand.key, query, new AbortController().signal, 5000)
+  assert.deepEqual(pages, [...Array<number>(156).fill(128), limit - 156 * 128])
+  assert.equal(page.messages.length, limit)
+  assert.equal(page.messages[0]?.timestamp, (50_000 - limit) * 1000)
   assert.equal(page.complete, false)
 })
 

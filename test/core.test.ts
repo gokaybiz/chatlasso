@@ -1,7 +1,7 @@
 import { test } from "node:test"
 import assert from "node:assert/strict"
 import { Effect } from "effect"
-import { runBot, type ChatDriver, type ChatMessage, type HistoryQuery, type HistoryPage, type BotOptions, type SummaryProvider } from "../src/core.js"
+import { MAX_MESSAGES, runBot, type ChatDriver, type ChatMessage, type HistoryQuery, type HistoryPage, type BotOptions, type SummaryProvider } from "../src/core.js"
 import type { SummaryReport } from "../src/report.js"
 import { selectLanguage } from "../src/language.js"
 import { renderSummary } from "../src/report.js"
@@ -49,7 +49,7 @@ test("month: query exact clamped UTC start, end exclusive, including leap and ye
   for (const [before, since] of [[Date.UTC(2025,2,31,12), Date.UTC(2025,1,28,12)], [Date.UTC(2024,2,31,12),Date.UTC(2024,1,29,12)], [Date.UTC(2025,0,9),Date.UTC(2024,11,9)]]) {
     const request = cmd({ timestamp: before, text: "/summarize 1month" })
     const { queries, inputs, replies } = await check([request], { complete: false, coverage: "partial sync", messages: [entry("before", since-1, "outside"), entry("start", since, "inside"), entry("end", before, "end")] })
-    assert.deepEqual(queries, [{ since, limit: 3_001 }])
+    assert.deepEqual(queries, [{ since, limit: MAX_MESSAGES + 1 }])
     assert.deepEqual(JSON.parse(inputs[0]).map((r: {text:string}) => r.text), ["inside"])
     assert.deepEqual(JSON.parse(replies[0].text).coverage, { complete: false, note: "partial sync" })
   }
@@ -58,7 +58,7 @@ test("month: query exact clamped UTC start, end exclusive, including leap and ye
 test("shared count and UTC time windows accept both commands, clamp calendar units and preserve exact questions", async () => {
   const boundary = Date.UTC(2025, 1, 28, 12, 34, 56, 123)
   const summary = await check([cmd({ text: "/summarize 3 months", timestamp: Date.UTC(2025, 4, 31, 12, 34, 56, 123) })], { complete: true, messages: [entry("before", boundary - 1, "outside"), entry("start", boundary, "at boundary")] })
-  assert.deepEqual(summary.queries, [{ since: boundary, limit: 3_001 }])
+  assert.deepEqual(summary.queries, [{ since: boundary, limit: MAX_MESSAGES + 1 }])
   assert.deepEqual(JSON.parse(summary.inputs[0]!).map((record: { text: string }) => record.text), ["at boundary"])
   const yearStart = Date.UTC(2023, 1, 28, 12)
   const askStart = cmd({ timestamp: Date.UTC(2024, 1, 29, 12), text: "/ask 1year Ne oldu?" })
@@ -67,7 +67,7 @@ test("shared count and UTC time windows accept both commands, clamp calendar uni
     received.push(input.question); return { found: false, language: "en", answer: "", evidence: [] }
   }) }
   const leap = await check([askStart], { complete: true, messages: [entry("a", yearStart, "Friday")] }, undefined, answering)
-  assert.deepEqual(leap.queries, [{ since: yearStart, limit: 3_001 }])
+  assert.deepEqual(leap.queries, [{ since: yearStart, limit: MAX_MESSAGES + 1 }])
   const doubled = await check([cmd({ text: "/ask 3 months why?" })], { complete: true, messages: [] }, undefined, {
     summarize: () => Effect.die("unexpected"), answer: () => Effect.succeed({ found: false, language: "en", answer: "", evidence: [] })
   })
@@ -80,12 +80,13 @@ test("shared count and UTC time windows accept both commands, clamp calendar uni
   assert.match(oversized.replies[0]!.text, /son 1 mesaj kapsamda/)
   assert.doesNotMatch(oversized.replies[0]!.text, /\/ask 6 months/)
   assert.equal(received.length, 3)
-  for (const [text, max] of [["/summarize 800", 800], ["/summarize 900", 900], ["/summarize 901", 901], ["/summarize 2999", 2999], ["/summarize 3000", 3000],
-    ["/ask 800 why?", 800], ["/ask 900 why?", 900], ["/ask 901 why?", 901], ["/ask 2999 why?", 2999], ["/ask 3000 why?", 3000]] as const) {
-    const result = await check([cmd({ text })], { complete: true, messages: [] }, undefined, { summarize: () => Effect.succeed({ participants: [], events: [], discussions: [] }), answer: () => Effect.succeed({ found: false, language: "en", answer: "", evidence: [] }) })
-    assert.equal(result.queries[0]?.limit, max)
+  for (const count of [800, 900, 901, 2_999, 3_000, 3_001, 19_999, 20_000]) {
+    for (const text of [`/summarize ${count}`, `/ask ${count} why?`]) {
+      const result = await check([cmd({ text })], { complete: true, messages: [] }, undefined, answering)
+      assert.equal(result.queries[0]?.limit, count)
+    }
   }
-  for (const request of [cmd({ text: "/summarize 3001" }), cmd({ text: "/ask 3 months" }), cmd({ text: "/summarize 9000000000000000years" }), cmd({ text: "/summarize 1constructor" }), cmd({ text: "/summarize 1day", timestamp: Number.NaN })]) {
+  for (const request of [cmd({ text: "/summarize 20001" }), cmd({ text: "/ask 3 months" }), cmd({ text: "/summarize 9000000000000000years" }), cmd({ text: "/summarize 1constructor" }), cmd({ text: "/summarize 1day", timestamp: Number.NaN })]) {
     const result = await check([request], { complete: true, messages: [] })
     assert.equal(result.queries.length, 0); assert.match(result.replies[0]!.text, /Usage:/)
   }
@@ -110,7 +111,7 @@ test("busy month uses its independent budget and retains partial coverage", asyn
     merge: () => Effect.succeed({ participants: [], events: ["combined"], discussions: [] })
   }
   const { queries, replies } = await check([request], { complete: false, coverage: "partial archive", messages }, undefined, provider)
-  assert.deepEqual(queries, [{ since: Date.UTC(2025, 1, 28, 12), limit: 3_001 }])
+  assert.deepEqual(queries, [{ since: Date.UTC(2025, 1, 28, 12), limit: MAX_MESSAGES + 1 }])
   assert.ok(inputs.length > 1)
   assert.ok(inputs.every((input) => input.length <= 60_000))
   assert.equal(inputs.reduce((total, input) => total + JSON.parse(input).length, 0), 1_200)
@@ -172,7 +173,7 @@ test("small transcripts retain the single-call path and bounded unsupported or f
   const huge = await check([request], { complete: true, messages: [entry("huge", 1, "x".repeat(500))] }, { maxTranscriptChars: 400 }, simple)
   assert.match(huge.replies[0]!.text, /too large to summarize safely/)
   assert.equal(calls, 2)
-  const hard = await check([cmd({ text: "/summarize 1month" })], { complete: true, messages: Array.from({ length: 3_002 }, (_, i) => entry(`h${i}`, Date.UTC(2025, 1, 28, 12) + i + 1, "x")) }, undefined, {
+  const hard = await check([cmd({ text: "/summarize 1month" })], { complete: true, messages: Array.from({ length: 3_002 }, (_, i) => entry(`h${i}`, Date.UTC(2025, 1, 28, 12) + i + 1, "x")) }, { maxMonthMessages: 3_000 }, {
     summarize: text => Effect.succeed({ participants: [], events: JSON.parse(text).map((row: { text: string }) => row.text), discussions: [] }),
     merge: summaries => Effect.succeed({ participants: [], events: summaries.flatMap(summary => summary.events), discussions: [] })
   })
@@ -243,12 +244,12 @@ test("/help gives bounded examples and group/DM guidance without reading history
   }
   assert.equal(queries.length, 0); assert.equal(inputs.length, 0)
   const defaults = await check([cmd({ text: "/help" })], { complete: true, messages: [] })
-  assert.match(defaults.replies[0]!.text, /1–3000/)
-  assert.match(defaults.replies[0]!.text, /up to 3000 available messages/)
+  assert.match(defaults.replies[0]!.text, /1–20000/)
+  assert.match(defaults.replies[0]!.text, /up to 20000 available messages/)
 })
 
 test("invalid and oversized requests never silently become partial summaries", async () => {
-  for (const arg of ["", "-1", "0", "NaN", "3.5", "3001", "5 extra", "1yearx"]) {
+  for (const arg of ["", "-1", "0", "NaN", "3.5", "20001", "5 extra", "1yearx"]) {
     const { replies, queries } = await check([cmd({ text:`/summarize ${arg}` })], { complete:true, messages:[] })
     assert.equal(queries.length, 0); assert.match(replies[0].text, /Usage:/)
   }
@@ -348,9 +349,13 @@ test("/ask handles not-found, empty windows, limits, unsupported plugins and inv
   assert.equal(calls, 1)
   const limit = await check([cmd({ text:"/ask 500 neden ayrıldı" })], { complete:true, messages:[] }, { maxMessages:500 }, answering)
   assert.match(limit.replies[0]!.text, /Mesaj sınırına \(500\) ulaşıldı/); assert.doesNotMatch(limit.replies[0]!.text, /\/ask 1000/)
+  const nearTop = await check([cmd({ text: "/ask 15000 why?" })], { complete: true, messages: [] }, undefined, answering)
+  assert.match(nearTop.replies[0]!.text, /\/ask 20000 why\?$/)
+  const atTop = await check([cmd({ text: "/ask 20000 why?" })], { complete: true, messages: [] }, undefined, answering)
+  assert.match(atTop.replies[0]!.text, /limit \(20000\) has been reached/); assert.doesNotMatch(atTop.replies[0]!.text, /\/ask/)
   const unsupported = await check([request], { complete:true, messages:[entry("a",1,"x")] }, undefined, { summarize: () => Effect.succeed({ participants:[], events:[], discussions:[] }) })
   assert.match(unsupported.replies[0]!.text, /desteklemiyor/); assert.equal(unsupported.queries.length, 0)
-  for (const text of ["/ask 0 why", "/ask 3001 why", "/ask +2 why", "/ask 2.0 why", "/ask 1e1 why", "/ask 0x10 why", "/ask 1monthx why", "/ask 3 months", "/ask 2", `/ask 2 ${"x".repeat(2001)}`]) {
+  for (const text of ["/ask 0 why", "/ask 20001 why", "/ask +2 why", "/ask 2.0 why", "/ask 1e1 why", "/ask 0x10 why", "/ask 1monthx why", "/ask 3 months", "/ask 2", `/ask 2 ${"x".repeat(2001)}`]) {
     const invalid = await check([cmd({ text })], { complete:true, messages:[entry("a",1,"x")] }, undefined, answering)
     assert.match(invalid.replies[0]!.text, /Usage:/); assert.equal(invalid.queries.length, 0)
   }
@@ -469,7 +474,7 @@ test("a mixed-language /ask answers in the group's language but keeps the suppor
     }),
     verifyAnswer: (check, ctx) => Effect.succeed(ctx?.language === "tr" && check.evidence[0]?.text === quote)
   })
-  assert.deepEqual(queries, [{ since, limit: 3001 }])
+  assert.deepEqual(queries, [{ since, limit: MAX_MESSAGES + 1 }])
   assert.match(replies[0]!.text, /^Erişilebilen sohbet geçmişi eksik olabilir\. Toplantı cuma günü\./)
   assert.ok(replies[0]!.text.includes("“" + quote + "”"))
 })
@@ -722,7 +727,7 @@ test("two-day ask scans the complete in-range original history in bounded calls"
   assert.ok(calls > 1)
   assert.match(result.replies[0]!.text, /new shift was the reason/)
   assert.ok(result.replies[0]!.text.includes("Yeni vardiyam"))
-  assert.equal(result.queries[0]!.limit, 3001)
+  assert.equal(result.queries[0]!.limit, MAX_MESSAGES + 1)
 })
 
 test("summary rendering is readable and WhatsApp markup never wraps untrusted names or content", () => {

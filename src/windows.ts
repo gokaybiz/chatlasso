@@ -1,6 +1,6 @@
 import { DateTime } from "effect"
 
-export const MAX_MESSAGES = 3_000
+export const MAX_MESSAGES = 20_000
 const units = ["seconds", "minutes", "hours", "days", "weeks", "months", "years"] as const
 type Unit = typeof units[number]
 type TimeWindow = { readonly kind: "time"; readonly amount: number; readonly unit: Unit }

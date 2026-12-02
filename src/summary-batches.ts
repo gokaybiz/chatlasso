@@ -2,8 +2,7 @@ import { Effect } from "effect"
 import type { Summary, SummaryProvider } from "./core.js"
 import type { TranscriptRecord } from "./questions.js"
 import type { LanguageContext } from "./language.js"
-
-const MAX_CALLS = 48
+import { MAX_MESSAGES } from "./windows.js"
 
 /** Pack whole records in order, accounting for both brackets and every JSON separator. */
 function pack<A>(items: readonly A[], size: (item: A) => number, maxChars: number, maxGroups: number) {
@@ -28,8 +27,8 @@ function pack<A>(items: readonly A[], size: (item: A) => number, maxChars: numbe
 export const summarizeRecords = Effect.fn("ChatSummarizer.batches")(function*(
   records: readonly TranscriptRecord[], provider: SummaryProvider, maxChars: number, language: LanguageContext = { language: "en" }
 ) {
-  // Retain the 16-call budget through 1,000 records, scaling linearly to 48 at 3,000.
-  const callBudget = Math.min(MAX_CALLS, Math.max(16, Math.ceil(records.length / 1_000) * 16))
+  // The budget includes merges: 16 calls per started 1,000 eligible originals, up to the shared ceiling.
+  const callBudget = 16 * Math.max(1, Math.ceil(Math.min(records.length, MAX_MESSAGES) / 1_000))
   // Leave at least one call for the final synthesis if more than one map call is needed.
   const batches = pack(records, r => r.text.length + r.speaker.length > maxChars ? Infinity : JSON.stringify(r).length,
     maxChars, callBudget - 1)
