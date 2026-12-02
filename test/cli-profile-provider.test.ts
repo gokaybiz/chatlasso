@@ -35,23 +35,21 @@ test("--session-info resolves the active profile offline, without creating or re
   assert.deepEqual(await readdir(dir), ["creds.json"])
 })
 
-test("a key alone leaves Codex selected; explicit responses uses only the one-shot API", async t => {
-  const cwd = await temp(t), codex = join(cwd, "codex-fixture"), mock = join(cwd, "offline-fetch.mjs")
-  const value = (event: string) => ({ participants: [], events: [event], discussions: [] })
-  await writeFile(codex, `#!/usr/bin/env node\nconst a=process.argv;require('node:fs').writeFileSync(a[a.indexOf('--output-last-message')+1],${JSON.stringify(JSON.stringify(value("subscription fixture")))})`, { mode: 0o700 })
-  await writeFile(mock, `globalThis.fetch=async (url,init)=>{
-    const b=JSON.parse(init.body);if(url!=="https://api.openai.com/v1/responses"||b.tools.length||b.tool_choice!=="none")throw Error("unexpected request");
-    return new Response(JSON.stringify({status:"completed",output:[{type:"message",role:"assistant",status:"completed",
-      content:[{type:"output_text",text:${JSON.stringify(JSON.stringify(value("response-only fixture")))} }]}]}))
-  }`)
-  const run = (override: NodeJS.ProcessEnv) => exec(process.execPath, ["--import", mock, "--import", import.meta.resolve("tsx"), entry], {
-    cwd, env: { PATH: process.env.PATH, HOME: cwd, CHAT_DRIVER_MODULE: fileURLToPath(new URL("../examples/feed.ts", import.meta.url)),
-      OPENAI_API_KEY: "synthetic-only", CODEX_BIN: codex, ...override }, timeout: 15_000
-  })
-  const defaultRun = await run({})
-  assert.match(defaultRun.stdout, /subscription fixture/); assert.doesNotMatch(defaultRun.stdout, /response-only fixture/)
-  const strict = await run({ CHAT_MODEL_TRANSPORT: "responses", CODEX_BIN: join(cwd, "does-not-exist") })
-  assert.match(strict.stdout, /response-only fixture/); assert.doesNotMatch(strict.stdout, /subscription fixture/)
+test("custom driver and provider are independent; stale transports fail closed before dispatch", async t => {
+  const cwd = await temp(t)
+  const driver = fileURLToPath(new URL("../examples/feed.ts", import.meta.url))
+  const provider = join(cwd, "provider.mjs")
+  await writeFile(provider, `import { Effect } from ${JSON.stringify(import.meta.resolve("effect"))}; export default { summarize: () => Effect.succeed({ participants: [], discussions: [], events: ["offline plugin"] }) }`)
+  const env = { CHAT_DRIVER_MODULE: driver, CHAT_PROVIDER_MODULE: provider, CODEX_BIN: join(cwd, "does-not-exist"), OPENAI_API_KEY: "synthetic-only" }
+  const result = await cli(cwd, [], env)
+  assert.match(result.stdout, /offline plugin/)
+  const marker = join(cwd, "driver-loaded")
+  const sideEffectDriver = join(cwd, "driver.mjs")
+  await writeFile(sideEffectDriver, `import { writeFileSync } from "node:fs"; writeFileSync(${JSON.stringify(marker)}, "loaded"); export default { run(){}, history(){}, reply(){} }`)
+  await assert.rejects(cli(cwd, [], { ...env, CHAT_DRIVER_MODULE: sideEffectDriver, CHAT_MODEL_TRANSPORT: "responses" }), { code: 1, stderr: /supports only codex/ })
+  assert.equal((await readdir(cwd)).includes("driver-loaded"), false)
+  const help = await cli(cwd, ["--help"], { CHAT_MODEL_TRANSPORT: "responses" })
+  assert.doesNotMatch(help.stdout, /externally billed|Responses/)
 })
 
 test("a legacy allow-all flag cannot activate WhatsApp, even with one listed group", async t => {
@@ -81,9 +79,6 @@ test("CLI accepts a provider independently of its driver and never loads provide
   const result = await cli(cwd, ["setup"], { ...invalid, CHAT_PROVIDER_MODULE: "./not-installed.mjs", CHAT_MODEL_TRANSPORT: "responses" })
   assert.match(result.stdout, /does not require interactive setup/)
   const help = await cli(cwd, ["--help"], { CHAT_MODEL_TRANSPORT: "responses" })
-  assert.match(help.stdout, /externally billed/)
-  const active = { CHAT_DRIVER_MODULE: env.CHAT_DRIVER_MODULE, CHAT_MODEL_TRANSPORT: "responses" }
-  await assert.rejects(cli(cwd, [], active), { code: 1, stderr: /requires OPENAI_API_KEY/ })
-  await assert.rejects(cli(cwd, [], { ...active, CHAT_PROVIDER_MODULE: file, OPENAI_API_KEY: "synthetic" }), { code: 1, stderr: /cannot be combined/ })
-  await assert.rejects(cli(cwd, [], { ...active, CHAT_MODEL_TRANSPORT: "typo" }), { code: 1, stderr: /must be codex or responses/ })
+  assert.match(help.stdout, /only built-in model backend is Codex CLI/)
+  await assert.rejects(cli(cwd, [], { CHAT_DRIVER_MODULE: env.CHAT_DRIVER_MODULE, CHAT_MODEL_TRANSPORT: "typo" }), { code: 1, stderr: /supports only codex/ })
 })

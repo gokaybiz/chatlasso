@@ -2,12 +2,11 @@ import { Effect, Predicate } from "effect"
 import { resolve } from "node:path"
 import { pathToFileURL } from "node:url"
 import { makeCodexProvider } from "./codex.js"
-import { makeResponsesProvider } from "./responses.js"
 import { runBot, type ChatDriver, type SummaryProvider } from "./core.js"
 
 export * from "./core.js"
 export * from "./codex.js"
-export * from "./responses.js"
+export * from "./model.js"
 
 const help = `Chat Summarizer — default driver: WhatsApp (Baileys)
   npm start -- --session-info  show the WhatsApp session path and credential-file presence (offline)
@@ -22,7 +21,7 @@ Set WHATSAPP_ALLOWED_CHATS to comma-separated group IDs (@g.us). DMs and unliste
 Use WHATSAPP_PAIRING_PHONE during setup for phone-code linking instead of QR (international digits only).
 State: ~/.chat-summarizer/account-default/; override the parent directory with CHAT_SUMMARIZER_STATE_DIR.
 CHAT_DEFAULT_LANGUAGE selects the fallback for help/empty history (e.g. tr); chat output uses the majority language.
-Model transport defaults to codex: the existing subscription CLI (not guaranteed tool-free). Explicitly opt into the tool-free Responses transport with CHAT_MODEL_TRANSPORT=responses and OPENAI_API_KEY; it makes externally billed API calls and never falls back. Default model: gpt-6-luna, medium reasoning (CODEX_MODEL overrides either built-in transport; CODEX_BIN applies only to codex).
+The only built-in model backend is Codex CLI (gpt-6-luna, medium reasoning by default; CODEX_MODEL and CODEX_BIN override it). Its read-only sandbox is not a guarantee of no tools. CHAT_MODEL_TRANSPORT is retained only to reject stale non-codex settings; custom model plugins are selected independently with CHAT_PROVIDER_MODULE.
 Commands in allowed groups: /help, /summarize 50 or 3 months, /ask 50 <question> or 1year <question>. Counts 1-900; UTC units: seconds, minutes, hours, days, weeks, months, years (compact or spaced). Time ranges search up to 5,000 available messages by default (CHAT_MAX_TIME_MESSAGES). No mention needed.`
 
 function isDriver(value: unknown): value is ChatDriver {
@@ -56,14 +55,13 @@ function isProvider(value: unknown): value is SummaryProvider {
     (value.verifyAnswer === undefined || Predicate.isFunction(value.verifyAnswer))
 }
 
+function validateModelTransport(): void {
+  const transport = process.env.CHAT_MODEL_TRANSPORT
+  if (transport !== undefined && transport !== "codex") throw new Error("CHAT_MODEL_TRANSPORT supports only codex; remove the stale transport setting or implement a local CHAT_PROVIDER_MODULE.")
+}
+
 async function selectProvider(): Promise<SummaryProvider> {
-  const transport = process.env.CHAT_MODEL_TRANSPORT ?? "codex"
-  if (transport !== "codex" && transport !== "responses") throw new Error("CHAT_MODEL_TRANSPORT must be codex or responses.")
   const modulePath = process.env.CHAT_PROVIDER_MODULE
-  if (transport === "responses") {
-    if (modulePath) throw new Error("CHAT_PROVIDER_MODULE cannot be combined with CHAT_MODEL_TRANSPORT=responses.")
-    return makeResponsesProvider({ apiKey: process.env.OPENAI_API_KEY ?? "", model: process.env.CODEX_MODEL })
-  }
   if (!modulePath) return makeCodexProvider({ model: process.env.CODEX_MODEL })
   const provider: unknown = (await import(pathToFileURL(resolve(modulePath)).href)).default
   if (!isProvider(provider)) {
@@ -83,6 +81,7 @@ export async function main(args = process.argv.slice(2)): Promise<void> {
   const arg = args[0] ?? "start"
   if (args.length > 1 || !["start", "setup", "--setup", "--list-chats"].includes(arg)) throw new Error("Unknown arguments. See --help.")
   const mode = arg === "start" ? "start" : arg === "--list-chats" ? "list" : "setup"
+  if (mode === "start" && process.env.CHAT_LISTEN_ONLY !== "1") validateModelTransport()
   const driver = await selectDriver(mode)
   if (mode === "list" && !driver.listChats) throw new Error("This driver does not provide chat discovery.")
   const stop = new AbortController()

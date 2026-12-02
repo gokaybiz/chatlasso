@@ -4,8 +4,7 @@ import { mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises"
 import { homedir, tmpdir } from "node:os"
 import { join } from "node:path"
 import type { SummaryProvider } from "./core.js"
-import { DEFAULT_INPUT_CHARS, DEFAULT_MODEL, MAX_OUTPUT_BYTES, makeStructuredProvider, targetLanguage, type ModelOperation } from "./model-policy.js"
-import type { LanguageContext } from "./language.js"
+import { DEFAULT_INPUT_CHARS, MAX_OUTPUT_BYTES, makeModelProvider, type ModelRequest } from "./model.js"
 
 export interface CodexOptions {
   readonly executable?: string
@@ -14,6 +13,7 @@ export interface CodexOptions {
   readonly maxInputChars?: number
 }
 
+const DEFAULT_MODEL = "gpt-6-luna"
 const capabilities = ["shell_tool", "apps", "plugins", "hooks", "multi_agent", "computer_use", "browser_use", "view_image", "js_repl", "code_mode"]
 const argsFor = (dir: string, model: string) => [
   "-a", "never", "exec", "--ignore-user-config", "--ignore-rules", "--skip-git-repo-check", "--ephemeral",
@@ -51,20 +51,20 @@ const invoke = (dir: string, executable: string, model: string, input: string, t
     return Effect.promise(async () => { stop(); await closed })
   })
 
-const operation = <A>(options: CodexOptions, op: ModelOperation<A>) => Effect.fn(`Codex.${op.name}`)(function*(input: string, language?: LanguageContext) {
-  if (input.length > (options.maxInputChars ?? DEFAULT_INPUT_CHARS)) return yield* Effect.fail(new Error("Transcript exceeds safe limit"))
+const generateText = (options: CodexOptions) => Effect.fn("Codex.generateText")(function*(request: ModelRequest) {
+  if (request.input.length > (options.maxInputChars ?? DEFAULT_INPUT_CHARS)) return yield* Effect.fail(new Error("Transcript exceeds safe limit"))
   return yield* Effect.acquireUseRelease(
     Effect.tryPromise(() => mkdtemp(join(tmpdir(), "chat-summary-"))), // mkdtemp creates mode 0700
     Effect.fnUntraced(function*(dir) {
-      yield* Effect.tryPromise(() => writeFile(join(dir, "schema.json"), JSON.stringify(op.jsonSchema), { mode: 0o600 }))
-      yield* Effect.tryPromise(() => writeFile(join(dir, "instructions.txt"), targetLanguage(language) + op.instruction, { mode: 0o600 }))
-      yield* invoke(dir, options.executable ?? process.env.CODEX_BIN ?? "codex", options.model ?? DEFAULT_MODEL, input, options.timeoutMs ?? 120_000)
+      yield* Effect.tryPromise(() => writeFile(join(dir, "schema.json"), JSON.stringify(request.schema), { mode: 0o600 }))
+      yield* Effect.tryPromise(() => writeFile(join(dir, "instructions.txt"), request.instructions, { mode: 0o600 }))
+      yield* invoke(dir, options.executable ?? process.env.CODEX_BIN ?? "codex", options.model ?? DEFAULT_MODEL, request.input, options.timeoutMs ?? 120_000)
       return yield* Effect.tryPromise({
         try: async () => {
           const result = join(dir, "result.json")
           if ((await stat(result)).size > MAX_OUTPUT_BYTES) throw new Error("Output too large")
-          return op.decode(JSON.parse(await readFile(result, "utf8")))
-        }, catch: () => new Error(`Codex did not return a valid ${op.resultName}`)
+          return readFile(result, "utf8")
+        }, catch: () => new Error("Codex did not return a valid model response")
       })
     }),
     (dir) => Effect.tryPromise(() => rm(dir, { recursive: true, force: true }))
@@ -72,5 +72,5 @@ const operation = <A>(options: CodexOptions, op: ModelOperation<A>) => Effect.fn
 })
 
 export function makeCodexProvider(options: CodexOptions = {}): SummaryProvider {
-  return makeStructuredProvider(op => operation(options, op))
+  return makeModelProvider(generateText(options), { maxInputBytes: (options.maxInputChars ?? DEFAULT_INPUT_CHARS) * 4 })
 }
