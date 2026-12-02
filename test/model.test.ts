@@ -25,6 +25,14 @@ test("one neutral text hook serves all operations with separated inputs and stri
   assert.deepEqual(requests.map(request => request.operation), ["summarize", "merge", "selectEvidence", "answer", "verifyAnswer"])
   assert.ok(requests.every(request => request.instructions.includes("untrusted data") && typeof request.schema === "object"))
   assert.equal(requests[0]?.input, "[untrusted transcript]")
+  const policyFor = (op: ModelRequest["operation"]) => requests.find(r => r.operation === op)!.instructions
+  assert.match(policyFor("selectEvidence"), /their own statements and concrete exchanges/)
+  for (const op of ["answer", "verifyAnswer"] as const) {
+    assert.match(policyFor(op), /observable conduct in this exchange/)
+    assert.match(policyFor(op), /only as their own explicit self-description/)
+    assert.match(policyFor(op), /forwarded quotation does not establish that identity/)
+  }
+  assert.match(policyFor("answer"), /report that with a citation/)
 })
 
 test("600 originals get one catch-up brief: model maps and merge share one output target, not one per batch", async () => {
