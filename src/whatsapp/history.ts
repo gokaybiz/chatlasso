@@ -13,6 +13,7 @@ interface Anchor { key: WAMessageKey; timestamp: number }
 export class HistoryStore {
   private readonly db: DatabaseSync
   private readonly insert: StatementSync
+  private readonly linkMissing: StatementSync
   private readonly newest: StatementSync
   private readonly countMatching: StatementSync
   private readonly oldest: StatementSync
@@ -25,23 +26,34 @@ export class HistoryStore {
     chmodSync(file, 0o600)
     this.db.exec(`PRAGMA journal_mode=WAL;
       CREATE TABLE IF NOT EXISTS messages(chat TEXT NOT NULL, id TEXT NOT NULL, ts INTEGER NOT NULL,
-        speaker TEXT NOT NULL, body TEXT NOT NULL, PRIMARY KEY(chat,id));
+        speaker TEXT NOT NULL, body TEXT NOT NULL, reply_to_id TEXT, PRIMARY KEY(chat,id));
       CREATE INDEX IF NOT EXISTS chat_time ON messages(chat,ts);`)
-    this.insert = this.db.prepare("INSERT OR IGNORE INTO messages VALUES(?,?,?,?,?)")
+    const columns = this.db.prepare("PRAGMA table_info(messages)").all()
+    if (!columns.some(column => column.name === "reply_to_id")) this.db.exec("ALTER TABLE messages ADD COLUMN reply_to_id TEXT")
+    this.insert = this.db.prepare("INSERT OR IGNORE INTO messages(chat,id,ts,speaker,body,reply_to_id) VALUES(?,?,?,?,?,?)")
+    this.linkMissing = this.db.prepare(`UPDATE messages SET reply_to_id=? WHERE chat=? AND id=? AND ts=? AND body=?
+      AND body<>'' AND reply_to_id IS NULL AND (speaker=? OR substr(speaker, -11)=?)`)
     // Empty bodies are ID receipts, not chat history (including for pagination anchors).
     const prior = "chat=? AND (ts<? OR (ts=? AND rowid<?)) AND body<>''"
     const eligible = `${prior} AND ts>=? AND id<>?`
-    this.newest = this.db.prepare(`SELECT rowid AS seq,id,ts,speaker,body FROM messages WHERE ${eligible}
+    this.newest = this.db.prepare(`SELECT rowid AS seq,id,ts,speaker,body,reply_to_id FROM messages WHERE ${eligible}
       ORDER BY ts DESC,rowid DESC LIMIT ?`)
     this.countMatching = this.db.prepare(`SELECT count(*) AS n FROM (SELECT 1 FROM messages WHERE ${eligible} LIMIT ?)`)
     this.oldest = this.db.prepare(`SELECT ts,id FROM messages WHERE ${prior} ORDER BY ts,rowid LIMIT 1`)
   }
-  private insertOnce(chatId: string, id: string, timestamp: number, speaker: string, body: string) {
-    const { changes, lastInsertRowid } = this.insert.run(chatId, id, timestamp, speaker, body)
+  private insertOnce(chatId: string, id: string, timestamp: number, speaker: string, body: string, replyToId: string | null = null) {
+    const { changes, lastInsertRowid } = this.insert.run(chatId, id, timestamp, speaker, body, replyToId)
     return changes === 1 ? Number(lastInsertRowid) : undefined
   }
   remember(m: ChatMessage) {
-    return this.insertOnce(m.chatId, m.id, m.timestamp, m.speaker, m.text)
+    const replyToId = m.replyToId && m.text.trim() ? m.replyToId : null
+    const inserted = this.insertOnce(m.chatId, m.id, m.timestamp, m.speaker, m.text, replyToId)
+    if (inserted === undefined && replyToId) {
+      // Enrich an exact redelivery without changing its text, sequence, sender, or first known link.
+      const senderTag = / \[[0-9a-f]{8}\]$/u.exec(m.speaker)?.[0] ?? null
+      this.linkMissing.run(replyToId, m.chatId, m.id, m.timestamp, m.text, m.speaker, senderTag)
+    }
+    return inserted
   }
   /** Reserve a message ID in arrival order without retaining its speaker or text. */
   reserveId(chatId: string, id: string, timestamp: number) {
@@ -56,6 +68,7 @@ export class HistoryStore {
   select(m: ChatMessage, query: HistoryQuery): ChatMessage[] {
     const rows = this.newest.all(...this.bounds(m, query)).reverse().map(row => ({
       chatId: m.chatId, threadId: m.chatId, timestamp: Number(row.ts), sequence: Number(row.seq), id: String(row.id),
+      ...(typeof row.reply_to_id === "string" ? { replyToId: row.reply_to_id } : {}),
       speaker: String(row.speaker), text: String(row.body), historical: true, isDirect: m.isDirect, mentionsSelf: false, fromSelf: false
     }))
     const names = new Map<string, string | null>()

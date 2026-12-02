@@ -1,12 +1,14 @@
 import { test, type TestContext } from "node:test"
 import assert from "node:assert/strict"
+import { createHash } from "node:crypto"
 import { EventEmitter } from "node:events"
 import { mkdir, mkdtemp, readdir, rm } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
+import { DatabaseSync } from "node:sqlite"
 import { Effect } from "effect"
 import {
-  DisconnectReason, generateWAMessageFromContent, useMultiFileAuthState,
+  DisconnectReason, generateWAMessageFromContent, proto, useMultiFileAuthState,
   type Contact, type WAMessage, type WAMessageKey
 } from "@whiskeysockets/baileys"
 import { runBot, type ChatMessage } from "../src/core.js"
@@ -44,6 +46,36 @@ async function profile(t: TestContext, linked = false) {
   return { root, authDir }
 }
 
+test("legacy SQLite schema upgrades additively and duplicate replay fills only a missing matching reply", async t => {
+  const root = await mkdtemp(join(tmpdir(), "wa-migration-")); t.after(() => rm(root, { recursive: true, force: true }))
+  const account = "3333@s.whatsapp.net", filename = join(root, `history-${createHash("sha256").update(account).digest("hex")}.sqlite`)
+  const legacy = new DatabaseSync(filename)
+  legacy.exec("CREATE TABLE messages(chat TEXT NOT NULL,id TEXT NOT NULL,ts INTEGER NOT NULL,speaker TEXT NOT NULL,body TEXT NOT NULL,PRIMARY KEY(chat,id)); INSERT INTO messages VALUES('123456@g.us','old',10,'Participant [ab12cd34]','Aynen'); INSERT INTO messages VALUES('123456@g.us','receipt',11,'','');")
+  legacy.close()
+  const store = new HistoryStore(root, account)
+  const request = cmdForHistory(), replay = { ...request, id: "old", timestamp: 10, text: "Aynen", speaker: "Ayşe [ab12cd34]", replyToId: "parent" }
+  try {
+    assert.equal(store.select(request, { limit: 5 })[0]?.replyToId, undefined)
+    for (const change of [{ timestamp: 9 }, { text: "different" }, { speaker: "Bob [12345678]" }]) {
+      assert.equal(store.remember({ ...replay, ...change }), undefined)
+      assert.equal(store.select(request, { limit: 5 })[0]?.replyToId, undefined)
+    }
+    assert.equal(store.remember(replay), undefined)
+    assert.equal(store.remember({ ...replay, replyToId: "conflict" }), undefined)
+    assert.equal(store.remember({ ...replay, id: "receipt", timestamp: 11 }), undefined)
+  } finally { store.close() }
+  const reopened = new HistoryStore(root, account)
+  try {
+    const selected = reopened.select(request, { limit: 5 })
+    assert.equal(selected.find(row => row.id === "old")?.replyToId, "parent")
+    assert.equal(selected.some(row => row.id === "receipt"), false)
+    assert.equal(selected[0]?.sequence, 1); assert.equal(selected[0]?.text, "Aynen")
+    assert.equal(reopened.reserveId(room, "receipt", 15), undefined)
+  } finally { reopened.close() }
+})
+
+const cmdForHistory = (): ChatMessage => ({ chatId: room, threadId: room, id: "request", timestamp: 100, speaker: "Alice", text: "/ask", fromSelf: false, isDirect: false, mentionsSelf: false, historical: false })
+
 test("account slash commands preserve fromMe for origin checks; non-commands and DMs stay excluded", () => {
   const command: WAMessage = { ...raw("operator", 10, "/help"), key: { remoteJid: room, id: "operator", fromMe: true } }
   const parsed = messageFrom(command, me, false)!
@@ -54,6 +86,21 @@ test("account slash commands preserve fromMe for origin checks; non-commands and
   const nonCommand: WAMessage = { ...command, message: { conversation: "ordinary self text" } }
   assert.equal(messageFrom(nonCommand, me, false), undefined)
   assert.equal(messageFrom({ ...command, key: { ...command.key, remoteJid: pn } }, me, false), undefined)
+})
+
+test("reply normalization keeps only native same-room stanza IDs and never quoted payloads", () => {
+  const reply = (contextInfo: Record<string, unknown>) => {
+    const encoded = proto.WebMessageInfo.encode({ ...raw("reply", 20, "Aynen"),
+      message: { extendedTextMessage: { text: "Aynen", contextInfo: { ...contextInfo, quotedMessage: { conversation: "do not copy this" } } } }
+    }).finish()
+    const decoded = proto.WebMessageInfo.decode(encoded)
+    assert.ok(decoded.key, "fixture decodes a WhatsApp key")
+    return messageFrom({ ...decoded, key: decoded.key }, me, false)!
+  }
+  assert.equal(reply({ stanzaId: "parent" }).replyToId, "parent")
+  assert.equal(reply({ stanzaId: "parent", remoteJid: room }).replyToId, "parent")
+  for (const context of [{ stanzaId: "parent", remoteJid: pn }, { stanzaId: "" }, { stanzaId: "reply" }]) assert.equal(reply(context).replyToId, undefined)
+  assert.equal(reply({ stanzaId: "parent" }).text, "Aynen")
 })
 
 test("only native PN/LID mentions address the linked account; captions and both token positions work", () => {

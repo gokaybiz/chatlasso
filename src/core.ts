@@ -2,6 +2,7 @@ import { Cause, DateTime, Effect, Option, Queue, Schema, Stream } from "effect"
 import { matchParticipants } from "./participants.js"
 import { summarizeRecords } from "./summary-batches.js"
 import { largerWindow, MAX_MESSAGES, parseWindow, timeSince, type MessageWindow } from "./windows.js"
+import { withReplyLinks } from "./question-context.js"
 import { answerQuestion, MAX_QUESTION_CHARS, type Answer, type AnswerInput, type AnswerVerification, type EvidenceSelection } from "./questions.js"
 import { languageCode, questionLanguage, selectLanguage, type LanguageContext } from "./language.js"
 export type { ParticipantHint } from "./participants.js"
@@ -25,6 +26,8 @@ export interface ChatMessage {
   readonly chatId: string
   readonly threadId: string
   readonly id: string
+  /** Native same-conversation reply target ID; never inferred from message text. */
+  readonly replyToId?: string
   /** UTC epoch milliseconds, not seconds. */
   readonly timestamp: number
   /** Optional per-chat tie-breaker when platform timestamps have coarse resolution. */
@@ -145,7 +148,7 @@ const report = Effect.fn("ChatSummarizer.report")(function*(
       answer: input => provider.answer!(input, context),
       verify: provider.verifyAnswer ? check => provider.verifyAnswer!(check, context) : undefined,
       select: provider.selectEvidence ? input => provider.selectEvidence!(input, context) : undefined
-    }, { question: command.question, messages: records, ...(participants.hints.length ? { participantHints: participants.hints } : {}) },
+    }, { question: command.question, messages: withReplyLinks(records, eligible), ...(participants.hints.length ? { participantHints: participants.hints } : {}) },
     { kind: selectedWindow.kind, max, next: timeTruncated ? undefined : largerWindow(selectedWindow, max, anchor.value) }, maxChars, language).pipe(
       Effect.map(text => coverage && text !== ui.refused && text !== ui.askFailed ? `${coverage} ${text}` : text),
       Effect.catch(() => Effect.succeed(ui.askFailed))

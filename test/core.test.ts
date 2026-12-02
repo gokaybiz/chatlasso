@@ -288,10 +288,10 @@ test("/ask grounds answers in the shared chronological filtered history and reje
   assert.match(replies[0]!.text, /moving to İzmir/)
   const unsupported = { ...provider, answer: () => Effect.succeed({ found: true, language: "en", answer: "Because of work", evidence: [{ message: 1, quote: "because of work" }] }) }
   const rejected = await check([request], { complete: true, messages: rows }, undefined, unsupported)
-  assert.match(rejected.replies[0]!.text, /couldn't find an answer/)
+  assert.match(rejected.replies[0]!.text, /possible answer/)
   assert.doesNotMatch(rejected.replies[0]!.text, /Because of work/)
   const invalidIndex = { ...provider, answer: () => Effect.succeed({ found:true, language:"en", answer:"She left.", evidence:[{ message:99, quote:"moving" }] }) }
-  assert.match((await check([request], { complete:true, messages:rows }, undefined, invalidIndex)).replies[0]!.text, /couldn't find an answer/)
+  assert.match((await check([request], { complete:true, messages:rows }, undefined, invalidIndex)).replies[0]!.text, /couldn't verify/)
   const failed = { ...provider, answer: () => Effect.fail(new Error("private provider diagnostic")) }
   const failureText = (await check([request], { complete:true, messages:rows }, undefined, failed)).replies[0]!.text
   assert.match(failureText, /couldn't check these messages for an answer/)
@@ -306,7 +306,7 @@ test("/ask accepts a translated answer with a verbatim source, but never uses a 
   }), verifyAnswer: check => Effect.succeed(check.answer === "Cuma." && check.evidence[0]?.text === "Friday") }
   const ask = (text: string) => check([request], { complete: true, messages: [entry("a", 1, text)] }, undefined, provider)
   assert.match((await ask("Friday")).replies[0].text, /Cuma\.[\s\S]+Friday/)
-  assert.match((await ask("@123 /ask 10 Was it Friday?")).replies[0].text, /bulamadım/)
+  assert.match((await ask("@123 /ask 10 Was it Friday?")).replies[0].text, /Olası bir yanıt/)
 })
 
 test("a real departure quote alone does not certify a proposed reason", async () => {
@@ -322,8 +322,8 @@ test("a real departure quote alone does not certify a proposed reason", async ()
     assert.equal(check.evidence[0]?.text, fact); return false
   }) } satisfies SummaryProvider]) {
     const { replies } = await check([request], page, undefined, service)
-    assert.equal(replies.length, 1); assert.match(replies[0].text, /couldn't find an answer/)
-    assert.doesNotMatch(replies[0].text, /because of work/); assert.ok(replies[0].text.endsWith("/ask 100 why did Ayşe leave?"))
+    assert.equal(replies.length, 1); assert.match(replies[0].text, /possible answer/)
+    assert.doesNotMatch(replies[0].text, /because of work|couldn't find an answer/)
   }
   assert.equal(checks, 1)
 })
@@ -518,14 +518,65 @@ test("large ask scans bounded original batches and verifies late participant evi
   assert.ok(replies[0]!.text.includes("Yeni vardiyam yüzünden"))
 })
 
+test("native reply targets are scoped numeric evidence and distinguish identical confirmations", async () => {
+  const question = "Ayşe, yeni vardiyandan dolayı mı gruptan çıkıyorsun?"
+  const other = "Yoksa bildirimlerden dolayı mı ayrılıyorsun?"
+  const confirmation = "Aynen, tam olarak bu yüzden."
+  for (const [target, expected] of [["one", question], ["two", other]] as const) {
+    const request = cmd({ text: `/ask 4 ayse neden ayrildi?` })
+    const rows = [entry("one", 1, question), entry("two", 2, other), entry("chat", 3, "Başka konu"),
+      entry("reply", 4, confirmation, { speaker: "Ayşe", replyToId: target })]
+    let checked = false
+    const result = await check([request], { complete: true, messages: rows }, undefined, {
+      summarize: () => Effect.die("unexpected"), answer: input => Effect.sync(() => {
+        const parent = target === "one" ? 1 : 2
+        assert.deepEqual(input.messages.filter(r => r.sourcePosition !== undefined).map(r => [r.sourcePosition, r.replyToPosition]), [[parent, undefined], [4, parent]])
+        const index = input.messages.findIndex(r => r.text === confirmation)
+        return { found: true, language: "tr", answer: `Ayşe confirmed: ${expected}`, evidence: [
+          { message: input.messages.findIndex(r => r.text === expected) + 1, quote: expected }, { message: index + 1, quote: confirmation }
+        ] }
+      }), verifyAnswer: input => Effect.sync(() => {
+        const parent = input.evidence.find(r => r.text === expected)
+        checked = parent?.sourcePosition !== undefined && input.evidence.some(r => r.text === confirmation && r.replyToPosition === parent.sourcePosition)
+        return checked
+      })
+    })
+    assert.equal(checked, true); assert.equal(result.replies[0]!.text.includes(expected), true)
+  }
+})
+
+test("bounded multi-batch ask retains a far native parent before neighbor context", async () => {
+  const rows = Array.from({ length: 600 }, (_, i) => entry(String(i), i + 1, `Record ${i} ` + "x".repeat(125)))
+  rows[10] = { ...rows[10]!, text: "Yeni vardiyandan dolayı mı gidiyorsun?" }
+  rows[300] = { ...rows[300]!, text: "Ayşe başka bir nedenle ayrılmıyor; soru hâlâ açık." }
+  rows[580] = { ...rows[580]!, text: "Aynen, tam olarak bu yüzden.", speaker: "Ayşe", replyToId: "10" }
+  let selections = 0, verified = false
+  const result = await check([cmd({ text: "/ask 600 ayse neden ayrildi?" })], { complete: true, messages: rows }, undefined, {
+    summarize: () => Effect.die("unexpected"), selectEvidence: input => Effect.sync(() => {
+      selections++; assert.ok(JSON.stringify(input).length <= 60_000)
+      return { refused: false, messages: input.messages.flatMap((m, i) => m.text === "Aynen, tam olarak bu yüzden." ? [i + 1] : []) }
+    }), answer: input => Effect.sync(() => {
+      assert.ok(JSON.stringify(input).length <= 60_000)
+      const parent = input.messages.find(m => m.sourcePosition === 11), response = input.messages.find(m => m.sourcePosition === 581)
+      assert.ok(parent && response); assert.equal(response.replyToPosition, 11)
+      return { found: true, language: "tr", answer: "Ayşe confirmed the reason asked about.", evidence: [
+        { message: input.messages.indexOf(parent) + 1, quote: parent.text },
+        { message: input.messages.indexOf(response) + 1, quote: response.text }
+      ] }
+    }), verifyAnswer: check => Effect.sync(() => { verified = check.evidence.some(x => x.sourcePosition === 11) && check.evidence.some(x => x.sourcePosition === 581); return verified })
+  })
+  assert.ok(selections > 1); assert.ok(verified)
+  assert.match(result.replies[0]!.text, /confirmed the reason/)
+})
+
 test("batch-boundary question and first-person reply are retained and verified together", async () => {
   const question = "ayse neden ayrildi?", name = "Ayşe Yılmaz [a1234567]", request = cmd({ text: `/ask 4 ${question}` })
   const rows = [entry("a", 1, "Konuşma kaydı " + "a".repeat(200), { speaker: "Bob" }),
     entry("b", 2, "Ayşe, neden ayrılıyorsun?", { speaker: "Bob" }), entry("c", 3, "Yeni vardiyam yüzünden.", { speaker: name, speakerName: "Ayşe Yılmaz" }),
     entry("d", 4, "Konuşma kaydı " + "d".repeat(200), { speaker: "Bob" })]
   const hints = [{ name: "Ayşe Yılmaz", speaker: name }]
-  const maxTranscriptChars = JSON.stringify({ question, participantHints: hints, messages: rows.slice(0, 2).map(r => ({
-    time: new Date(r.timestamp).toISOString(), speaker: r.speaker, text: r.text
+  const maxTranscriptChars = JSON.stringify({ question, participantHints: hints, messages: rows.slice(0, 2).map((r, i) => ({
+    time: new Date(r.timestamp).toISOString(), speaker: r.speaker, text: r.text, index: i + 1
   })) }).length
   const selected: string[][] = []
   const provider: SummaryProvider = {
@@ -550,8 +601,28 @@ test("batch-boundary question and first-person reply are retained and verified t
   const result = await check([request], { complete: true, messages: rows }, { maxTranscriptChars }, provider)
   assert.ok(selected.some(batch => batch.includes("Ayşe, neden ayrılıyorsun?")))
   assert.ok(selected.some(batch => batch.includes("Yeni vardiyam yüzünden.")))
-  assert.equal(selected.filter(batch => batch.includes("Ayşe, neden ayrılıyorsun?") && batch.includes("Yeni vardiyam yüzünden.")).length, 0)
+  assert.equal(selected.some(batch => batch.includes("Ayşe, neden ayrılıyorsun?") && batch.includes("Yeni vardiyam yüzünden.")), false)
   assert.match(result.replies[0]!.text, /kendi vardiyası yüzünden/)
+})
+
+test("one-position whole-message citation slips require the unique supplied source and positive verification", async () => {
+  const source = "Çalışma saatlerim değiştiği için gruptan ayrılıyorum."
+  const rows = [entry("a", 1, "A"), entry("b", 2, "B"), entry("c", 3, source, { speaker: "Ayşe" })]
+  const run = (quote: string, index: number, approve: boolean) => check([cmd({ text: "/ask 3 ayse neden ayrildi?" })], { complete: true, messages: rows }, undefined, {
+    summarize: () => Effect.die("unexpected"), answer: () => Effect.succeed({ found: true, language: "tr", answer: "Ayşe çalışma saatleri değiştiği için ayrıldığını söyledi.", evidence: [{ message: index, quote }] }),
+    verifyAnswer: check => Effect.sync(() => approve && check.evidence[0]?.text === source && check.evidence[0]?.speaker === "Ayşe")
+  })
+  const positive = await run(source, 2, true)
+  assert.match(positive.replies[0]!.text, /çalışma saatleri/)
+  const negative = await run(source, 2, false)
+  assert.match(negative.replies[0]!.text, /Olası bir yanıt/)
+  assert.doesNotMatch(negative.replies[0]!.text, /couldn't find/)
+  const fabricated = await run("Invented cause", 99, true)
+  assert.match(fabricated.replies[0]!.text, /Olası bir yanıt/)
+  const noEvidence = await check([cmd({ text: "/ask 3 ayse neden ayrildi?" })], { complete: true, messages: rows }, undefined, {
+    summarize: () => Effect.die("unexpected"), answer: () => Effect.succeed({ found: false, language: "tr", answer: "", evidence: [] })
+  })
+  assert.match(noEvidence.replies[0]!.text, /yanıtını bulamadım/)
 })
 
 test("large-ask selector refusal and invalid indices never produce partial answers", async () => {

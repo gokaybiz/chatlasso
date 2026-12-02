@@ -71,11 +71,12 @@ export function makeChatDriver<Native>(options: ChatDriverOptions<Native>): Chat
       const m = admitted(event)
       if (!m) return
       // Only normalized scalar fields cross the boundary; never put native SDK objects in observed history.
-      const { chatId, id, timestamp, speaker, speakerName, text, fromSelf, selfOrigin, historical, commandText } = m
+      const { chatId, id, replyToId, timestamp, speaker, speakerName, text, fromSelf, selfOrigin, historical, commandText } = m
       const sequence = m.sequence ?? arrival + 1
       if (!Number.isSafeInteger(sequence)) return
       arrival = Math.max(arrival, sequence)
       const message: ChatMessage = Object.freeze({ chatId, threadId: m.threadId ?? chatId, id, timestamp, sequence, speaker, speakerName,
+        ...(typeof replyToId === "string" && replyToId.trim() && replyToId !== id ? { replyToId } : {}),
         text, fromSelf, selfOrigin, historical, isDirect: false, mentionsSelf: m.mentionsSelf === true, commandText })
       const command = (message.mentionsSelf ? commandText ?? text : text).trimStart()
       if (history.kind === "observed" && !fromSelf && text.trim() && !/^\/(?:ask|summarize|help)(?:\s|$)/i.test(command)) {

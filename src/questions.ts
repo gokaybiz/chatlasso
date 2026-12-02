@@ -1,11 +1,14 @@
 import { Effect, Schema } from "effect"
 import type { ParticipantHint } from "./participants.js"
+import { batchStarts, evidenceRecords, isChatCommand } from "./question-context.js"
 import { replyText } from "./reply-text.js"
 
 export interface TranscriptRecord {
   readonly time: string; readonly speaker: string; readonly text: string
   /** Original 1-based position when showing a selection; gaps are not an adjacent exchange. */
   readonly sourcePosition?: number
+  /** 1-based position of an explicitly replied-to original in the selected window. */
+  readonly replyToPosition?: number
 }
 export interface AnswerInput {
   readonly question: string
@@ -37,49 +40,22 @@ function notFound(input: AnswerInput, window: RetryWindow, language: string) {
   return `${notice} ${window.kind === "time" ? ui.moreTime : ui.moreMessages}\n/ask ${window.next} ${input.question}`
 }
 
-/** Budget the JSON envelope once; each complete record is serialized once during planning. */
-function batchStarts(records: readonly TranscriptRecord[], overhead: number, max: number) {
-  const starts = [0]
-  let used = overhead
-  for (const [i, record] of records.entries()) {
-    if (record.text.length + record.time.length + record.speaker.length > max - overhead) return
-    const length = JSON.stringify(record).length
-    if (overhead + length > max) return
-    const comma = used === overhead ? 0 : 1
-    if (used + comma + length > max) { starts.push(i); used = overhead + length }
-    else used += comma + length
-  }
-  return starts
-}
-
-/** Retain every selected original; fill spare capacity with adjacent context, including across batch boundaries. */
-function evidenceRecords(records: readonly TranscriptRecord[], indices: ReadonlySet<number>, overhead: number, max: number) {
-  const picked = new Map<number, TranscriptRecord>()
-  let used = overhead
-  function add(i: number) {
-    if (i < 0 || i >= records.length || picked.has(i)) return true
-    const row = { ...records[i]!, sourcePosition: i + 1 }
-    const size = JSON.stringify(row).length + (picked.size ? 1 : 0)
-    if (used + size > max) return false
-    used += size; picked.set(i, row); return true
-  }
-  const ordered = [...indices].sort((a, b) => a - b)
-  for (const i of ordered) if (!add(i)) return
-  for (const i of ordered) {
-    const first = /[?？]\s*$/u.test(records[i]!.text) ? 1 : -1
-    add(i + first); add(i - first)
-  }
-  return [...picked.values()].sort((a, b) => a.sourcePosition! - b.sourcePosition!)
-}
-
-function citedSources(answer: Answer, records: readonly TranscriptRecord[]) {
+/** A wrong local index is repairable only by a unique whole original, and only before semantic verification. */
+function citedSources(answer: Answer, records: readonly TranscriptRecord[], repairWindow?: readonly TranscriptRecord[]) {
   if (!answer.found || !answer.answer.trim() || answer.answer.length > 2000 || !answer.evidence.length || answer.evidence.length > 3) return
   const sources: (TranscriptRecord & { quote: string })[] = []
   for (const { message, quote } of answer.evidence) {
-    const record = records[message - 1]
-    if (!record || !quote.trim() || quote.length > 300 || !record.text.includes(quote)) return
-    if (/^(?:@\S+\s+)*\/(?:ask|summarize|help)(?:\s|$)/i.test(record.text.trimStart())) return
-    sources.push({ ...record, ...(answer.evidence.length > 1 ? { sourcePosition: record.sourcePosition ?? message } : {}), quote })
+    let i = message - 1
+    if (!records[i] || !quote.trim() || quote.length > 300) return
+    if (!records[i]!.text.includes(quote)) {
+      if (!repairWindow || repairWindow.filter(r => r.text === quote).length !== 1) return
+      const neighbor = [i - 1, i + 1].find(n => records[n]?.text === quote)
+      if (neighbor === undefined) return
+      i = neighbor
+    }
+    const record = records[i]!
+    if (isChatCommand(record.text)) return
+    sources.push({ ...record, ...(answer.evidence.length > 1 ? { sourcePosition: record.sourcePosition ?? i + 1 } : {}), quote })
   }
   return sources
 }
@@ -118,22 +94,22 @@ export const answerQuestion = Effect.fn("ChatSummarizer.answer")(function*(
         if (citedSources(result, batch)) for (const { message } of result.evidence) candidates.add(start + message - 1)
       }
     }
-    if (!candidates.size) return missing()
-    const selected = evidenceRecords(records, candidates, overhead, maxChars)
+    const selected = evidenceRecords(input, candidates, overhead, maxChars)
     if (!selected) return ui.evidenceTooLarge
+    if (!selected.length) return missing()
     context = selected
   }
   const result = yield* decodeAnswer(yield* service.answer(request(context)))
   if (result.refused === true) return ui.refused
-  const sources = citedSources(result, context)
-  if (!sources) return missing()
+  const sources = citedSources(result, context, service.verify ? records : undefined)
+  if (!sources) return result.found ? ui.unconfirmed : missing()
   const answer = result.answer.trim(), quotes = sources.map(s => `“${s.quote}” — ${s.speaker.slice(0, 120)}`)
   if (!service.verify) {
     const direct = sources.findIndex(s => s.text.trim() === answer && s.quote.trim() === answer)
-    return direct < 0 ? missing() : quotes[direct]!
+    return direct < 0 ? ui.unconfirmed : quotes[direct]!
   }
   const check: AnswerVerification = { question: input.question, answer, evidence: sources, ...identity }
   if (JSON.stringify(check).length > maxChars) return ui.evidenceTooLarge
-  if ((yield* service.verify(check)) !== true) return missing()
+  if ((yield* service.verify(check)) !== true) return ui.unconfirmed
   return [answer, ...quotes].join("\n")
 })

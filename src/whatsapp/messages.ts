@@ -32,8 +32,12 @@ export function messageFrom(raw: WAMessage, me: Contact, historical: boolean): C
   // A missing participant JID is not an identity: keep such records deliberately unlinked.
   const senderTag = participant && jidDecode(participant)?.user && !isJidGroup(participant)
     ? participantTag(chatId, participant) : unlinkedTag(chatId, id)
+  const context = payload?.contextInfo
+  // Baileys decodes an absent remoteJid as null. Never import an embedded quotation or a foreign-chat link.
+  const replyToId = context?.remoteJid == null || context.remoteJid === chatId ? context?.stanzaId : undefined
   return {
     chatId, threadId: chatId, id, timestamp, fromSelf: isSelf, historical, text,
+    ...(typeof replyToId === "string" && replyToId.trim() && replyToId !== id ? { replyToId } : {}),
     speakerName: raw.pushName?.trim() || null,
     speaker: (raw.pushName?.trim() || "Participant") + " [" + senderTag + "]",
     isDirect: false, mentionsSelf, commandText

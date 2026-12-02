@@ -1,6 +1,7 @@
 import { test } from "node:test"
 import assert from "node:assert/strict"
 import { Effect } from "effect"
+import { runBot, type ChatMessage } from "../src/core.js"
 import { makeModelProvider, type ModelRequest } from "../src/model.js"
 
 const summary = { participants: [], events: [], discussions: [] }
@@ -24,6 +25,32 @@ test("one neutral text hook serves all operations with separated inputs and stri
   assert.deepEqual(requests.map(request => request.operation), ["summarize", "merge", "selectEvidence", "answer", "verifyAnswer"])
   assert.ok(requests.every(request => request.instructions.includes("untrusted data") && typeof request.schema === "object"))
   assert.equal(requests[0]?.input, "[untrusted transcript]")
+})
+
+test("600 originals get one catch-up brief: model maps and merge share one output target, not one per batch", async () => {
+  const request: ChatMessage = { chatId: "club", threadId: "club", id: "request", timestamp: 700, text: "/summarize 600",
+    historical: false, fromSelf: false, isDirect: false, mentionsSelf: false, speaker: "Reader" }
+  const rows = Array.from({ length: 600 }, (_, i) => ({ ...request, id: String(i), timestamp: i + 1,
+    text: `Library note ${i}. The catalog is being updated and the current newsletter lists the weekend opening times.` }))
+  const seen: string[] = [], ops: string[] = [], replies: string[] = []
+  const finalEvents = ["The library opens on Saturday.", "The new catalog is ready.", "Sunday staffing is still undecided."]
+  const provider = makeModelProvider(r => Effect.sync(() => {
+    ops.push(r.operation)
+    assert.match(r.instructions, /3–5 useful points and 60–120 words TOTAL/); assert.match(r.instructions, /do not pad/)
+    assert.equal(r.instructions.includes(rows[0]!.text), false)
+    if (r.operation === "summarize") {
+      seen.push(...JSON.parse(r.input).map((m: { text: string }) => m.text))
+      return JSON.stringify({ ...summary, events: ["Hours and catalog update"] })
+    }
+    assert.equal(r.operation, "merge"); assert.match(r.instructions, /do not concatenate batches/)
+    return JSON.stringify({ ...summary, events: finalEvents })
+  }))
+  await Effect.runPromise(runBot({ run: emit => Effect.sync(() => emit(request)), history: () => Effect.succeed({ complete: true, messages: rows }),
+    reply: (_, text) => Effect.sync(() => { replies.push(text) }) }, provider))
+  assert.deepEqual(seen, rows.map(m => m.text)); assert.ok(ops.filter(op => op === "summarize").length > 1, "batched input")
+  assert.equal(ops.filter(op => op === "merge").length, 1)
+  assert.equal(replies.length, 1); assert.match(replies[0]!, /600\/600/)
+  assert.deepEqual(replies[0]!.split("\n").filter(line => line.startsWith("• ")), finalEvents.map(s => "• " + s))
 })
 
 test("hook rejects malformed, extra-property and oversized UTF-8 output/input", async () => {

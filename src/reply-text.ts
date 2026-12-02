@@ -2,7 +2,7 @@ import { uiLanguage, type UiLanguage } from "./language.js"
 
 interface ReplyText {
   summaryTooLarge: string; summaryFailed: string; askTooLarge: string; askFailed: string; unsupported: string; refused: string
-  evidenceTooLarge: string; whichPerson(labels: readonly string[]): string; limitedHistory(n: number): string
+  evidenceTooLarge: string; unconfirmed: string; whichPerson(labels: readonly string[]): string; limitedHistory(n: number): string
   notFound(n: number): string; atLimit(n: number): string; moreTime: string; moreMessages: string; incompleteHistory: string
 }
 
@@ -15,6 +15,7 @@ const notices: Record<UiLanguage, ReplyText> = {
     summaryFailed: "I couldn't retrieve or summarize these messages. Check the service configuration and try again.",
     askTooLarge: "That question window is too large to check safely. Try /ask with a smaller count or shorter time range.",
     evidenceTooLarge: "Too many relevant passages to compare in one answer. Ask about a more specific person, event or date.",
+    unconfirmed: "I found a possible answer, but couldn't verify that the messages support it.",
     whichPerson: labels => `Which participant do you mean? Use one of these display names: ${choices(labels)}`,
     limitedHistory: n => `Only the latest ${n} available messages in this period are in scope; older messages were not searched.`,
     askFailed: "I couldn't check these messages for an answer. Please try again.",
@@ -28,6 +29,7 @@ const notices: Record<UiLanguage, ReplyText> = {
     summaryFailed: "Mesajları alamadım veya özetleyemedim. Ayarları kontrol edip tekrar deneyin.",
     askTooLarge: "Bu aralık tek seferde incelenemeyecek kadar büyük. /ask ile daha az mesaj veya daha kısa bir süre deneyin.",
     evidenceTooLarge: "İlgili mesajlar tek bir yanıtta karşılaştırılamayacak kadar uzun. Soruda kişiyi, olayı veya tarihi biraz daha belirtir misiniz?",
+    unconfirmed: "Olası bir yanıt buldum ancak mesajların bunu desteklediğini doğrulayamadım.",
     whichPerson: labels => `Hangi katılımcıyı kastediyorsunuz? Aşağıdaki adlardan birini yazın: ${choices(labels)}`,
     limitedHistory: n => `Bu aralıktaki son ${n} mesaj kapsamda; daha eski mesajlar aranmadı.`,
     askFailed: "Bu mesajlarda yanıtı kontrol edemedim. Lütfen tekrar deneyin.",
@@ -40,7 +42,7 @@ const notices: Record<UiLanguage, ReplyText> = {
     summaryTooLarge: "Intervallet är för stort för att sammanfatta. Försök med färre meddelanden eller kortare tid.",
     summaryFailed: "Meddelandena kunde inte hämtas eller sammanfattas. Kontrollera inställningarna och försök igen.",
     askTooLarge: "Intervallet är för stort att granska. Försök med färre meddelanden eller en kortare tidsperiod.",
-    evidenceTooLarge: "För många relevanta avsnitt för ett enda svar. Precisera personen, händelsen eller datumet.",
+    evidenceTooLarge: "För många relevanta avsnitt för ett enda svar. Precisera personen, händelsen eller datumet.", unconfirmed: "Jag hittade ett möjligt svar men kunde inte verifiera att meddelandena stöder det.",
     whichPerson: labels => `Vilken deltagare menar du? Ange ett av dessa visningsnamn: ${choices(labels)}`,
     limitedHistory: n => `Bara de senaste ${n} tillgängliga meddelandena inom perioden ingår; äldre meddelanden söktes inte igenom.`,
     askFailed: "Jag kunde inte söka efter svaret i meddelandena. Försök igen.",
@@ -53,7 +55,7 @@ const notices: Record<UiLanguage, ReplyText> = {
     summaryTooLarge: "El intervalo es demasiado grande para resumirlo. Prueba con menos mensajes o un periodo más corto.",
     summaryFailed: "No se pudieron obtener o resumir los mensajes. Revisa la configuración e inténtalo de nuevo.",
     askTooLarge: "El intervalo es demasiado grande para revisarlo. Prueba con menos mensajes o un periodo más corto.",
-    evidenceTooLarge: "Hay demasiados pasajes relevantes para compararlos en una respuesta. Especifica la persona, el hecho o la fecha.",
+    evidenceTooLarge: "Hay demasiados pasajes relevantes para compararlos en una respuesta. Especifica la persona, el hecho o la fecha.", unconfirmed: "Encontré una posible respuesta, pero no pude verificar que los mensajes la respalden.",
     whichPerson: labels => `¿A qué participante te refieres? Indica uno de estos nombres: ${choices(labels)}`,
     limitedHistory: n => `Solo se incluyen los últimos ${n} mensajes disponibles del periodo; no se buscaron los anteriores.`,
     askFailed: "No pude buscar la respuesta en estos mensajes. Inténtalo de nuevo.",
@@ -64,7 +66,7 @@ const notices: Record<UiLanguage, ReplyText> = {
   }
 }
 const neutral: ReplyText = {
-  evidenceTooLarge: "🔎 💬↓ /ask", whichPerson: labels => `👤? ${choices(labels)}`, limitedHistory: n => `⚠ 🕒 ≤ ${n} 💬.`,
+  evidenceTooLarge: "🔎 💬↓ /ask", unconfirmed: "⚠ 🔎 /ask", whichPerson: labels => `👤? ${choices(labels)}`, limitedHistory: n => `⚠ 🕒 ≤ ${n} 💬.`,
   summaryTooLarge: "⚠ 💬↓ /summarize", summaryFailed: "⚠ /summarize", askTooLarge: "⚠ 💬↓ /ask", askFailed: "⚠ /ask",
   unsupported: "⛔ /ask", refused: "⛔ 🖥 · 💬 ✓", notFound: n => `🔎 ${n} 💬 → ∅`, atLimit: n => `≤ ${n} 💬`, moreTime: "↗ 🕒", moreMessages: "↗ 💬", incompleteHistory: "⚠ 💬 …"
 }

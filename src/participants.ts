@@ -2,15 +2,15 @@
 export interface ParticipantHint { readonly name: string; readonly speaker: string }
 interface Candidate extends ParticipantHint { readonly parts: readonly string[]; readonly labelTokens: readonly string[] }
 interface Match { readonly hints: readonly ParticipantHint[]; readonly ambiguous?: readonly string[] }
-const words = (s: string) => s.normalize("NFKD").toLowerCase().replace(/\p{M}/gu, "").replace(/ı/g, "i").match(/[\p{L}\p{N}]+/gu) ?? []
+export const normalizedWords = (s: string) => s.normalize("NFKD").toLowerCase().replace(/\p{M}/gu, "").replace(/ı/g, "i").match(/[\p{L}\p{N}]+/gu) ?? []
 
 /** Resolve each occurrence separately: “Ayşe and Can” is not two people called Ayşe. */
 export function matchParticipants(question: string, records: readonly { readonly speaker: string; readonly speakerName?: string | null }[]): Match {
-  const tokens = words(question), wanted = new Set(tokens), byFirst = new Map<string, Candidate[]>(), seen = new Set<string>()
+  const tokens = normalizedWords(question), wanted = new Set(tokens), byFirst = new Map<string, Candidate[]>(), seen = new Set<string>()
   for (const { speaker, speakerName } of records) {
     if (speakerName === null || seen.has(speaker)) continue
     seen.add(speaker)
-    const name = speakerName ?? speaker, parts = words(name), labelTokens = words(speaker)
+    const name = speakerName ?? speaker, parts = normalizedWords(name), labelTokens = normalizedWords(speaker)
     if (!parts.length || !/\p{L}/u.test(parts[0]!)) continue
     for (const first of new Set([parts[0], labelTokens[0]])) {
       if (!first || !wanted.has(first)) continue

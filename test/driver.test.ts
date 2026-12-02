@@ -13,13 +13,14 @@ const normalize = (raw: Event) => ({ chatId: raw.room, ...(raw.thread ? { thread
 test("observed text profile defaults to channel thread, scopes and bounds process-local history, and sends plain text", async () => {
   const messages: Event[] = [event("1", "older"), event("2", "later"), event("3", "/help")]
   let destination: unknown
-  const driver = makeChatDriver<Event>({ allowedChats: ["#ok"], subscribe: emit => Effect.sync(() => messages.forEach(emit)), normalize,
+  const driver = makeChatDriver<Event>({ allowedChats: ["#ok"], subscribe: emit => Effect.sync(() => messages.forEach(emit)),
+    normalize: e => ({ ...normalize(e), ...(e.id === "2" ? { replyToId: "1" } : {}) }),
     history: { kind: "observed", capacity: 2 }, delivery: { kind: "text", send: (where, text) => Effect.sync(() => { destination = [where, text] }) } })
   const emitted: ChatMessage[] = []
   await Effect.runPromise(driver.run(message => emitted.push(message)))
   assert.equal(emitted[2]?.threadId, "#ok")
   const page = await Effect.runPromise(driver.history(emitted[2]!, { limit: 5 }))
-  assert.equal(page.complete, false)
+  assert.equal(page.complete, false); assert.equal(page.messages[1]?.replyToId, "1")
   assert.deepEqual(page.messages.map(row => row.id), ["1", "2"]) // the command doesn't evict evidence
   assert.equal(Reflect.set(emitted[2]!, "chatId", "#private"), false)
   await Effect.runPromise(driver.reply(emitted[2]!, "reply"))
