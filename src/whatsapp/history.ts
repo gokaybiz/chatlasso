@@ -16,6 +16,7 @@ export class HistoryStore {
   private readonly db: DatabaseSync
   private readonly insert: StatementSync
   private readonly linkMissing: StatementSync
+  private readonly nameMissing: StatementSync
   private readonly newest: StatementSync
   private readonly countMatching: StatementSync
   private readonly oldest: StatementSync
@@ -35,6 +36,7 @@ export class HistoryStore {
     this.insert = this.db.prepare("INSERT OR IGNORE INTO messages(chat,id,ts,speaker,body,reply_to_id) VALUES(?,?,?,?,?,?)")
     this.linkMissing = this.db.prepare(`UPDATE messages SET reply_to_id=? WHERE chat=? AND id=? AND ts=? AND body=?
       AND body<>'' AND reply_to_id IS NULL AND (speaker=? OR substr(speaker, -11)=?)`)
+    this.nameMissing = this.db.prepare(`UPDATE messages SET speaker=? WHERE chat=? AND id=? AND ts=? AND body=? AND body<>'' AND speaker=?`)
     // Empty bodies are ID receipts, not chat history (including for pagination anchors).
     const prior = "chat=? AND (ts<? OR (ts=? AND rowid<?)) AND body<>''"
     // Old caches may contain peer commands as text. Exclude those before LIMIT, not after paging.
@@ -52,6 +54,11 @@ export class HistoryStore {
   remember(m: ChatMessage) {
     const replyToId = m.replyToId && m.text.trim() ? m.replyToId : null
     const inserted = this.insertOnce(m.chatId, m.id, m.timestamp, m.speaker, m.text, replyToId)
+    if (inserted === undefined && m.speakerKey && m.speakerName && m.speaker === `${m.speakerName} [${m.speakerKey}]` &&
+        m.speakerKey !== unlinkedTag(m.chatId, m.id) && m.speakerKey !== participantTag(m.chatId, m.chatId)) {
+      // A history copy may omit names present on the live envelope. Fill the exact nameless original only.
+      this.nameMissing.run(m.speaker, m.chatId, m.id, m.timestamp, m.text, `Participant [${m.speakerKey}]`)
+    }
     if (inserted === undefined && replyToId) {
       // Enrich an exact redelivery without changing its text, sequence, sender, or first known link.
       const senderTag = / \[[0-9a-f]{8}\]$/u.exec(m.speaker)?.[0] ?? null

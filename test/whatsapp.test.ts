@@ -8,7 +8,7 @@ import { join } from "node:path"
 import { DatabaseSync } from "node:sqlite"
 import { Effect } from "effect"
 import {
-  DisconnectReason, generateWAMessageFromContent, proto, useMultiFileAuthState,
+  decodeMessageNode, DisconnectReason, generateWAMessageFromContent, proto, useMultiFileAuthState,
   type Contact, type WAMessage, type WAMessageKey
 } from "@whiskeysockets/baileys"
 import { runBot, type ChatMessage } from "../src/core.js"
@@ -334,6 +334,32 @@ test("history resolves missing push names only through a stable observed group p
   const unknown = later.find(m => m.id === "legacy-unknown")!.speaker
   assert.match(unknown, /^Participant /); assert.ok(!unknown.includes(legacy))
   assert.notEqual(unknown.slice(-10), later.find(m => m.id === "legacy-named")!.speaker.slice(-10))
+})
+
+test("group username on the native live key fills only the matching anonymous history row", async t => {
+  const { root } = await profile(t), store = new HistoryStore(root, me.id)
+  t.after(() => store.close())
+  const { fullMessage } = decodeMessageNode({ tag: "message", attrs: {
+    from: room, id: "original", t: "10", participant: pn, participant_username: "rana_OS"
+  } }, me.id, me.lid)
+  fullMessage.message = { conversation: "Same original body." }
+  const parse = (r: WAMessage) => messageFrom(r, me, true)!
+  const live = parse(fullMessage), historical = parse(proto.WebMessageInfo.decode(proto.WebMessageInfo.encode(fullMessage).finish()) as WAMessage)
+  assert.equal(live.speakerName, "rana_OS"); assert.equal(historical.speakerName, null)
+  assert.equal(parse({ ...fullMessage, pushName: "Rana" }).speakerName, "Rana")
+  for (const key of [{ ...fullMessage.key, participant: undefined }, { ...fullMessage.key, participantUsername: pn },
+    { ...fullMessage.key, participantUsername: "123456" }, { ...fullMessage.key, participantUsername: undefined, remoteJidUsername: "NotTheSender" }]) {
+    assert.equal(parse({ ...fullMessage, key }).speakerName, null)
+  }
+  assert.equal(parse({ ...fullMessage, key: { ...fullMessage.key, fromMe: true }, message: { conversation: "/help" } }).speakerName, null)
+  const anchor = { ...live, id: "end", timestamp: 20000 }, select = () => store.select(anchor, { limit: 3 })
+  const seq = store.remember(historical)
+  for (const changes of [{ text: "Other" }, { timestamp: live.timestamp + 1 }, { speakerKey: "ffffffff", speaker: "Rana [ffffffff]" }]) {
+    assert.equal(store.remember({ ...live, ...changes }), undefined); assert.equal(select()[0]?.speakerName, null)
+  }
+  assert.equal(store.remember(live), undefined); assert.equal(select()[0]?.speakerName, "rana_OS"); assert.equal(select()[0]?.sequence, seq)
+  store.remember(parse({ ...fullMessage, pushName: "A different name" })); assert.equal(select()[0]?.speakerName, "rana_OS")
+  store.reserveId(room, "receipt", live.timestamp); store.remember({ ...live, id: "receipt" }); assert.equal(select().length, 1)
 })
 
 test("bare /ask posts one quoted fallback or grounded answer in its allowed group", { timeout: 5000 }, async t => {

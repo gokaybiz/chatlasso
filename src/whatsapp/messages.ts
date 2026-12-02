@@ -9,6 +9,13 @@ export const participantTag = (chat: string, jid: string) => tag(chat, jidNormal
 export const unlinkedTag = (chat: string, id: string) => tag(chat, "anonymous\0" + id)
 const tag = (chat: string, key: string) => createHash("sha256").update(chat + "\0" + key).digest("hex").slice(0, 8)
 
+// Baileys annotates a live group message key with participant_username independently of pushName.
+// A phone/JID, a quoted sender, and the linked account’s contact nickname are not public usernames.
+function groupUsername(value: string | undefined) {
+  const name = value?.trim().replace(/^@/u, "")
+  return name && name.length <= 64 && /\p{L}/u.test(name) && /^[\p{L}\p{M}\p{N}_.-]+$/u.test(name) ? name : undefined
+}
+
 export function messageFrom(raw: WAMessage, me: Contact, historical: boolean, allowSelfReply?: (nativeParentId: string) => boolean): ChatMessage | undefined {
   const { remoteJid: chatId, id, fromMe } = raw.key
   const isSelf = fromMe === true
@@ -31,6 +38,9 @@ export function messageFrom(raw: WAMessage, me: Contact, historical: boolean, al
   // A missing participant JID is not an identity: keep such records deliberately unlinked.
   const speakerKey = participant && jidDecode(participant)?.user && !isJidGroup(participant) ? participantTag(chatId, participant) : null
   const senderTag = speakerKey ?? unlinkedTag(chatId, id)
+  const username = speakerKey && raw.key.participant && (!isSelf || aliases.has(jidNormalizedUser(raw.key.participant)))
+    ? groupUsername(raw.key.participantUsername) : undefined
+  const speakerName = raw.pushName?.trim() || username || null
   const context = payload?.contextInfo
   // Baileys decodes an absent remoteJid as null. Never import an embedded quotation or a foreign-chat link.
   const replyToId = context?.remoteJid == null || context.remoteJid === chatId ? context?.stanzaId : undefined
@@ -38,8 +48,8 @@ export function messageFrom(raw: WAMessage, me: Contact, historical: boolean, al
   return {
     chatId, threadId: chatId, id, timestamp, fromSelf: isSelf, historical, text,
     ...(typeof replyToId === "string" && replyToId.trim() && replyToId !== id ? { replyToId } : {}),
-    speakerKey, speakerName: raw.pushName?.trim() || null,
-    speaker: (raw.pushName?.trim() || "Participant") + " [" + senderTag + "]",
+    speakerKey, speakerName,
+    speaker: (speakerName || "Participant") + " [" + senderTag + "]",
     isDirect: false, mentionsSelf, commandText
   }
 }
