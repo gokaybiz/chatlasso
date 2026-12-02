@@ -1,5 +1,9 @@
 import { uiLanguage, type UiLanguage } from "./language.js"
 
+/** Only a grounded answer or a question inviting clarification can itself be quoted to continue /ask. */
+export interface BotReply { readonly text: string; readonly followUp: "answer" | "clarification" | null }
+export const botReply = (text: string, followUp: BotReply["followUp"] = null): BotReply => ({ text, followUp })
+
 interface ReplyText {
   summaryTooLarge: string; summaryFailed: string; askTooLarge: string; askFailed: string; unsupported: string; refused: string
   generalFailed: string; generalUnsupported: string; generalUnknown: string; generalRefused: string

@@ -1,7 +1,7 @@
 import { Effect, Schema } from "effect"
 import type { ParticipantHint } from "./participants.js"
 import { batchStarts, evidenceRecords, isChatCommand } from "./question-context.js"
-import { replyText } from "./reply-text.js"
+import { botReply, replyText } from "./reply-text.js"
 
 export interface TranscriptRecord {
   readonly time: string; readonly speaker: string; readonly text: string
@@ -75,7 +75,7 @@ interface QuestionService {
 export const answerQuestion = Effect.fn("ChatSummarizer.answer")(function*(
   service: QuestionService, input: AnswerInput, window: RetryWindow, maxChars: number, language: string
 ) {
-  const ui = replyText(language), missing = () => notFound(input, window, language)
+  const ui = replyText(language), missing = () => botReply(notFound(input, window, language))
   const records = input.messages
   if (!records.length) return missing()
   // Retain name hints and the quoted clarification context in each bounded stage.
@@ -84,7 +84,7 @@ export const answerQuestion = Effect.fn("ChatSummarizer.answer")(function*(
   const request = (messages: readonly TranscriptRecord[]): AnswerInput => ({ question: input.question, messages, ...questionContext })
   const overhead = JSON.stringify(request([])).length
   const starts = batchStarts(records, overhead, maxChars)
-  if (!starts) return ui.askTooLarge
+  if (!starts) return botReply(ui.askTooLarge)
   let context = records
   if (starts.length > 1) {
     const candidates = new Set<number>()
@@ -92,32 +92,32 @@ export const answerQuestion = Effect.fn("ChatSummarizer.answer")(function*(
       const batch = records.slice(start, starts[i + 1]), data = request(batch)
       if (service.select) {
         const result = yield* decodeSelection(yield* service.select(data))
-        if (result.refused) return ui.refused
-        if (new Set(result.messages).size !== result.messages.length || result.messages.some(n => n < 1 || n > batch.length)) return ui.askFailed
+        if (result.refused) return botReply(ui.refused)
+        if (new Set(result.messages).size !== result.messages.length || result.messages.some(n => n < 1 || n > batch.length)) return botReply(ui.askFailed)
         for (const n of result.messages) candidates.add(start + n - 1)
       } else {
         // Legacy providers may select candidates with their original per-batch quotations, never generated prose.
         const result = yield* decodeAnswer(yield* service.answer(data))
-        if (result.refused === true) return ui.refused
+        if (result.refused === true) return botReply(ui.refused)
         if (citedSources(result, batch)) for (const { message } of result.evidence) candidates.add(start + message - 1)
       }
     }
     const selected = evidenceRecords(input, candidates, overhead, maxChars)
-    if (!selected) return ui.evidenceTooLarge
+    if (!selected) return botReply(ui.evidenceTooLarge, "clarification")
     if (!selected.length) return missing()
     context = selected
   }
   const result = yield* decodeAnswer(yield* service.answer(request(context)))
-  if (result.refused === true) return ui.refused
+  if (result.refused === true) return botReply(ui.refused)
   const sources = citedSources(result, context, service.verify ? records : undefined)
-  if (!sources) return result.found ? ui.unconfirmed : missing()
+  if (!sources) return result.found ? botReply(ui.unconfirmed) : missing()
   const answer = result.answer.trim(), quotes = sources.map(s => `“${s.quote}” — ${s.speaker.slice(0, 120)}`)
   if (!service.verify) {
     const direct = sources.findIndex(s => s.text.trim() === answer && s.quote.trim() === answer)
-    return direct < 0 ? ui.unconfirmed : quotes[direct]!
+    return direct < 0 ? botReply(ui.unconfirmed) : botReply(quotes[direct]!, "answer")
   }
   const check: AnswerVerification = { question: input.question, answer, evidence: sources, ...questionContext }
-  if (JSON.stringify(check).length > maxChars) return ui.evidenceTooLarge
-  if ((yield* service.verify(check)) !== true) return ui.unconfirmed
-  return [answer, ...quotes].join("\n")
+  if (JSON.stringify(check).length > maxChars) return botReply(ui.evidenceTooLarge, "clarification")
+  if ((yield* service.verify(check)) !== true) return botReply(ui.unconfirmed)
+  return botReply([answer, ...quotes].join("\n"), "answer")
 })

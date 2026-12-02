@@ -381,6 +381,30 @@ test("bare /ask posts one quoted fallback or grounded answer in its allowed grou
   }
 })
 
+test("native quotes of another member, the account owner's command, or a delivered bot error are silent", { timeout: 5000 }, async t => {
+  const { root } = await profile(t, true), { sock, ev } = fakeSocket(me), stop = new AbortController()
+  const command: WAMessage = { ...raw("operator-ask", 200, "/ask 1 What happened?"), key: { remoteJid: room, id: "operator-ask", fromMe: true } }
+  const quoted = (id: string, parent: string): WAMessage => ({ ...raw(id, 300, ""), message: { extendedTextMessage: {
+    text: "Which one?", contextInfo: { stanzaId: parent, quotedMessage: { conversation: "Which participant do you mean?" } }
+  } } })
+  const sentTo: (string | null | undefined)[] = [], historyReads: string[] = []
+  let answers = 0
+  sock.sendMessage = async (_, _content, options) => {
+    sentTo.push(options.quoted.key.id)
+    if (options.quoted === command) notify(ev, [quoted("q-peer", "peer-source"), quoted("q-owner", "operator-ask"),
+      quoted("q-error", options.messageId), raw("end-help", 301, "/help")])
+    if (options.quoted.key.id === "end-help") setImmediate(() => stop.abort())
+  }
+  const driver = makeWhatsAppDriver({ stateDir: root, allowedChats: [room] }, { connect() {
+    setImmediate(() => { ev.emit("connection.update", { connection: "open" }); notify(ev, [raw("peer-source", 100, "Which participant do you mean?"), command]) })
+    return sock
+  } })
+  const observed = { ...driver, history: (...args: Parameters<typeof driver.history>) => { historyReads.push(args[0].id); return driver.history(...args) } }
+  await assert.rejects(Effect.runPromise(runBot(observed, { summarize: () => Effect.die("unused"), answer: () => { answers++; return Effect.fail(new Error("fixture")) } }),
+    { signal: AbortSignal.any([stop.signal, t.signal]) }))
+  assert.deepEqual(sentTo, ["operator-ask", "end-help"]); assert.deepEqual(historyReads, ["operator-ask"]); assert.equal(answers, 1)
+})
+
 test("a linked owner can quote a delivered grounded answer and continue the original ask", { timeout:5000 }, async t => {
   const { root } = await profile(t,true), stop = new AbortController(), {sock,ev}=fakeSocket(me)
   const command = raw("root-ask",200,"/ask 2 what was agreed?")

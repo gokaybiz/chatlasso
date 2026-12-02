@@ -26,7 +26,7 @@ test("a real clarification uses the original anchor, clarified speaker, previous
       if (req !== ask) { assert.match(text, /Tatil/); return }
       assert.match(text, /Ayşe Demir/); assert.match(text, /Ayşe Yılmaz/)
       register!("outbound"); assert.equal(known("room","room","outbound"),true)
-      for (const bad of [quote("pasted",{replyToId:undefined,text}),quote("fake",{replyToId:"other"}),quote("other",{chatId:"else"}),quote("thread",{threadId:"else"}),quote("replay",{historical:true}),quote("dm",{isDirect:true}),quote("echo",{fromSelf:true,selfOrigin:"bot"}),quote("blank",{text:"  "}),quote("oversize",{text:"z".repeat(2001)})]) push(bad)
+      for (const bad of [quote("pasted",{replyToId:undefined,text}),quote("fake",{replyToId:"other"}),quote("quoted-command",{replyToId:ask.id}),quote("quoted-peer",{replyToId:"d"}),quote("other",{chatId:"else"}),quote("thread",{threadId:"else"}),quote("replay",{historical:true}),quote("dm",{isDirect:true}),quote("echo",{fromSelf:true,selfOrigin:"bot"}),quote("blank",{text:"  "}),quote("oversize",{text:"z".repeat(2001)})]) push(bad)
       push(quote("follow"));push(quote("follow"));push(quote("another-peer",{speaker:"Another peer"}));done.resolve()
     })
   }
@@ -40,12 +40,53 @@ test("a real clarification uses the original anchor, clarified speaker, previous
   assert.deepEqual(replies,["ask","follow","another-peer"]); assert.equal(found.length,2); assert.equal(reads.length,3); assert.ok(reads.every(r=>r===ask))
 })
 
+test("quoting bot notices, non-grounded replies or another member never starts another job", {timeout: 5000}, async t => {
+  const base: SummaryProvider = {summarize:()=>Effect.succeed({participants:[],events:[],discussions:[]})}
+  const miss = {found:false, language:"en", answer:"", evidence:[]}, row = {...ask, id:"a-peer-message", timestamp:500, text:"Friday was chosen."}
+  const cases: {name:string; command?:string; service?:Partial<SummaryProvider>; messages?:ChatMessage[]; budget?:number}[] = [
+    {name:"unsupported"}, {name:"provider error",service:{answer:()=>Effect.fail(new Error("fixture"))}},
+    {name:"refusal",service:{answer:()=>Effect.succeed({...miss,refused:true})}},
+    {name:"unconfirmed",service:{answer:()=>Effect.succeed({...miss,found:true,answer:"a guess"})}},
+    {name:"not found with a suggested new command",service:{answer:()=>Effect.succeed(miss)}},
+    {name:"smaller window required",service:{answer:()=>Effect.die("oversized record")},budget:20},
+    {name:"empty ranking",command:"/ask 2 Who sent the most messages?",messages:[]},
+    {name:"help",command:"/help"}, {name:"usage",command:"/ask 0 why?"}, {name:"summary",command:"/summarize 2"},
+    {name:"standalone answer",command:"/ask -1 5*5=?",service:{answerGeneral:()=>Effect.succeed({status:"answered",answer:"25"})}}
+  ]
+  for (const {name,command,service,messages,budget} of cases) {
+    const root = {...ask, text:command ?? "/ask 2 What happened?"}, done = latch(), sent:string[]=[]
+    let push:(m:ChatMessage)=>void = ()=>{}, tracked:((chat:string,thread:string,id:string)=>boolean)|undefined, extraReads=0
+    const driver:ChatDriver = {
+      run:(emit,lookup)=>Effect.promise(async()=>{push=emit;tracked=lookup;emit(root);await done.promise}),
+      history:()=>Effect.sync(()=>{if(sent.length) extraReads++;return {complete:true,messages:messages ?? [row]}}),
+      reply:(m,_text,register)=>Effect.sync(()=>{
+        sent.push(m.id)
+        if(m !== root) return
+        assert.equal(register,undefined,name);assert.equal(tracked!(root.chatId,root.threadId,"outbound"),false,name)
+        push(quote("native-reply-to-notice"));push(quote("native-reply-to-member",{replyToId:row.id}));done.resolve()
+      })
+    }
+    await Effect.runPromise(runBot(driver,{...base,...service},{maxTranscriptChars:budget}),{signal:t.signal})
+    assert.deepEqual(sent,[root.id],name);assert.equal(extraReads,0,name)
+  }
+})
+
+test("a request to narrow the evidence *is* a follow-up question even without a question mark", async () => {
+  const root = {...ask,text:"/ask 8 What happened?"}, messages = Array.from({length:8},(_,i)=>({...ask,id:String(i),timestamp:i,text:"x".repeat(130)}))
+  let eligible=false, reply=""
+  const driver:ChatDriver = {run:emit=>Effect.sync(()=>emit(root)),history:()=>Effect.succeed({complete:true,messages}),
+    reply:(_,text,register)=>Effect.sync(()=>{reply=text; eligible=!!register;register?.("narrow")})}
+  await Effect.runPromise(runBot(driver,{summarize:()=>Effect.die("unexpected"),answer:()=>Effect.die("too many candidates"),
+    selectEvidence:x=>Effect.succeed({refused:false,messages:x.messages.map((_,i)=>i+1)})},{maxTranscriptChars:600}))
+  assert.match(reply,/Ask about a more specific/);assert.equal(eligible,true)
+})
+
 test("a synchronous native reply queued before a failed send is revoked; explicit commands still win", {timeout:3500}, async t => {
   const done = latch(), replies: string[] = [], reads: ChatMessage[] = []
   let push: (m: ChatMessage) => void = () => {}
   const driver: ChatDriver = {
     run: emit => Effect.promise(async()=>{push=emit;emit(ask);await done.promise}),
-    history: req => Effect.sync(()=>{reads.push(req);return {complete:false,messages:[]}}),
+    history: req => Effect.sync(()=>{reads.push(req);return {complete:true,messages:[{...ask,id:"src",timestamp:500,text:"It was Friday."}]}}),
     reply: (req, _, register) => Effect.gen(function*(){
       replies.push(req.id)
       if(req !== ask) return
@@ -53,6 +94,6 @@ test("a synchronous native reply queued before a failed send is revoked; explici
       return yield* Effect.fail(new Error("synthetic acknowledgement failure"))
     })
   }
-  await Effect.runPromise(runBot(driver,{summarize:()=>Effect.die("unused"),answer:()=>Effect.die("no originals")}),{signal:t.signal})
+  await Effect.runPromise(runBot(driver,{summarize:()=>Effect.die("unused"),answer:()=>Effect.succeed({found:true,language:"en",answer:"It was Friday.",evidence:[{message:1,quote:"It was Friday."}]})}),{signal:t.signal})
   assert.deepEqual(reads,[ask]);assert.deepEqual(replies,["ask","help"])
 })

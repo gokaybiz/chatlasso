@@ -88,6 +88,7 @@ test("an index repair never bypasses verification, uniqueness, complete text, an
       evidence: [{ message: variant === "out of range" ? 4 : 2, quote: variant === "partial" ? "library moved" : source }] }),
       ...(variant === "no verifier" ? {} : { verify: () => Effect.sync(() => { checks++; return true }) })
     }, { question: "Why?", messages }, window, 60_000, "en"))
-    assert.match(result, /couldn't verify/, variant); assert.equal(result.includes(source), false, variant); assert.equal(checks, 0, variant)
+    assert.match(result.text, /couldn't verify/, variant); assert.equal(result.text.includes(source), false, variant)
+    assert.equal(result.followUp, null, variant); assert.equal(checks, 0, variant)
   }
 })

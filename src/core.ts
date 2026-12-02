@@ -12,7 +12,7 @@ import { languageCode, questionLanguage, selectLanguage, type LanguageContext } 
 export type { ParticipantHint } from "./participants.js"
 export type { LanguageContext, ReplyLanguage } from "./language.js"
 import { renderSummary, type SummaryReport } from "./report.js"
-import { replyText, usageText } from "./reply-text.js"
+import { botReply, replyText, usageText } from "./reply-text.js"
 export type { SummaryReport } from "./report.js"
 export { AnswerSchema, GeneralAnswerSchema, type Answer, type AnswerInput, type AnswerVerification, type EvidenceSelection, type GeneralAnswer } from "./questions.js"
 export { MAX_MESSAGES } from "./windows.js"
@@ -133,25 +133,26 @@ const report = Effect.fn("ChatSummarizer.report")(function*(
   driver: ChatDriver, provider: SummaryProvider, { message, command, followup }: Job, max: number, monthMax: number, maxChars: number, fallback: string
 ) {
   const anchorMessage = followup?.root ?? message
-  if (command.kind === "usage") return usageText(max, monthMax, fallback, MAX_QUESTION_CHARS)
+  const usage = () => botReply(usageText(max, monthMax, fallback, MAX_QUESTION_CHARS))
+  if (command.kind === "usage") return usage()
   if (command.kind === "general") {
     const ui = replyText(fallback)
-    if (!provider.answerGeneral) return ui.generalUnsupported
+    if (!provider.answerGeneral) return botReply(ui.generalUnsupported)
     const result = yield* provider.answerGeneral(command.question, { language: fallback })
     const decoded = yield* Schema.decodeUnknownEffect(GeneralAnswerSchema, { onExcessProperty: "error" })(result)
-    if (decoded.status === "unknown") return ui.generalUnknown
-    if (decoded.status === "refused") return ui.generalRefused
+    if (decoded.status === "unknown") return botReply(ui.generalUnknown)
+    if (decoded.status === "refused") return botReply(ui.generalRefused)
     const answer = decoded.answer.trim()
-    return answer && answer.length <= MAX_QUESTION_CHARS ? answer : ui.generalFailed
+    return botReply(answer && answer.length <= MAX_QUESTION_CHARS ? answer : ui.generalFailed)
   }
   const before = anchorMessage.timestamp
   const anchor = DateTime.make(before)
-  if (Option.isNone(anchor)) return usageText(max, monthMax, fallback, MAX_QUESTION_CHARS)
+  if (Option.isNone(anchor)) return usage()
   const selectedWindow = command.window
   const activity = command.kind !== "ask" ? undefined : followup ? followupActivity(followup.question, commandBody(message)) : activityIntent(command.question)
   const since = selectedWindow.kind === "time" ? timeSince(anchor.value, selectedWindow) : undefined
-  if (selectedWindow.kind === "time" && since === undefined) return usageText(max, monthMax, fallback, MAX_QUESTION_CHARS)
-  if (command.kind === "ask" && !provider.answer && !activity) return replyText(fallback).unsupported
+  if (selectedWindow.kind === "time" && since === undefined) return usage()
+  if (command.kind === "ask" && !provider.answer && !activity) return botReply(replyText(fallback).unsupported)
   // One extra eligible row distinguishes an exactly-full time range from an oversized one.
   const limit = selectedWindow.kind === "count" ? selectedWindow.count : monthMax + 1
   const page = yield* driver.history(anchorMessage, { limit, since })
@@ -170,13 +171,13 @@ const report = Effect.fn("ChatSummarizer.report")(function*(
   const timeTruncated = since !== undefined && unique.size > monthMax
   if (activity) {
     const result = yield* activityReport(activity, eligible, language, provider.describeTopics ? input => provider.describeTopics!(input, context) : undefined, maxChars)
-    return timeTruncated ? `${ui.limitedHistory(eligible.length)}\n${result}` : result
+    return botReply(timeTruncated ? `${ui.limitedHistory(eligible.length)}\n${result}` : result, eligible.length ? "answer" : null)
   }
   const records = eligible.map(({ timestamp, speaker, text }) => ({ time: DateTime.formatIso(DateTime.makeUnsafe(timestamp)), speaker, text }))
   if (command.kind === "ask") {
     const clarified = followup ? matchParticipants(commandBody(message), eligible) : undefined
     const participants = clarified && (clarified.ambiguous || clarified.hints.length) ? clarified : matchParticipants(followup?.question ?? command.question, eligible)
-    if (participants.ambiguous) return ui.whichPerson(participants.ambiguous)
+    if (participants.ambiguous) return botReply(ui.whichPerson(participants.ambiguous), "clarification")
     const coverage = timeTruncated ? ui.limitedHistory(records.length) : ""
     return yield* answerQuestion({
       answer: input => provider.answer!(input, context),
@@ -184,8 +185,8 @@ const report = Effect.fn("ChatSummarizer.report")(function*(
       select: provider.selectEvidence ? input => provider.selectEvidence!(input, context) : undefined
     }, { question: command.question, messages: withReplyLinks(records, eligible), ...(followup ? { previousReply: followup.previousReply } : {}), ...(participants.hints.length ? { participantHints: participants.hints } : {}) },
     { kind: selectedWindow.kind, max, next: timeTruncated || command.question.length > MAX_QUESTION_CHARS ? undefined : largerWindow(selectedWindow, max, anchor.value) }, maxChars, language).pipe(
-      Effect.map(text => coverage && text !== ui.refused && text !== ui.askFailed ? `${coverage} ${text}` : text),
-      Effect.catch(() => Effect.succeed(ui.askFailed))
+      Effect.map(reply => coverage && reply.text !== ui.refused && reply.text !== ui.askFailed ? { ...reply, text: `${coverage} ${reply.text}` } : reply),
+      Effect.catch(() => Effect.succeed(botReply(ui.askFailed)))
     )
   }
 
@@ -203,7 +204,7 @@ const report = Effect.fn("ChatSummarizer.report")(function*(
   const rendered = records.length ? summarizeRecords(records, provider, maxChars, context).pipe(
     Effect.flatMap(summary => summary === undefined ? Effect.succeed(ui.summaryTooLarge) : format(summary))
   ) : format(null)
-  return yield* rendered.pipe(Effect.catch(() => Effect.succeed(ui.summaryFailed)))
+  return yield* rendered.pipe(Effect.catch(() => Effect.succeed(ui.summaryFailed)), Effect.map(text => botReply(text)))
 })
 
 export const runBot = Effect.fn("ChatSummarizer.run")(function*(driver: ChatDriver, provider: SummaryProvider, options: BotOptions = {}) {
@@ -242,10 +243,10 @@ export const runBot = Effect.fn("ChatSummarizer.run")(function*(driver: ChatDriv
     return report(driver, provider, job, max, monthMax, maxChars, fallback).pipe(
       Effect.catch(() => {
         const ui = replyText(fallback)
-        return Effect.succeed(job.command.kind === "general" ? ui.generalFailed : job.command.kind === "ask" ? ui.askFailed : ui.summaryFailed)
+        return Effect.succeed(botReply(job.command.kind === "general" ? ui.generalFailed : job.command.kind === "ask" ? ui.askFailed : ui.summaryFailed))
       }),
       // Do not retry sends blindly: a rejected send may already have reached the chat.
-      Effect.flatMap(text => replies.send(driver, job.message, text, job.command.kind === "ask" ? {
+      Effect.flatMap(reply => replies.send(driver, job.message, reply.text, reply.followUp !== null && job.command.kind === "ask" ? {
         root: job.followup?.root ?? job.message, window: job.command.window, question: job.followup?.question ?? job.command.question
       } : undefined)),
       Effect.catch(() => Effect.logWarning("Could not deliver a chat summary reply"))
