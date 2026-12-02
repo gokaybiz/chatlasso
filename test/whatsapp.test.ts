@@ -13,6 +13,7 @@ import {
 } from "@whiskeysockets/baileys"
 import { runBot, type ChatMessage } from "../src/core.js"
 import { makeWhatsAppDriver } from "../src/whatsapp.js"
+import { WhatsAppAttribution } from "../src/whatsapp/attribution.js"
 import { messageFrom, participantTag } from "../src/whatsapp/messages.js"
 import { HistoryStore, readHistory } from "../src/whatsapp/history.js"
 import type { Socket } from "../src/whatsapp/socket.js"
@@ -334,6 +335,39 @@ test("history resolves missing push names only through a stable observed group p
   const unknown = later.find(m => m.id === "legacy-unknown")!.speaker
   assert.match(unknown, /^Participant /); assert.ok(!unknown.includes(legacy))
   assert.notEqual(unknown.slice(-10), later.find(m => m.id === "legacy-named")!.speaker.slice(-10))
+})
+
+test("public attribution never prints archive tags and does not merge colliding or unnamed senders", () => {
+  const attribution = new WhatsAppAttribution(), first = cmdForHistory()
+  const person = (id: string, key: string, name: string | null, linked = true) => ({ ...first, id, speaker: (name ?? "Participant") + " [" + key + "]", speakerName: name, speakerKey: linked ? key : null })
+  const rows = [person("1","aaaaaaaa","Sam"), person("2","bbbbbbbb","Sam"), person("3","cccccccc","Sam (1)"),
+    person("4","dddddddd",null), person("5","eeeeeeee",null,false), person("6","ffffffff",null,false), person("7","aaaaaaaa","Sam")]
+  const visible = attribution.window(rows)
+  assert.deepEqual(visible.map(m => m.speaker), ["Sam (2)", "Sam (3)", "Sam (1)", "👤 (1)", "👤 (2)", "👤 (3)", "Sam (2)"])
+  assert.deepEqual(visible.map(m => m.speakerKey), rows.map(m => m.speakerKey)); assert.equal(visible[3]!.speakerName, null)
+  assert.equal(attribution.outgoing(room, "Sam [AAAAAAAA] · dddddddd · commit [defaced0] · 12345678"), "Sam […] · … · commit [defaced0] · 12345678")
+  assert.equal(attribution.outgoing("other", "commit aaaaaaaa"), "commit aaaaaaaa")
+  assert.equal(attribution.outgoing(room, "Participant [abcd1234]"), "Participant […]")
+})
+
+test("the native send hides participant keys in summaries, citations, clarification options and standalone answers", {timeout: 5000}, async t => {
+  const { root } = await profile(t, true), stop = new AbortController(), {sock, ev} = fakeSocket(me)
+  const jids = [pn, "3333@s.whatsapp.net"], tags = jids.map(j => participantTag(room,j))
+  const a = { ...raw("src-a",100,"The choir chose Friday for rehearsal."), pushName:"Alex" }
+  const b = { ...raw("src-b",101,"The choir booked the hall."), key:{remoteJid:room,id:"src-b",participant:jids[1]}, pushName:"Alex" }
+  const cmds = ["/summarize 2", "/ask 2 Who booked the hall?", "/ask 2 What did Alex say?", "/ask -1 What is the example code?"].map((s,i)=>raw("cmd-"+i,200+i,s))
+  const sends: Parameters<Socket["sendMessage"]>[] = []; let summaryCalls=0, questionCalls=0, historyCalls=0
+  sock.sendMessage = async (...args) => { sends.push(args); if(sends.length===cmds.length) setImmediate(()=>stop.abort()) }
+  const driver = makeWhatsAppDriver({stateDir:root,allowedChats:[room]}, {connect:()=>{setImmediate(()=>{ev.emit("connection.update",{connection:"open"});sync(ev,[a,b]);notify(ev,cmds)});return sock}})
+  await assert.rejects(Effect.runPromise(runBot({...driver,history:(...args)=>{ historyCalls++; return driver.history(...args) }},{
+    summarize:s=>Effect.sync(()=>{summaryCalls++;assert.deepEqual(JSON.parse(s).map((m:ChatMessage)=>m.speaker),["Alex (1)","Alex (2)"]);return {participants:[],events:["The choir booked the hall."],discussions:[]}}),
+    answer:q=>Effect.sync(()=>{questionCalls++;assert.deepEqual(q.messages.map(m=>m.speaker),["Alex (1)","Alex (2)"]);assert.ok(tags.every(tag=>!JSON.stringify(q).includes(tag)));return {found:true,language:"en",answer:b.message!.conversation!,evidence:[{message:2,quote:b.message!.conversation!}]}}),
+    answerGeneral:()=>Effect.succeed({status:"answered",answer:`An old label: Alex [${tags[0]}]. Actual commit: [defaced0].`})
+  }),{signal:AbortSignal.any([stop.signal,t.signal])}))
+  assert.equal(summaryCalls,1);assert.equal(questionCalls,1);assert.equal(historyCalls,3)
+  assert.deepEqual(sends.map(args=>args[2].quoted.key.id),cmds.map(c=>c.key.id));const bodies=sends.map(s=>s[1].text)
+  assert.ok(bodies.every(s=>tags.every(tag=>!s.includes(tag))));assert.match(bodies[1]!,/— Alex \(2\)/);assert.match(bodies[2]!,/Alex \(1\).*Alex \(2\)/)
+  assert.equal(bodies[3], "An old label: Alex […]. Actual commit: [defaced0].")
 })
 
 test("group username on the native live key fills only the matching anonymous history row", async t => {

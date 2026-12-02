@@ -6,6 +6,7 @@ import { whatsAppProfile } from "./whatsapp/profile.js"
 import { setTimeout as delay } from "node:timers/promises"
 import type { ChatDriver, ChatMessage } from "./core.js"
 import { formatWhatsAppSummary } from "./whatsapp/format.js"
+import { WhatsAppAttribution } from "./whatsapp/attribution.js"
 import { isChatCommand } from "./question-context.js"
 import { HistoryStore, readHistory } from "./whatsapp/history.js"
 import { messageFrom } from "./whatsapp/messages.js"
@@ -55,6 +56,7 @@ export function makeWhatsAppDriver(options: WhatsAppOptions = {}, overrides: Par
   const allowed = new Set(options.allowedChats)
   const permits = (chat: string) => isJidGroup(chat) && allowed.has(chat)
   const { accountDir, authDir } = whatsAppProfile(options.stateDir)
+  const attribution = new WhatsAppAttribution()
   // The originating message object is the reply capability. No unbounded global raw-message cache.
   const receipts = new WeakMap<ChatMessage, { live: Live; raw: WAMessage }>()
   let active: Live | undefined
@@ -119,11 +121,12 @@ export function makeWhatsAppDriver(options: WhatsAppOptions = {}, overrides: Par
               const tracked = (id: string) => isTrackedReply?.(chat, chat, id) === true
               const message = messageFrom(raw, me, historical || !opened, tracked)
               if (!message) continue
+              attribution.remember(message)
               const interaction = message.fromSelf || isChatCommand(message.commandText ?? message.text) || (message.replyToId && tracked(message.replyToId))
               const sequence = interaction ? live.store.reserveId(chat, message.id, message.timestamp) : live.store.remember(message)
               if (sequence === undefined || message.historical) continue
               // Only now is a live account-sent command known not to be a reply we reserved.
-              const event: ChatMessage = { ...message, sequence, selfOrigin: message.fromSelf ? "operator" : undefined }
+              const event: ChatMessage = { ...attribution.event(message), sequence, selfOrigin: message.fromSelf ? "operator" : undefined }
               receipts.set(event, { raw, live })
               emit(event)
             }
@@ -205,9 +208,10 @@ export function makeWhatsAppDriver(options: WhatsAppOptions = {}, overrides: Par
     listenOnly: onConnected => session("listen-only", () => {}, onConnected).pipe(Effect.asVoid),
     run: (emit, isTrackedReply) => session("start", emit, undefined, isTrackedReply).pipe(Effect.asVoid),
     history: (request, query) => Effect.tryPromise({
-      try: signal => {
+      try: async signal => {
         const { raw, live } = receipt(request)
-        return readHistory(live.store, live.socket, request, raw.key, query, AbortSignal.any([signal, live.signal]), runtime.historyWaitMs)
+        const page = await readHistory(live.store, live.socket, request, raw.key, query, AbortSignal.any([signal, live.signal]), runtime.historyWaitMs)
+        return { ...page, messages: attribution.window(page.messages) }
       }, catch: () => new Error("WhatsApp history unavailable")
     }),
     formatSummary: formatWhatsAppSummary,
@@ -218,7 +222,7 @@ export function makeWhatsAppDriver(options: WhatsAppOptions = {}, overrides: Par
         // Reserve before send: an echo can beat its acknowledgement, or the acknowledgement can be lost.
         if (live.store.reserveId(request.chatId, messageId, Date.now()) === undefined) throw new Error("WhatsApp reply ID reservation failed")
         onNativeId?.(messageId)
-        await live.socket.sendMessage(request.chatId, { text, linkPreview: null }, { quoted: raw, messageId })
+        await live.socket.sendMessage(request.chatId, { text: attribution.outgoing(request.chatId, text), linkPreview: null }, { quoted: raw, messageId })
       }, catch: () => new Error("WhatsApp reply unavailable")
     })
   }
