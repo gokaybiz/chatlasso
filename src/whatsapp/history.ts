@@ -102,7 +102,8 @@ export class HistoryStore {
     return rows.map(row => {
       const name = row.speaker.replace(/ \[[0-9a-f]{8}\]$/u, "")
       const tag = / \[([0-9a-f]{8})\]$/u.exec(row.speaker)?.[1]
-      return { ...row, ...(tag ? { speakerKey: tag === unlinkedTag(m.chatId, row.id) ? null : tag } : {}), speakerName: name === "Participant" ? null : name }
+      const knownSender = tag && tag !== unlinkedTag(m.chatId, row.id) && tag !== participantTag(m.chatId, m.chatId)
+      return { ...row, ...(tag ? { speakerKey: knownSender ? tag : null } : {}), ...(knownSender ? { senderHash: tag } : {}), speakerName: name === "Participant" ? null : name }
     })
   }
   anchor(m: ChatMessage, fallback: WAMessageKey): Anchor {

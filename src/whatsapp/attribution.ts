@@ -16,42 +16,19 @@ export class WhatsAppAttribution {
     this.tags.delete(key); this.tags.add(key)
     if (this.tags.size > MAX_MESSAGES + 256) this.tags.delete(this.tags.values().next().value!)
   }
-  event(m: ChatMessage): ChatMessage { return { ...m, speaker: publicName(m) } }
+  event(m: ChatMessage): ChatMessage { this.remember(m); return { ...m, speaker: publicName(m) } }
 
   window(rows: readonly ChatMessage[]): ChatMessage[] {
-    // Never equate two missing identities, or merge different people who chose the same nickname.
-    const bases = new Map<string, Map<string, string>>()
-    const identity = (m: ChatMessage) => m.speakerKey === undefined ? `legacy:${m.speaker}` : m.speakerKey ? `sender:${m.speakerKey}` : `unlinked:${m.id}`
-    for (const m of rows) {
-      this.remember(m)
-      const name = publicName(m)
-      let identities = bases.get(name)
-      if (!identities) { identities = new Map(); bases.set(name, identities) }
-      identities.set(identity(m), name)
-    }
-    const reserved = new Set(bases.keys())
-    for (const [name, identities] of bases) {
-      if (identities.size === 1) continue
-      let n = 0
-      for (const key of identities.keys()) {
-        let label: string
-        do { label = `${name} (${++n})` } while (reserved.has(label))
-        reserved.add(label); identities.set(key, label)
-      }
-    }
-    return rows.map(m => {
-      const speaker = bases.get(publicName(m))!.get(identity(m))!
-      // Use the same public name in report rows, source citations and clarification choices.
-      // Independently numbering duplicate names in rank order could give "(1)" to the other person.
-      return { ...m, speaker, ...(m.speakerName ? { speakerName: speaker } : {}) }
-    })
+    for (const m of rows) this.remember(m)
+    // Preserve each sender's internal key for counting and name resolution, but never invent
+    // public ordinals when distinct people share a display name.
+    return rows.map(m => ({ ...m, speaker: publicName(m) }))
   }
 
   outgoing(chat: string, text: string) {
     // Ordinary commit hashes, ticket numbers and other rooms' identifiers are not sender labels.
     // Mark an intentional redaction even inside a quoted excerpt rather than silently altering a quote.
-    return text.replace(/\bParticipant([ \t]+)\[[0-9a-f]{8}\]/giu, "Participant$1[…]")
-      .replace(/(?<![\p{L}\p{N}_])[0-9a-f]{8}(?![\p{L}\p{N}_])/giu,
+    return text.replace(/(?<![\p{L}\p{N}])[0-9a-f]{8}(?![\p{L}\p{N}])/giu,
         token => this.tags.has(`${chat}\0${token.toLowerCase()}`) ? "…" : token)
   }
 }

@@ -92,14 +92,17 @@ test("branch dialogue reaches selection, answering and verification; ‘that’ 
 })
 
 test("first-person continuations use sender attribution, never copied display names as identity proof", async () => {
-  const root = member("root", "/ask 2 What did Robin say?", photo, 1000)
-  const rows = [ { ...member("a", "I am taking the bus to the new building.", actor, 1), speaker:"Robin Hill" },
-    { ...member("b", "I will be walking to the rehearsal tomorrow.", photo, 2), speaker:"Robin Moss" } ]
-  const turns = [follow("known", "I meant me", actor, "root"), { ...follow("unknown", "Me", null, "root"), speaker:"Robin Hill" }]
+  const root = { ...member("root", "/ask 2 What did Robin say?", photo, 1000), senderHash:"1111aaaa" }
+  const rows = [ { ...member("a", "I am taking the bus to the new building.", actor, 1), speaker:"Robin Hill", senderHash:"2222bbbb" },
+    { ...member("b", "I will be walking to the rehearsal tomorrow.", photo, 2), speaker:"Robin Moss", senderHash:"1111aaaa" } ]
+  const turns = [{ ...follow("known", "I meant me", actor, "root"), senderHash:"2222bbbb" }, { ...follow("unknown", "Me", null, "root"), speaker:"Robin Hill" }]
   const { sent } = await play(root, turns, () => rows, { summarize:noSummary, answer: input => Effect.sync(() => {
     assert.equal(input.participantHints, undefined, "self-reference interpretation is semantic, not a local phrase rule")
     if (input.dialogue?.latestUtterance === "I meant me") {
       assert.equal(input.messages[0]?.byCurrentRequester, true)
+      assert.equal(input.messages[0]?.senderHash, "2222bbbb")
+      assert.equal(input.dialogue.currentRequesterSenderHash, "2222bbbb")
+      assert.equal(input.dialogue.turns[0]?.authorSenderHash, "1111aaaa")
       return { found:true, language:"en", answer:rows[0]!.text, evidence:[{message:1, quote:rows[0]!.text}] }
     }
     assert.equal(input.messages.some(m => m.byCurrentRequester), false, "copied label does not prove sender identity")

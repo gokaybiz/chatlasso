@@ -10,11 +10,12 @@ const MAX_TURNS = 4, UTTERANCE_CHARS = 800, REPLY_CHARS = 1800
 const clip = (s: string, n: number) => s.length <= n ? s : s.slice(0, Math.floor((n - 1) / 2)) + "…" + s.slice(-Math.ceil((n - 1) / 2))
 const label = (m: ChatMessage) => clip((m.speakerName === undefined ? m.speaker : m.speakerName ?? "").replace(/[\p{C}\s]+/gu, " ").trim(), 80) || "👤"
 const senderKey = (m: ChatMessage) => m.speakerKey && m.speakerKey.length <= 256 ? m.speakerKey : undefined
+const senderHash = (m: ChatMessage) => m.senderHash && /^[0-9a-f]{8}$/iu.test(m.senderHash) ? m.senderHash.toLowerCase() : undefined
 
 export interface SourceRef { readonly id: string; readonly digest: string }
 export interface StoredTurn {
   readonly utterance: string; readonly author: string; readonly reply: string
-  readonly authorKey?: string; readonly sources: readonly SourceRef[]
+  readonly authorKey?: string; readonly authorSenderHash?: string; readonly sources: readonly SourceRef[]
 }
 // Do not retain native envelopes or copies of whole source messages. Enrichment of a label for
 // the same speaker is fine; a reassigned ID, different text, author, timestamp or parent is not.
@@ -36,21 +37,22 @@ function reboundPositions(turn: StoredTurn | undefined, originals: readonly Chat
 }
 export function appendTurn(turns: readonly StoredTurn[], message: ChatMessage, utterance: string, reply: string, sources: readonly SourceRef[]) {
   return [...turns.slice(1 - MAX_TURNS), {
-    utterance: clip(utterance, UTTERANCE_CHARS), author: label(message), authorKey: senderKey(message), reply: clip(reply, REPLY_CHARS), sources
+    utterance: clip(utterance, UTTERANCE_CHARS), author: label(message), authorKey: senderKey(message), authorSenderHash: senderHash(message), reply: clip(reply, REPLY_CHARS), sources
   }]
 }
 
 function dialogueContext({ turns, activity }: AskOrigin, message: ChatMessage, latestUtterance: string): DialogueContext {
   const key = senderKey(message)
-  const publicTurns = turns.map(({ utterance, author, reply, authorKey, sources }): DialogueTurn => {
+  const publicTurns = turns.map(({ utterance, author, reply, authorKey, authorSenderHash, sources }): DialogueTurn => {
     const row = authorKey ? activity?.rows.find(r => r.speakerKey === authorKey) : undefined
-    return { utterance, author, reply, ...(key && authorKey ? { authorIsCurrent: key === authorKey } : {}),
+    return { utterance, author, reply, ...(authorSenderHash ? { authorSenderHash } : {}), ...(key && authorKey ? { authorIsCurrent: key === authorKey } : {}),
       ...(row && { authorActivityRank: row.rank }), ...(sources.length > 0 && { hasCitations: true }) }
   })
-  return { latestUtterance, currentRequester: label(message), turns: publicTurns,
+  return { latestUtterance, currentRequester: label(message), ...(senderHash(message) ? { currentRequesterSenderHash: senderHash(message) } : {}), turns: publicTurns,
     ...(activity && { activity: { ...activity.intent, total: activity.total, focus: activity.focus,
       rows: activity.rows.map(({ rank, label, count, named, speakerKey }) => ({
         rank, label, count, share: share(count, activity.total, activity.language), named,
+        ...(activity.rows.find(r => r.speakerKey === speakerKey)?.senderHash ? { senderHash: activity.rows.find(r => r.speakerKey === speakerKey)!.senderHash } : {}),
         ...(key && key === speakerKey ? { isCurrentRequester: true as const } : {})
       })) } }) }
 }

@@ -48,7 +48,7 @@ export function messageFrom(raw: WAMessage, me: Contact, historical: boolean, al
   return {
     chatId, threadId: chatId, id, timestamp, fromSelf: isSelf, historical, text,
     ...(typeof replyToId === "string" && replyToId.trim() && replyToId !== id ? { replyToId } : {}),
-    speakerKey, speakerName,
+    speakerKey, ...(speakerKey ? { senderHash: speakerKey } : {}), speakerName,
     speaker: (speakerName || "Participant") + " [" + senderTag + "]",
     isDirect: false, mentionsSelf, commandText
   }

@@ -13,6 +13,7 @@ interface ReplyText {
 
 // Display only short inline labels from this conversation; don't turn a display name into chat markup.
 const choices = (labels: readonly string[]) => labels.slice(0, 3).map(s => s.replace(/[\p{C}\s]+/gu, " ").replace(/[*_`~@]/gu, "").slice(0, 100)).join(" / ") + (labels.length > 3 ? " …" : "")
+const ambiguityDetail = (labels: readonly string[]) => new Set(labels).size < labels.length ? " If the names are the same, quote a message or add a detail." : ""
 
 const notices: Record<UiLanguage, ReplyText> = {
   en: {
@@ -21,7 +22,7 @@ const notices: Record<UiLanguage, ReplyText> = {
     askTooLarge: "That question window is too large to check safely. Try /ask with a smaller count or shorter time range.",
     evidenceTooLarge: "Too many relevant passages to compare in one answer. Ask about a more specific person, event or date.",
     unconfirmed: "I found a possible answer, but couldn't verify that the messages support it.",
-    whichPerson: labels => `Which participant do you mean? Use one of these display names: ${choices(labels)}`,
+    whichPerson: labels => `Which participant do you mean? Use one of these display names: ${choices(labels)}.${ambiguityDetail(labels)}`,
     limitedHistory: n => `Only the latest ${n} available messages in this period are in scope; older messages were not searched.`,
     askFailed: "I couldn't check these messages for an answer. Please try again.",
     unsupported: "Question answering is not supported by this summary provider.",

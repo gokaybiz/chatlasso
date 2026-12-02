@@ -6,6 +6,8 @@ import { fitDialogue } from "./dialogue.js"
 
 export interface TranscriptRecord {
   readonly time: string; readonly speaker: string; readonly text: string
+  /** Optional model-only pseudonym, explicitly supplied by a trusted driver. */
+  readonly senderHash?: string
   /** Original 1-based position when showing a selection; gaps are not an adjacent exchange. */
   readonly sourcePosition?: number
   /** 1-based position of an explicitly replied-to original in the selected window. */
@@ -18,6 +20,7 @@ export interface TranscriptRecord {
 export interface DialogueTurn {
   readonly utterance: string
   readonly author: string
+  readonly authorSenderHash?: string
   readonly authorIsCurrent?: boolean
   /** Group-local match to a displayed row, when known. Neither field is inferred from a name. */
   readonly authorActivityRank?: number
@@ -28,9 +31,10 @@ export interface DialogueContext {
   readonly turns: readonly DialogueTurn[]
   readonly latestUtterance: string
   readonly currentRequester: string
+  readonly currentRequesterSenderHash?: string
   /** Published counts may resolve references to rows, not claims about what someone said. */
   readonly activity?: { readonly total: number; readonly focus?: number; readonly top?: number; readonly topics?: boolean; readonly rows: readonly {
-    readonly rank: number; readonly label: string; readonly count: number; readonly share?: string; readonly named: boolean; readonly isCurrentRequester?: true
+    readonly rank: number; readonly label: string; readonly count: number; readonly share?: string; readonly named: boolean; readonly senderHash?: string; readonly isCurrentRequester?: true
   }[] }
 }
 export interface FollowUpInput {

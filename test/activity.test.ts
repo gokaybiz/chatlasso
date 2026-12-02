@@ -1,9 +1,10 @@
 import { test } from "node:test"
 import assert from "node:assert/strict"
 import { Effect } from "effect"
-import { activityIntent, activityReport } from "../src/activity.js"
+import { activityIntent, activityReport, activityResult } from "../src/activity.js"
 import { parseWindow } from "../src/windows.js"
 import { makeModelProvider, type ModelRequest } from "../src/model.js"
+import type { TopicInput } from "../src/activity-topics.js"
 import { runBot, type ChatDriver, type ChatMessage, type SummaryProvider, type HistoryQuery } from "../src/core.js"
 
 const question = "Katılımcıların yüzdesel olarak aktiflik oranları nedir? Top list yapalım. Ve hangi katılımcı hangi konuya dahil olma eğiliminde bunu inceleyelim."
@@ -24,9 +25,28 @@ test("top N and Other use the full denominator, not insertion order; identical n
   const members = [1, 50, 2, 40, 3, 30, 4, 20, 5, 10, 6, 9]
   const messages = members.flatMap((n, i) => Array.from({ length: n }, (_, j) => ({ ...row(100 * i + j, "s" + i, "hello"), speakerName: i === 1 || i === 3 ? "Alex" : "Person " + i })))
   const text = Effect.runSync(activityReport(activityIntent("most active participants, top 2")!, messages, "en"))
-  assert.match(text, /180 messages/); assert.match(text, /Alex \(1\): 50 \(27.8%\)/); assert.match(text, /Alex \(2\): 40 \(22.2%\)/)
+  assert.match(text, /180 messages/); assert.match(text, /1\. Alex: 50 \(27.8%\)/); assert.match(text, /2\. Alex: 40 \(22.2%\)/)
+  assert.doesNotMatch(text, /Alex \(1\)|Alex \(2\)/)
   assert.match(text, /Others \(10\): 90 \(50%\)/); assert.doesNotMatch(text, /phrases|hello/)
   assert.match(Effect.runSync(activityReport(activityIntent(question)!, [], "tr")),  /0 mesaj$/)
+})
+
+test("stable group-local hashes reach bounded topic examples but rankings publish only duplicate human names", async () => {
+  const messages = [
+    ...Array.from({ length: 4 }, (_, i) => ({ ...row(i, "Alex", `first ${i}`), speakerKey: "private-a", senderHash: "a1b2c3d4", speakerName: "Alex" })),
+    ...Array.from({ length: 3 }, (_, i) => ({ ...row(10 + i, "Alex", `second ${i}`), speakerKey: "private-b", senderHash: "e5f6a7b8", speakerName: "Alex" }))
+  ]
+  let input: TopicInput | undefined
+  const result = await Effect.runPromise(activityResult({ top: 10, topics: true }, messages, "en", value => Effect.sync(() => {
+    input = value
+    assert.deepEqual([...new Set(value.examples.map(e => e.senderHash))], ["a1b2c3d4", "e5f6a7b8"])
+    return { topics: [] }
+  })))
+  assert.ok(input)
+  assert.deepEqual(result.snapshot.rows.map(r => [r.label, r.count]), [["Alex", 4], ["Alex", 3]])
+  assert.deepEqual(result.snapshot.rows.map(r => r.senderHash), ["a1b2c3d4", "e5f6a7b8"])
+  assert.match(result.text, /1\. Alex: 4/); assert.match(result.text, /2\. Alex: 3/)
+  assert.doesNotMatch(result.text, /a1b2c3d4|e5f6a7b8|Alex \\(1\\)|Alex \\(2\\)/)
 })
 
 test("stable group-local sender counts survive renamed labels; unattributed rows stay in the denominator", () => {

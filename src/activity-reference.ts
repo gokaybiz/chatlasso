@@ -5,6 +5,8 @@ export interface ActivityRow {
   readonly rank: number; readonly count: number; readonly label: string; readonly named: boolean
   /** Driver-local attribution, not a display label. */
   readonly speakerKey?: string
+  /** Safe pseudonym for model-scoped inputs only. */
+  readonly senderHash?: string
 }
 export interface ActivitySnapshot {
   readonly intent: ActivityIntent; readonly total: number; readonly language: string; readonly rows: readonly ActivityRow[]

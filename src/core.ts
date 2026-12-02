@@ -41,6 +41,8 @@ export interface ChatMessage {
   readonly speaker: string
   /** Optional stable group-local attribution key for counts, never sent to the model. Null means unidentifiable. */
   readonly speakerKey?: string | null
+  /** Explicitly opted-in, group-local model pseudonym; never a native or routing ID. */
+  readonly senderHash?: string
   /** Human name for matching questions. Null means unknown; legacy drivers default to their speaker label. */
   readonly speakerName?: string | null
   readonly text: string
@@ -111,7 +113,11 @@ export interface BotOptions {
 
 type Command = { kind: "summary"; window: MessageWindow } | { kind: "ask"; window: MessageWindow; question: string } | { kind: "general"; question: string } | { kind: "usage" }
 interface Job { message: ChatMessage; command: Command; followup?: AskReplyTarget }
-interface ReportReply extends BotReply { readonly sources?: readonly SourceRef[]; readonly activity?: ActivitySnapshot; readonly language?: string }
+interface ReportReply extends BotReply { readonly sources?: readonly SourceRef[]; readonly activity?: ActivitySnapshot; readonly language?: string; readonly visibleSenderHashes?: readonly string[] }
+const redactVisibleSenderHashes = (text: string, hashes: readonly string[] = []) => {
+  const known = new Set(hashes.filter(hash => /^[0-9a-f]{8}$/iu.test(hash)).map(hash => hash.toLowerCase()))
+  return text.replace(/(?<![\p{L}\p{N}])[0-9a-f]{8}(?![\p{L}\p{N}])/giu, hash => known.has(hash.toLowerCase()) ? "…" : hash)
+}
 
 const commandBody = (m: ChatMessage) => (m.mentionsSelf ? m.commandText ?? m.text : m.text).trim()
 const parseCommand = (message: ChatMessage, max: number): Command | undefined => {
@@ -200,9 +206,11 @@ const report = Effect.fn("ChatSummarizer.report")(function*(
   const timeTruncated = since !== undefined && unique.size > monthMax
   if (activity) {
     const result = yield* activityResult(activity, eligible, language, provider.describeTopics ? input => provider.describeTopics!(input, context) : undefined, maxChars)
-    return { ...botReply(timeTruncated ? `${ui.limitedHistory(eligible.length)}\n${result.text}` : result.text, eligible.length ? "answer" : null), activity: result.snapshot, language }
+    return { ...botReply(timeTruncated ? `${ui.limitedHistory(eligible.length)}\n${result.text}` : result.text, eligible.length ? "answer" : null), activity: result.snapshot, language,
+      visibleSenderHashes: eligible.flatMap(m => m.senderHash && /^[0-9a-f]{8}$/iu.test(m.senderHash) ? [m.senderHash] : []) }
   }
-  const records = eligible.map(({ timestamp, speaker, text }) => ({ time: DateTime.formatIso(DateTime.makeUnsafe(timestamp)), speaker, text }))
+  const records = eligible.map(({ timestamp, speaker, senderHash, text }) => ({ time: DateTime.formatIso(DateTime.makeUnsafe(timestamp)), speaker, text,
+    ...(senderHash && /^[0-9a-f]{8}$/iu.test(senderHash) ? { senderHash: senderHash.toLowerCase() } : {}) }))
   if (command.kind === "ask") {
     const { ambiguous, input, prior } = prepareQuestion(command.question, message, records, eligible, MAX_QUESTION_CHARS, followup, plan)
     if (ambiguous) return { ...botReply(ui.whichPerson(ambiguous), "clarification"), language }
@@ -212,7 +220,7 @@ const report = Effect.fn("ChatSummarizer.report")(function*(
       verify: provider.verifyAnswer ? check => provider.verifyAnswer!(check, context) : undefined,
       select: provider.selectEvidence ? input => provider.selectEvidence!(input, context) : undefined
     }, input, { kind: selectedWindow.kind, max, next: timeTruncated ? undefined : largerWindow(selectedWindow, max, anchor.value) }, maxChars, language, prior).pipe(
-      Effect.map(reply => ({ ...reply, language, sources: sourceRefs(reply.sourcePositions ?? [], eligible),
+      Effect.map(reply => ({ ...reply, language, visibleSenderHashes: eligible.flatMap(m => m.senderHash && /^[0-9a-f]{8}$/iu.test(m.senderHash) ? [m.senderHash] : []), sources: sourceRefs(reply.sourcePositions ?? [], eligible),
         text: coverage && reply.text !== ui.refused && reply.text !== ui.askFailed ? `${coverage} ${reply.text}` : reply.text })),
       Effect.catch(() => Effect.succeed(botReply(ui.askFailed)))
     )
@@ -232,7 +240,8 @@ const report = Effect.fn("ChatSummarizer.report")(function*(
   const rendered = records.length ? summarizeRecords(records, provider, maxChars, context).pipe(
     Effect.flatMap(summary => summary === undefined ? Effect.succeed(ui.summaryTooLarge) : format(summary))
   ) : format(null)
-  return yield* rendered.pipe(Effect.catch(() => Effect.succeed(ui.summaryFailed)), Effect.map(text => botReply(text)))
+  return yield* rendered.pipe(Effect.catch(() => Effect.succeed(ui.summaryFailed)), Effect.map(text => ({ ...botReply(text),
+    visibleSenderHashes: eligible.flatMap(m => m.senderHash && /^[0-9a-f]{8}$/iu.test(m.senderHash) ? [m.senderHash] : []) })))
 })
 
 export const runBot = Effect.fn("ChatSummarizer.run")(function*(driver: ChatDriver, provider: SummaryProvider, options: BotOptions = {}) {
@@ -275,10 +284,11 @@ export const runBot = Effect.fn("ChatSummarizer.run")(function*(driver: ChatDriv
       }),
       // Do not retry sends blindly: a rejected send may already have reached the chat.
       Effect.flatMap((reply: ReportReply) => {
-        if (reply.followUp === null || job.command.kind !== "ask") return replies.send(driver, job.message, reply.text)
-        return replies.send(driver, job.message, reply.text, {
+        const text = redactVisibleSenderHashes(reply.text, reply.visibleSenderHashes)
+        if (reply.followUp === null || job.command.kind !== "ask") return replies.send(driver, job.message, text)
+        return replies.send(driver, job.message, text, {
           root: job.followup?.root ?? job.message, window: job.command.window, question: job.followup?.question ?? job.command.question,
-          turns: appendTurn(job.followup?.turns ?? [], job.message, job.command.question, reply.text, reply.sources ?? []),
+          turns: appendTurn(job.followup?.turns ?? [], job.message, job.command.question, text, reply.sources ?? []),
           language: reply.language ?? fallback, activity: reply.activity ?? job.followup?.activity
         })
       }),

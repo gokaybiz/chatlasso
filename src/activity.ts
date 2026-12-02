@@ -31,7 +31,7 @@ const stop = new Set(normalizedWords("the and for that this with from have were 
 type Phrase = { term: string; count: number; example: string }
 const displayName = (m: ChatMessage) => (m.speakerName === undefined ? m.speaker : m.speakerName)?.slice(0, 64).replace(/[\p{C}\s]+/gu, " ").replace(/[*`~@]|(?<![\p{L}\p{N}])_|_(?![\p{L}\p{N}])/gu, "").trim() || null
 const keyFor = (m: ChatMessage) => m.speakerKey === null ? null : m.speakerKey === undefined ? `label:${m.speaker}` : `key:${m.speakerKey}`
-interface Group { key: string; label: string | null; count: number; seen: number; sampled: number; excerpts: string[]; phrases: Map<string, Phrase> }
+interface Group { key: string; label: string | null; senderHash?: string; count: number; seen: number; sampled: number; excerpts: { readonly text: string; readonly senderHash?: string }[]; phrases: Map<string, Phrase> }
 const SAMPLE = 48
 
 // Sample throughout the selected time span, not just the first messages or the first vocabulary learned.
@@ -45,7 +45,7 @@ function collectPhrases(messages: readonly ChatMessage[], ranked: readonly Group
     if (index !== Math.round(group.sampled * (group.count - 1) / Math.max(1, n - 1))) continue
     group.sampled++
     const example = inline(m.text.slice(0, 320).replace(/(?:https?:\/\/|www\.)\S+|@\S+/giu, " "), 110)
-    if (example) group.excerpts.push(example)
+    if (example) group.excerpts.push({ text: example, ...(m.senderHash && /^[0-9a-f]{8}$/iu.test(m.senderHash) ? { senderHash: m.senderHash.toLowerCase() } : {}) })
     const sample = example.toLocaleLowerCase(language === "tr" ? "tr" : "en")
     const terms = new Set<string>()
     let previous = "", end = 0
@@ -74,24 +74,23 @@ export const activityResult = Effect.fn("ChatSummarizer.activity")(function*(int
     const key = keyFor(m)
     if (key === null) { unattributed++; continue }
     const existing = groups.get(key)
-    if (existing) { existing.count++; existing.label = displayName(m) ?? existing.label; continue }
-    groups.set(key, { key, label: displayName(m), count: 1, seen: 0, sampled: 0, excerpts: [], phrases: new Map() })
+    if (existing) { existing.count++; existing.label = displayName(m) ?? existing.label; if (!existing.senderHash && m.senderHash && /^[0-9a-f]{8}$/iu.test(m.senderHash)) existing.senderHash = m.senderHash.toLowerCase(); continue }
+    groups.set(key, { key, label: displayName(m), ...(m.senderHash && /^[0-9a-f]{8}$/iu.test(m.senderHash) ? { senderHash: m.senderHash.toLowerCase() } : {}), count: 1, seen: 0, sampled: 0, excerpts: [], phrases: new Map() })
   }
   const sorted = [...groups.values()].sort((a, b) => b.count - a.count || (a.label ?? "").localeCompare(b.label ?? "", "en") || a.key.localeCompare(b.key, "en"))
   const ranked = sorted.slice(0, intent.top), total = messages.length, code = uiLanguage(language), ui = code ? labels[code] : symbols
   const amount = (count: number) => `${count} (${share(count, total, language)})`
   const unknownName = code ? ({ tr: "Adı görünmeyen katılımcı", en: "Unnamed participant", sv: "Namnlös deltagare", es: "Participante sin nombre" })[code] : "👤"
-  const labelCounts = new Map<string, number>(), ordinal = new Map<string, number>(), rows: ActivityRow[] = []
-  for (const group of sorted) { const label = group.label ?? unknownName; labelCounts.set(label, (labelCounts.get(label) ?? 0) + 1) }
+  const rows: ActivityRow[] = []
   const prevalence = intent.topics ? collectPhrases(messages, ranked, language) : undefined
   const themes = prevalence && describe ? yield* sampledTopics(ranked.map(g => g.excerpts), maxChars, describe) : undefined
   const lines = [`${ui.title} · ${total} ${ui.messages}`]
   if (prevalence && total) lines.push(ui.topics)
   for (const [i, g] of ranked.entries()) {
-    const label = g.label ?? unknownName, num = (ordinal.get(label) ?? 0) + 1; ordinal.set(label, num)
-    const name = labelCounts.get(label)! > 1 ? `${label} (${num})` : label
+    const name = g.label ?? unknownName
     rows.push({ rank: i + 1, count: g.count, label: name, named: g.label !== null,
-      ...(g.key.startsWith("key:") && g.key.length <= 260 ? { speakerKey: g.key.slice(4) } : {}) })
+      ...(g.key.startsWith("key:") && g.key.length <= 260 ? { speakerKey: g.key.slice(4) } : {}),
+      ...(g.senderHash ? { senderHash: g.senderHash } : {}) })
     lines.push(`${i + 1}. ${name}: ${amount(g.count)}`)
     if (!prevalence) continue
     const theme = themes?.get(i + 1)

@@ -57,6 +57,7 @@ export function makeChatDriver<Native>(options: ChatDriverOptions<Native>): Chat
     if (!m || m.isDirect !== false || typeof m.historical !== "boolean" || !allowed.has(m.chatId) || typeof m.chatId !== "string" || !m.chatId || typeof m.id !== "string" || !m.id ||
       (m.threadId !== undefined && (typeof m.threadId !== "string" || !m.threadId)) || (m.speakerName != null && typeof m.speakerName !== "string") ||
       (m.speakerKey != null && (typeof m.speakerKey !== "string" || !m.speakerKey.trim())) ||
+      (m.senderHash !== undefined && (typeof m.senderHash !== "string" || !/^[0-9a-f]{8}$/iu.test(m.senderHash))) ||
       (m.commandText !== undefined && typeof m.commandText !== "string") || typeof m.text !== "string" || typeof m.speaker !== "string" || !Number.isSafeInteger(m.timestamp) ||
       (m.sequence !== undefined && !Number.isSafeInteger(m.sequence))) return
     if (!(m.fromSelf === false && m.selfOrigin === undefined) && !(m.fromSelf === true && m.selfOrigin === "operator")) return
@@ -73,12 +74,12 @@ export function makeChatDriver<Native>(options: ChatDriverOptions<Native>): Chat
       const m = admitted(event)
       if (!m) return
       // Only normalized scalar fields cross the boundary; never put native SDK objects in observed history.
-      const { chatId, id, replyToId, timestamp, speaker, speakerName, text, fromSelf, selfOrigin, historical, commandText } = m
+      const { chatId, id, replyToId, timestamp, speaker, speakerName, senderHash, text, fromSelf, selfOrigin, historical, commandText } = m
       const sequence = m.sequence ?? arrival + 1
       if (!Number.isSafeInteger(sequence)) return
       arrival = Math.max(arrival, sequence)
       const message: ChatMessage = Object.freeze({ chatId, threadId: m.threadId ?? chatId, id, timestamp, sequence, speaker, speakerName,
-        ...(m.speakerKey === undefined ? {} : { speakerKey: m.speakerKey }),
+        ...(m.speakerKey === undefined ? {} : { speakerKey: m.speakerKey }), ...(senderHash === undefined ? {} : { senderHash }),
         ...(typeof replyToId === "string" && replyToId.trim() && replyToId !== id ? { replyToId } : {}),
         text, fromSelf, selfOrigin, historical, isDirect: false, mentionsSelf: m.mentionsSelf === true, commandText })
       const command = (message.mentionsSelf ? commandText ?? text : text).trimStart()
