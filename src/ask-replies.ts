@@ -4,11 +4,10 @@ import type { MessageWindow } from "./windows.js"
 import type { StoredTurn } from "./dialogue.js"
 import type { ActivitySnapshot } from "./activity-reference.js"
 
-export interface AskOrigin {
-  readonly root: ChatMessage; readonly question: string; readonly window: MessageWindow; readonly language: string
-  readonly turns: readonly StoredTurn[]; readonly activity?: ActivitySnapshot
-}
-interface Target extends AskOrigin { readonly key: string; readonly expires: number; delivered: boolean }
+export type AskOrigin =
+  | { readonly kind?: "grounded"; readonly root: ChatMessage; readonly question: string; readonly window: MessageWindow; readonly language: string; readonly turns: readonly StoredTurn[]; readonly activity?: ActivitySnapshot }
+  | { readonly kind: "standalone"; readonly language: string; readonly turns: readonly StoredTurn[] }
+type Target = AskOrigin & { readonly key: string; readonly expires: number; delivered: boolean }
 const keyOf = (chat: string, thread: string, id: string) => JSON.stringify([chat, thread, id])
 
 /** A quote is a continuation only if this run actually sent the addressed reply in that room/thread. */

@@ -34,6 +34,8 @@ export interface DialogueContext {
   readonly turns: readonly DialogueTurn[]
   readonly latestUtterance: string
   readonly currentRequester: string
+  /** Trusted host mode marker; never an identity or source of group evidence. */
+  readonly standalone?: true
   readonly currentRequesterSenderHash?: string
   /** Published counts may resolve references to rows, not claims about what someone said. */
   readonly activity?: { readonly total: number; readonly focus?: number; readonly top?: number; readonly topics?: boolean; readonly rows: readonly {

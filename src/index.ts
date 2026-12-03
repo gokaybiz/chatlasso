@@ -40,7 +40,7 @@ function isDriver(value: unknown): value is ChatDriver {
     (value.formatSummary === undefined || Predicate.isFunction(value.formatSummary))
 }
 
-async function selectDriver(mode: "setup" | "start" | "list"): Promise<ChatDriver> {
+async function selectDriver(mode: "setup" | "start" | "list", botName?: string): Promise<ChatDriver> {
   const modulePath = process.env.CHAT_DRIVER_MODULE
   if (modulePath) {
     const driver: unknown = (await import(pathToFileURL(resolve(modulePath)).href)).default
@@ -51,7 +51,7 @@ async function selectDriver(mode: "setup" | "start" | "list"): Promise<ChatDrive
   const allowedChats = (process.env.WHATSAPP_ALLOWED_CHATS ?? "").split(",").map(x => x.trim()).filter(Boolean)
   if (mode !== "start" && !process.stdout.isTTY) throw new Error("Run setup or chat discovery in a private interactive terminal, not a redirected log.")
   const { makeWhatsAppDriver } = await import("./whatsapp.js")
-  return makeWhatsAppDriver({ allowAllChats, allowedChats, stateDir: process.env.CHAT_SUMMARIZER_STATE_DIR,
+  return makeWhatsAppDriver({ botName, allowAllChats, allowedChats, stateDir: process.env.CHAT_SUMMARIZER_STATE_DIR,
     pairingPhone: process.env.WHATSAPP_PAIRING_PHONE })
 }
 
@@ -98,7 +98,7 @@ export async function main(args = process.argv.slice(2)): Promise<void> {
   const active = mode === "start" && process.env.CHAT_LISTEN_ONLY !== "1"
   if (active) validateModelTransport()
   const persona = active ? readPersona({ botName: process.env.AI_BOT_NAME, mood: process.env.MOOD }) : {}
-  const driver = await selectDriver(mode)
+  const driver = await selectDriver(mode, persona.botName)
   if (mode === "list" && !driver.listChats) throw new Error("This driver does not provide chat discovery.")
   const stop = new AbortController()
   const onSignal = () => stop.abort()

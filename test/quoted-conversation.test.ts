@@ -1,0 +1,120 @@
+import { test } from "node:test"
+import assert from "node:assert/strict"
+import { Effect } from "effect"
+import { runBot, type ChatDriver, type ChatMessage, type SummaryProvider } from "../src/core.js"
+
+const message = (id: string, text: string, replyToId?: string): ChatMessage => ({ chatId: "room", threadId: "thread", id, replyToId,
+  timestamp: Date.UTC(2025, 0, 1) + Number(id), speaker: "Private Person", speakerKey: "private-account-id", senderHash: "5ea1babe",
+  text, fromSelf: false, isDirect: false, mentionsSelf: false, historical: false })
+
+test("verified standalone quotes chain through /ask -1 and positive-window contextual revisions without private identity", async () => {
+  const requests = [message("1", "/ask -1 Plan a picnic"), message("2", "/ask -1 Make it cheaper", "bot-1"), message("3", "/ask 5 Make this version rainproof", "bot-2")]
+  const inputs: unknown[] = [], verifications: unknown[] = [], replies: string[] = []
+  let history = 0, sent = 0
+  const provider: SummaryProvider = {
+    summarize: () => Effect.die("unexpected"),
+    answerGeneral: () => Effect.succeed({ status: "answered", answer: "Picnic plan: bring sandwiches." }),
+    planFollowUp: input => Effect.sync(() => {
+      inputs.push(input)
+      return { kind: "context", answer: `Revision ${inputs.length}: ${input.latestUtterance}` }
+    }),
+    verifyFollowUp: input => Effect.sync(() => { verifications.push(input); return true })
+  }
+  const driver: ChatDriver = {
+    run: emit => Effect.gen(function* () { for (const request of requests) { emit(request); yield* Effect.sleep("30 millis") } }),
+    history: () => Effect.sync(() => { history++; return { complete: true, messages: [] } }),
+    reply: (_request, text, delivered) => Effect.sync(() => { replies.push(text); delivered?.(`bot-${++sent}`) })
+  }
+  await Effect.runPromise(runBot(driver, provider))
+  assert.deepEqual(replies, ["Picnic plan: bring sandwiches.", "Revision 1: Make it cheaper", "Revision 2: Make this version rainproof"])
+  assert.equal(history, 0)
+  assert.equal(inputs.length, 2)
+  const dialogue = (inputs[1] as { dialogue: { turns: unknown[]; standalone?: true; currentRequester: string } }).dialogue
+  assert.equal(dialogue.standalone, true)
+  assert.equal(dialogue.currentRequester, "user")
+  assert.equal(dialogue.turns.length, 2)
+  assert.equal(JSON.stringify([...inputs, ...verifications]).includes("private-account-id"), false)
+  assert.equal(JSON.stringify([...inputs, ...verifications]).includes("5ea1babe"), false)
+  assert.equal(JSON.stringify([...inputs, ...verifications]).includes("Private Person"), false)
+  assert.equal(verifications.length, 2)
+})
+
+test("an explicit grounded search after a standalone quote uses the new cutoff and only archive originals", async () => {
+  const requests = [message("1", "/ask -1 Plan a picnic"), message("2", "/ask 5 What venue did the group pick?", "bot-1")]
+  const inputs: unknown[] = [], planInputs: unknown[] = [], replies: string[] = []
+  let historyAnchor = "", historyLimit = 0, sent = 0
+  const provider: SummaryProvider = {
+    summarize: () => Effect.die("unexpected"), answerGeneral: () => Effect.succeed({ status: "answered", answer: "Picnic plan text, not evidence." }),
+    planFollowUp: input => Effect.sync(() => { planInputs.push(input); return { kind: "search", question: "What venue did the group pick?" } }),
+    verifyFollowUp: () => Effect.succeed(true),
+    answer: input => Effect.sync(() => { inputs.push(input); return { found: false, language: "en", answer: "", evidence: [] } })
+  }
+  const driver: ChatDriver = {
+    run: emit => Effect.gen(function* () { for (const request of requests) { emit(request); yield* Effect.sleep("30 millis") } }),
+    history: (anchor, query) => Effect.sync(() => { historyAnchor = anchor.id; historyLimit = query.limit; return { complete: true, messages: [message("0", "We chose the garden venue.")] } }),
+    reply: (_request, text, delivered) => Effect.sync(() => { replies.push(text); delivered?.(`bot-${++sent}`) })
+  }
+  await Effect.runPromise(runBot(driver, provider))
+  assert.equal(historyAnchor, "2")
+  assert.equal(historyLimit, 5)
+  const input = inputs[0] as { question: string; messages: { text: string }[] }
+  assert.equal(input.question, "What venue did the group pick?")
+  assert.deepEqual(input.messages.map(row => row.text), ["We chose the garden venue."])
+  const dialogue = (planInputs[0] as { dialogue: { turns: unknown[] } }).dialogue
+  assert.equal(dialogue.turns.length, 1)
+})
+
+test("a failed semantic verifier does not publish an unverified standalone revision", async () => {
+  const requests = [message("1", "/ask -1 Plan a picnic"), message("2", "/ask -1 Make it cheaper", "bot-1")]
+  const replies: string[] = []
+  let sent = 0
+  const provider: SummaryProvider = {
+    summarize: () => Effect.die("unexpected"), answerGeneral: () => Effect.succeed({ status: "answered", answer: "Picnic plan." }),
+    planFollowUp: () => Effect.succeed({ kind: "context", answer: "unverified revision" }),
+    verifyFollowUp: () => Effect.succeed(false)
+  }
+  const driver: ChatDriver = { run: emit => Effect.gen(function* () { for (const request of requests) { emit(request); yield* Effect.sleep("30 millis") } }), history: () => Effect.die("unexpected archive read"),
+    reply: (_request, text, delivered) => Effect.sync(() => { replies.push(text); delivered?.(`bot-${++sent}`) }) }
+  await Effect.runPromise(runBot(driver, provider))
+  assert.equal(replies[0], "Picnic plan.")
+  assert.notEqual(replies[1], "unverified revision")
+})
+
+test("after a quoted search, the next plain reply uses its new grounded window; -1 cleanly detaches from it", async () => {
+  const cmds = ["/ask -1 Draw a boat", "/ask 5 What venue did the group pick?", "Which original says so?",
+    "Gokai, /ask 2 Where are we meeting now?", "Repeat the evidence", "/ask -1 Create a fresh painting", "Gokai, /ask -1 Revise the painting"]
+  const roomFact = "The group booked Birch Studio.", searches: [string,number][] = [], deliveries: string[] = [], fresh: string[] = []
+  let push!: (r: ChatMessage) => void, finish!: () => void
+  const done = new Promise<void>(r => { finish = r })
+  const driver: ChatDriver = {
+    run: emit => Effect.promise(async () => { push=emit; emit(message("10",cmds[0]!)); await done }),
+    history: (anchor,q) => Effect.sync(() => { searches.push([anchor.id,q.limit]); return {complete:true,messages:[message("0",roomFact)]} }),
+    reply: (req,text,register) => Effect.sync(() => {
+      const i = deliveries.length; deliveries.push(text); const id="bot-"+req.id; register?.(id)
+      if (i+1<cmds.length) push(message(String(11+i),cmds[i+1]!,id)); else finish()
+    })
+  }
+  const provider: SummaryProvider = { summarize: () => Effect.die("not a summary"),
+    answerGeneral: q => Effect.sync(() => {fresh.push(q);return {status:"answered" as const,answer:q.includes("boat")?"A blue sail.":"A green painting."}}),
+    planFollowUp: input => Effect.sync(() => {
+      const q=input.latestUtterance
+      if (q.includes("painting")) {
+        assert.equal(input.dialogue.standalone,true)
+        assert.deepEqual(input.dialogue.turns.map(t=>t.reply),["A green painting."])
+        assert.ok(!JSON.stringify(input).includes(roomFact));return {kind:"context" as const,answer:"The green painting now has a silver frame."}
+      }
+      if (q.includes("Which original") || q.startsWith("Repeat")) {
+        assert.equal(input.dialogue.standalone,undefined);assert.equal(input.priorVerifiedSourcesAvailable,true)
+        return {kind:"reuse" as const}
+      }
+      assert.equal(input.priorVerifiedSourcesAvailable,false);return {kind:"search" as const,question:q}
+    }),
+    verifyFollowUp: () => Effect.succeed(true),
+    answer: () => Effect.succeed({found:true,language:"en",answer:roomFact,evidence:[{message:1,quote:roomFact}]}),
+    verifyAnswer: () => Effect.succeed(true)
+  }
+  await Effect.runPromise(runBot(driver,provider,{botName:"Gokai"}))
+  assert.deepEqual(searches,[["11",5],["11",5],["13",2],["13",2]])
+  assert.deepEqual(fresh,["Draw a boat","Create a fresh painting"])
+  assert.equal(deliveries.length,7);assert.match(deliveries[6]!,/silver frame/)
+})

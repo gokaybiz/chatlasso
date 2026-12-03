@@ -41,7 +41,15 @@ export function appendTurn(turns: readonly StoredTurn[], message: ChatMessage, u
   }]
 }
 
-function dialogueContext({ turns, activity }: AskOrigin, message: ChatMessage, latestUtterance: string): DialogueContext {
+// Standalone questions and delivered answers are already bounded to 2,000 characters.
+// Keep the full draft (including its middle) so a requested revision doesn't lose constraints.
+export function appendStandaloneTurn(turns: readonly StoredTurn[], utterance: string, reply: string): readonly StoredTurn[] {
+  return [...turns.slice(1 - MAX_TURNS), { utterance, author: "user", reply, sources: [] }]
+}
+function dialogueContext(branch: AskOrigin, message: ChatMessage, latestUtterance: string): DialogueContext {
+  if (branch.kind === "standalone") return { standalone: true, latestUtterance, currentRequester: "user",
+    turns: branch.turns.map(({ utterance, reply }) => ({ utterance, author: "user", reply })) }
+  const { turns, activity } = branch
   const key = senderKey(message), currentHash = senderHashOf(message)
   const publicTurns = turns.map(({ utterance, author, reply, authorKey, authorSenderHash, sources }): DialogueTurn => {
     const row = authorKey ? activity?.rows.find(r => r.speakerKey === authorKey) : undefined
@@ -86,10 +94,12 @@ export function prepareQuestion(latest: string, message: ChatMessage, records: r
   limit: number, branch?: AskOrigin, plan?: FollowUpPlan): PreparedQuestion {
   const previous = branch ? [...branch.turns].reverse().map(t => t.utterance) : []
   const question = plan?.kind === "search" ? plan.question : latest
-  const participants = branchParticipants(question, previous, originals)
+  const newScope = branch?.kind === "standalone" || branch?.root === message
+  const participants = branchParticipants(question, newScope ? [] : previous, originals)
   const hints = participants.hints.length ? { participantHints: participants.hints } : {}
   const linked = withReplyLinks(records, originals)
   if (!branch) return { ambiguous: participants.ambiguous, input: { question: latest, messages: linked, ...hints } }
+  if (newScope) return { ambiguous: participants.ambiguous, input: { question, messages: linked, ...hints, dialogue: dialogueContext(branch, message, latest) } }
 
   const last = branch.turns.at(-1), cited = [...branch.turns].reverse().find(t => t.sources.length)
   const rebound = reboundPositions(cited, originals)
@@ -114,6 +124,7 @@ export function prepareQuestion(latest: string, message: ChatMessage, records: r
 function* dialogueVariants(d: DialogueContext) {
   yield d
   for (let i = 1; i < d.turns.length; i++) yield { ...d, turns: d.turns.slice(i) }
+  if (d.standalone) return // Do not silently rewrite an amputated draft.
   const last = d.turns.at(-1)
   if (last) for (const n of [360, 100, 60]) yield {
     ...d, turns: [{ ...last, utterance: clip(last.utterance, n), reply: clip(last.reply, n) }]

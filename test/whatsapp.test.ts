@@ -276,7 +276,9 @@ test("manual self commands work while synchronously echoed slash replies are sup
     sent.push(args)
     if (sent.length > 2) { stop.abort(); return } // Make a regression fail promptly, not spin.
     const [chat, content, options] = args
-    const echo = generateWAMessageFromContent(chat, { extendedTextMessage: { text: content.text } }, { userJid: me.id, ...options })
+    assert.equal(content.text, "🤖 /help")
+    // Even an executable, signature-stripped copy under the outgoing ID is still an echo.
+    const echo = generateWAMessageFromContent(chat, { extendedTextMessage: { text: "/help" } }, { userJid: me.id, ...options })
     echoes.push(echo)
     notify(ev, [echo, { ...echo, key: { ...echo.key, fromMe: false } }]) // Both arrive before send resolves.
     if (sent.length === 1) setImmediate(() => notify(ev, [owner("H2")]))
@@ -286,11 +288,11 @@ test("manual self commands work while synchronously echoed slash replies are sup
     setImmediate(() => { ev.emit("connection.update", { connection: "open" }); notify(ev, [owner("H1"), owner("H1")]) })
     return sock
   } })
-  // Deliberately send an actual, executable command using the production adapter's reply method.
+  // The production adapter marks even command-shaped output at native delivery.
   const slashReplies = { ...driver, reply: (request: ChatMessage) => driver.reply(request, "/help") }
   await assert.rejects(Effect.runPromise(runBot(slashReplies, { summarize: () => Effect.die("unexpected summary") }),
     { signal: AbortSignal.any([stop.signal, t.signal]) }))
-  assert.deepEqual(sent.map(([, content, opts]) => [content.text, opts.quoted.key.id]), [["/help", "H1"], ["/help", "H2"]])
+  assert.deepEqual(sent.map(([, content, opts]) => [content.text, opts.quoted.key.id]), [["🤖 /help", "H1"], ["🤖 /help", "H2"]])
   assert.deepEqual(echoes.map(m => m.key.id), sent.map(([, , opts]) => opts.messageId))
   assert.ok(sent.every(([, , opts]) => !!opts.messageId))
   assert.notEqual(sent[0]![2].messageId, sent[1]![2].messageId)
@@ -316,7 +318,7 @@ test("a live linked owner may use the callsign, while a synchronous callsign ech
   const sent: Parameters<Socket["sendMessage"]>[] = []
   sock.sendMessage = async (...args) => { sent.push(args); notify(ev, [{ ...raw(args[2]!.messageId!, 301, "Gokai, 2+2?"), key: { remoteJid: room, id: args[2]!.messageId, fromMe: true } }]); setImmediate(() => stop.abort()) }
   const owner: WAMessage = { ...raw("owner-name", 300, "Gokai, 2+2?"), key: { remoteJid: room, id: "owner-name", fromMe: true } }
-  const driver = makeWhatsAppDriver({ stateDir: root, allowedChats: [room] }, { connect() {
+  const driver = makeWhatsAppDriver({ stateDir: root, allowedChats: [room], botName: "@Gokai" }, { connect() {
     setImmediate(() => {
       ev.emit("connection.update", { connection: "open" })
       const replay = { ...owner, key: { ...owner.key, id: "historical-owner-ping" } }
@@ -334,6 +336,7 @@ test("a live linked owner may use the callsign, while a synchronous callsign ech
   assert.equal(sent.length, 1)
   assert.equal(sent[0]![0], room)
   assert.equal(sent[0]![2]!.quoted.key.id, owner.key.id)
+  assert.equal(sent[0]![1].text, "🤖 Gokai: 2+2 is 4.")
 })
 
 test("history resolves missing push names only through a stable observed group participant tag", async t => {
@@ -409,7 +412,8 @@ test("the native send hides participant keys in summaries, citations, clarificat
   assert.equal(summaryCalls,1);assert.equal(questionCalls,1);assert.equal(historyCalls,3)
   assert.deepEqual(sends.map(args=>args[2].quoted.key.id),cmds.map(c=>c.key.id));const bodies=sends.map(s=>s[1].text)
   assert.ok(bodies.every(s=>tags.every(tag=>!s.toLowerCase().includes(tag))));assert.match(bodies[0]!,/Alex and Alex booked the hall for 2028/);assert.match(bodies[1]!,/— Alex/);assert.doesNotMatch(bodies[2]!,/Alex \(1\)|Alex \(2\)/);assert.match(bodies[2]!,/quote a message or add a detail/)
-  assert.equal(bodies[3], "An old label: Alex […]. Actual commit: [defaced0].")
+  assert.ok(bodies.every(s => s.startsWith("🤖 ")))
+  assert.equal(bodies[3], "🤖 An old label: Alex […]. Actual commit: [defaced0].")
 })
 
 test("group username on the native live key fills only the matching anonymous history row", async t => {
@@ -561,7 +565,7 @@ test("real adapter: sync/notify, correlated older page, duplicate suppression an
   assert.deepEqual(JSON.parse(transcripts[0]).map((m:{text:string})=>m.text),["Toplantı notlarını Ayşe yarın gruba gönderecek.","Toplantıda cuma günü buluşmaya karar verdik.","Herkes yeni planın cuma günü hazır olmasını kabul etti."])
   const ctx=decodedQuote?.message?.extendedTextMessage?.contextInfo
   assert.equal(ctx?.stanzaId,"command");assert.equal(ctx?.participant,pn);assert.equal(ctx?.quotedMessage?.extendedTextMessage?.text,request.message?.extendedTextMessage?.text)
-  assert.match(replies[0]!, /^\*Sohbet özeti\*/)
+  assert.match(replies[0]!, /^🤖 \*Sohbet özeti\*/)
   assert.match(replies[0]!, /İncelenen mesaj: 3\/3/)
   assert.doesNotMatch(replies[0]!, /Geçmiş eksik olabilir/)
   assert.match(replies[0]!, /\*Olaylar\*[\s\S]*• fixture/)

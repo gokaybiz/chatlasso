@@ -8,12 +8,15 @@ import type { ChatDriver, ChatMessage } from "./core.js"
 import { formatWhatsAppSummary } from "./whatsapp/format.js"
 import { WhatsAppAttribution } from "./whatsapp/attribution.js"
 import { commandBody, isChatCommand } from "./question-context.js"
+import { readPersona } from "./persona.js"
 import { HistoryStore, readHistory } from "./whatsapp/history.js"
 import { messageFrom } from "./whatsapp/messages.js"
 import { connect, type Socket } from "./whatsapp/socket.js"
 
 export interface WhatsAppOptions {
   readonly stateDir?: string
+  /** Public name in the automated message signature. Never used to authenticate replies. */
+  readonly botName?: string
   /** Exact WhatsApp group IDs. Direct chats are not supported. */
   readonly allowedChats?: readonly string[]
   /** @deprecated Wildcard access is no longer supported; true prevents listener startup. */
@@ -53,6 +56,8 @@ interface End { kind: "stop" | "retry" | "restart" | "fatal"; reason?: string }
 
 export function makeWhatsAppDriver(options: WhatsAppOptions = {}, overrides: Partial<Runtime> = {}): ChatDriver & { readonly setup: Effect.Effect<void, Error>; readonly listChats: Effect.Effect<Chats, Error> } {
   const runtime = { ...defaults, ...overrides }
+  const { botName } = readPersona({ botName: options.botName })
+  const signature = botName ? `🤖 ${botName}: ` : "🤖 "
   const allowed = new Set(options.allowedChats)
   const permits = (chat: string) => isJidGroup(chat) && allowed.has(chat)
   const { accountDir, authDir } = whatsAppProfile(options.stateDir)
@@ -223,7 +228,7 @@ export function makeWhatsAppDriver(options: WhatsAppOptions = {}, overrides: Par
         // Reserve before send: an echo can beat its acknowledgement, or the acknowledgement can be lost.
         if (live.store.reserveId(request.chatId, messageId, Date.now()) === undefined) throw new Error("WhatsApp reply ID reservation failed")
         onNativeId?.(messageId)
-        await live.socket.sendMessage(request.chatId, { text: attribution.outgoing(request.chatId, text), linkPreview: null }, { quoted: raw, messageId })
+        await live.socket.sendMessage(request.chatId, { text: signature + attribution.outgoing(request.chatId, text), linkPreview: null }, { quoted: raw, messageId })
       }, catch: () => new Error("WhatsApp reply unavailable")
     })
   }
