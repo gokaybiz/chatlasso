@@ -96,6 +96,8 @@ test("CLI accepts a provider independently of its driver and never loads provide
   await assert.rejects(cli(cwd, [], invalid), { code: 1, stderr: /answerExamples/ })
   await writeFile(invalid.CHAT_PROVIDER_MODULE, "export default { summarize() {}, reviewAnswer: true }")
   await assert.rejects(cli(cwd, [], invalid), { code: 1, stderr: /SummaryProvider/ })
+  await writeFile(invalid.CHAT_PROVIDER_MODULE, "export default { summarize() {}, windowReasoner: { plan() {}, write() {} } }")
+  await assert.rejects(cli(cwd, [], invalid), { code: 1, stderr: /windowReasoner requires plan, write and check/ })
   await writeFile(invalid.CHAT_PROVIDER_MODULE, "export default { summarize() {}, answerGeneral: false }")
   await assert.rejects(cli(cwd, [], invalid), { code: 1, stderr: /answerGeneral/ })
   await writeFile(invalid.CHAT_PROVIDER_MODULE, "export default { summarize() {}, planFollowUp: true }")

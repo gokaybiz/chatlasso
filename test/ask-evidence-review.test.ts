@@ -18,7 +18,8 @@ const proposal = (message: number, quote: string) => ({found:true, language:"en"
 test("count and rolling-day /ask: search 600, show three, verify sourcePosition 451, and publish only the supported plan", async () => {
   for (const window of ["600", "1 day"]) {
     const root = { ...msg("request", end, "Reader", `/ask ${window} ${q}`), historical:false, speakerKey:"reader-private", senderHash:"FEDC9876" }
-    let scanned = 0, batches = 0, answered = 0, reviewed = 0, sent = ""
+    let scanned = 0, batches = 0, answered = 0, reviewed = 0, repairs = 0, checks = 0, sent = ""
+    const narrower = "Dara said she planned a library visit; the visit itself is unconfirmed."
     const cutoff = end - 86_400_000, hash = "abcde456"
     const rows = originals.map(m => m.id === "plan" ? { ...m, speakerKey:"driver-private-person", senderHash:hash } : m)
     rows[0] = { ...rows[0]!, timestamp:cutoff } // inclusive lower bound
@@ -41,13 +42,21 @@ test("count and rolling-day /ask: search 600, show three, verify sourcePosition 
       assert.equal(d.windowEnd,windowEnd); assert.equal(d.requesterSenderHash,"fedc9876"); assert.equal(d.answer, overclaim); assert.equal(d.evidence.length,1)
       assert.deepEqual([d.evidence[0]!.speaker,d.evidence[0]!.sourcePosition,d.evidence[0]!.text,d.evidence[0]!.quote,d.evidence[0]!.senderHash],
         ["Dara",451,plan,"plan to visit",hash]); return JSON.stringify({verdict:"quotes",quotes:[1]})
+    }), generateWindowText:req=>Effect.sync(()=>{
+      const data = JSON.parse(req.input)
+      if (req.operation === "planWindow") return '{"route":"passages"}'
+      assert.equal(data.basis,"cited"); assert.equal(data.stage,"answer"); assert.equal(data.frame.scope.available,600)
+      assert.equal(data.frame.scope.start,window === "1 day" ? new Date(cutoff).toISOString() : undefined)
+      assert.deepEqual(data.messages.map((m:TranscriptRecord)=>[m.sourcePosition,m.text,m.speaker,m.senderHash]),[[451,plan,"Dara",hash]])
+      if (req.operation === "writeWindow") { repairs++; return JSON.stringify({status:"ok",text:narrower}) }
+      checks++; assert.equal(data.proposal,narrower); return '{"supported":true}'
     })})
     await Effect.runPromise(runBot({ run: emit=>Effect.sync(()=>emit(root)), history:(anchor,query)=>Effect.sync(()=>{
       assert.equal(anchor,root); assert.equal(query.since, window === "600" ? undefined : cutoff)
       return { complete:true, messages:[msg("too-old",cutoff-1,"Peer","Outside this window"),...rows,msg("future",end+1,"Dara","Outside this window")] }
     }), reply:(_,s,register)=>Effect.sync(()=>{assert.ok(register);sent=s}) },provider,{maxTranscriptChars:9000}))
-    assert.deepEqual([scanned,answered,reviewed],[600,1,1]); assert.ok(batches>1)
-    assert.equal(sent, `“${plan}” — Dara`)
+    assert.deepEqual([scanned,answered,reviewed,repairs,checks],[600,1,1,1,1]); assert.ok(batches>1)
+    assert.equal(sent, narrower)
   }
 })
 
@@ -96,7 +105,7 @@ test("review selects exactly the cited whole originals; malformed or irrelevant 
     review:()=>Effect.succeed(decision as never),verify:()=>Effect.die("only one check")
   }, {...input,messages:rows}, window,9000,"en"))
   const narrower = await reply({verdict:"quotes",quotes:[2]})
-  assert.equal(narrower.text,`“${plan}” — Dara`); assert.deepEqual(narrower.sourcePositions,[15])
+  assert.match(narrower.text,/couldn't verify/); assert.equal(narrower.followUp,null); assert.equal(narrower.sourcePositions,undefined)
   const withheld = await reply({verdict:"insufficient",quotes:[]})
   assert.equal(withheld.followUp,null); assert.match(withheld.text,/couldn't verify/); assert.doesNotMatch(withheld.text,/tint|library/)
   for (const decision of [{verdict:"quotes",quotes:[]},{verdict:"quotes",quotes:[1,1]},{verdict:"quotes",quotes:[3]},

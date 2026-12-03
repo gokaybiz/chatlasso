@@ -6,6 +6,8 @@ import { botReply, replyText, type BotReply } from "./reply-text.js"
 import { fitDialogue } from "./dialogue.js"
 import { groundedNotice } from "./question-notices.js"
 import { omitInventedOrdinals, omitSourceMarkers } from "./source-markers.js"
+import { decodeWindowRoute, reasonOverWindow, writeChecked, type WindowFrame, type WindowReasoner, type WindowScope } from "./window-reasoning.js"
+import type { ActivityIntent, ActivitySnapshot } from "./activity-reference.js"
 
 export interface TranscriptRecord {
   readonly time: string; readonly speaker: string; readonly text: string
@@ -70,6 +72,7 @@ export interface AnswerInput {
   /** Bounded native branch conversation context; not evidence for transcript claims. */
   readonly dialogue?: DialogueContext
   readonly messages: readonly TranscriptRecord[]
+  readonly windowScope?: WindowScope
   /** Query-scoped matches from original speaker labels; untrusted data, never filters. */
   readonly participantHints?: readonly ParticipantHint[]
   readonly exampleScope?: ExampleScope
@@ -92,13 +95,14 @@ export interface AnswerVerification {
   readonly evidence: readonly (TranscriptRecord & { readonly quote: string })[]
   readonly participantHints?: readonly ParticipantHint[]
   readonly exampleScope?: ExampleScope
+  readonly windowScope?: WindowScope
 }
 export const AnswerReviewSchema = Schema.Struct({
   verdict: Schema.Literals(["answer", "quotes", "insufficient"]), quotes: Schema.Array(Schema.Int)
 })
 export type AnswerReviewDecision = typeof AnswerReviewSchema.Type
 const decodeAnswerReview = Schema.decodeUnknownEffect(AnswerReviewSchema, { onExcessProperty: "error" })
-/** Slot numbers refer only to this verification request. Invalid output is a provider failure, not a miss. */
+/** Slots select repair evidence from this verification request, not text to publish. Invalid output is a provider failure, not a miss. */
 export function checkReview(decision: AnswerReviewDecision, evidence: AnswerVerification["evidence"]) {
   const slots = decision.quotes
   const valid = decision.verdict !== "quotes" ? slots.length === 0 :
@@ -161,13 +165,22 @@ function citedSources(answer: Answer, records: readonly TranscriptRecord[], repa
 }
 
 interface QuestionService {
-  answer(input: AnswerInput): Effect.Effect<Answer, Error>
+  answer?(input: AnswerInput): Effect.Effect<Answer, Error>
   verify?(check: AnswerVerification): Effect.Effect<boolean, Error>
   review?(check: AnswerVerification): Effect.Effect<AnswerReviewDecision, Error>
   select?(input: AnswerInput): Effect.Effect<EvidenceSelection, Error>
   answerExamples?(input: ExampleAnswerInput): Effect.Effect<Answer, Error>
+  windowReasoner?: WindowReasoner
+  groupReport?: { intent: ActivityIntent; render(): Effect.Effect<QuestionReply, Error> }
 }
-interface QuestionReply extends BotReply { readonly sourcePositions?: readonly number[] }
+interface QuestionReply extends BotReply { readonly sourcePositions?: readonly number[]; readonly activity?: ActivitySnapshot }
+function windowFrame(fields: Omit<AnswerInput, "messages">, scope: WindowScope, max: number, groupReport?: ActivityIntent): WindowFrame {
+  const frame = (value: typeof fields): WindowFrame => ({ question: value.question, scope,
+    ...(value.dialogue && { dialogue: value.dialogue }), ...(value.previousReply && { previousReply: value.previousReply }),
+    ...(value.participantHints && { participantHints: value.participantHints }), ...(value.requesterSenderHash && { requesterSenderHash: value.requesterSenderHash }),
+    ...(groupReport && { groupReport }) })
+  return frame(fitDialogue(fields, candidate => JSON.stringify(frame(candidate)).length <= max / 2))
+}
 export interface PriorEvidence { readonly positions: readonly number[]; readonly referenceOnly: boolean }
 export const answerQuestion = Effect.fn("ChatSummarizer.answer")(function*(
   service: QuestionService, input: AnswerInput, window: RetryWindow, maxChars: number, language: string, prior?: PriorEvidence
@@ -180,6 +193,24 @@ export const answerQuestion = Effect.fn("ChatSummarizer.answer")(function*(
   const search = prior?.referenceOnly ? prior.positions.map(n => ({ ...records[n - 1]!, sourcePosition: n })) : records
   if (!search.length) return prior?.referenceOnly ? botReply(ui.unconfirmed) : missing()
   const { messages: _, exampleScope: _incomingScope, ...fields } = input
+  const reasoner = service.windowReasoner, scope = input.windowScope
+  if (reasoner && scope && !prior?.referenceOnly) {
+    const frame = windowFrame(fields, scope, maxChars, service.groupReport?.intent)
+    if (JSON.stringify(frame).length > maxChars) return botReply(ui.askTooLarge)
+    const route = yield* decodeWindowRoute(yield* reasoner.plan(frame))
+    if (route === "groupReport") return service.groupReport ? yield* service.groupReport.render() : botReply(ui.askFailed)
+    if (route === "window") {
+      const result = yield* reasonOverWindow(reasoner, frame, search, maxChars)
+      switch (result.kind) {
+        case "answer": return botReply(result.text, "answer")
+        case "refused": return botReply(ui.refused)
+        case "tooLarge": return botReply(ui.askTooLarge, "clarification")
+        case "unverified": return botReply(groundedNotice("unverified", input.dialogue?.latestUtterance ?? input.question, result.inspected, language))
+      }
+    }
+  }
+  const answerWith = service.answer
+  if (!answerWith) return botReply(ui.unsupported)
   const overheadOf = (candidate: Omit<AnswerInput, "messages">) => JSON.stringify({ ...candidate, messages: [] }).length
   // Reserve room for evidence; a long conversation must not force single-message selector calls.
   let questionContext = fitDialogue(fields, candidate => {
@@ -211,7 +242,7 @@ export const answerQuestion = Effect.fn("ChatSummarizer.answer")(function*(
         for (const n of result.messages) candidates.add(start + n - 1)
       } else {
         // Legacy providers may select candidates with their original per-batch quotations, never generated prose.
-        const result = yield* decodeAnswer(yield* service.answer(data))
+        const result = yield* decodeAnswer(yield* answerWith(data))
         if (result.refused === true) return botReply(ui.refused)
         canReportAbsence &&= confirmsNoDiscussion(result)
         if (citedSources(result, batch)) for (const { message } of result.evidence) candidates.add(start + message - 1)
@@ -241,7 +272,7 @@ export const answerQuestion = Effect.fn("ChatSummarizer.answer")(function*(
   }
   const data = request(context)
   const result = yield* decodeAnswer(yield* (exampleScope
-    ? service.answerExamples!({ ...data, exampleScope }) : service.answer(data)))
+    ? service.answerExamples!({ ...data, exampleScope }) : answerWith(data)))
   if (result.refused === true) return botReply(ui.refused)
   const cited = citedSources(result, context, service.verify || service.review ? records : undefined)
   if (!cited) {
@@ -270,8 +301,18 @@ export const answerQuestion = Effect.fn("ChatSummarizer.answer")(function*(
     const decision = yield* decodeAnswerReview(yield* service.review(check)).pipe(Effect.flatMap(value => checkReview(value, sources)))
     if (decision.verdict === "insufficient") return unverified()
     if (decision.verdict === "quotes") {
-      const chosen = decision.quotes.map(n => n - 1)
-      return publish(chosen.map(i => `“${sources[i]!.text}” — ${sources[i]!.speaker.slice(0, 120)}`), chosen.map(i => positions[i]!))
+      if (!reasoner || !scope) return unverified()
+      // Slots belong to the reviewer's evidence array; several excerpts can refer to one original.
+      const byPosition = new Map<number, TranscriptRecord>()
+      for (const n of decision.quotes) {
+        const { quote: _excerpt, ...original } = sources[n - 1]!, sourcePosition = positions[n - 1]!
+        byPosition.set(sourcePosition, { ...original, sourcePosition })
+      }
+      const shown = [...byPosition.values()].sort((a, b) => a.sourcePosition! - b.sourcePosition!)
+      const frame = windowFrame(verificationContext, scope, maxChars)
+      const repair = yield* writeChecked(reasoner, { frame, stage: "answer", basis: "cited", messages: shown }, maxChars)
+      if (repair.kind !== "answer") return repair.kind === "refused" ? botReply(ui.refused) : unverified()
+      return publish([repair.text], shown.map(r => r.sourcePosition!))
     }
   } else if ((yield* service.verify!(check)) !== true) return unverified()
   return publish([answer, ...quotes], positions)

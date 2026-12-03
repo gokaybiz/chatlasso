@@ -16,7 +16,10 @@ import { readPersona, type BotPersona } from "./persona.js"
 export type { BotMood, BotPersona } from "./persona.js"
 import { answerQuestion, decodeFollowUpPlan, GeneralAnswerSchema, MAX_QUESTION_CHARS, type Answer, type AnswerInput, type AnswerReviewDecision, type AnswerVerification, type EvidenceSelection, type ExampleAnswerInput, type FollowUpInput, type FollowUpPlan, type FollowUpVerification, type GeneralAnswer } from "./questions.js"
 import { languageCode, questionLanguage, selectLanguage, type LanguageContext } from "./language.js"
+import { matchParticipants } from "./participants.js"
 export type { ParticipantHint } from "./participants.js"
+import type { WindowReasoner, WindowScope } from "./window-reasoning.js"
+export type { WindowReasoner, WindowScope, WindowFrame, WindowPacket, WindowDraft, WindowRoute } from "./window-reasoning.js"
 export type { LanguageContext, ReplyLanguage } from "./language.js"
 import { renderSummary, type SummaryReport } from "./report.js"
 import { botReply, replyText, usageText, type BotReply } from "./reply-text.js"
@@ -97,6 +100,8 @@ export interface SummaryProvider {
   merge?(summaries: readonly Summary[], language?: LanguageContext): Effect.Effect<Summary, Error>
   /** Optional: identify discussion topics using only bounded, anonymized per-speaker examples. */
   describeTopics?(input: TopicInput, language?: LanguageContext): Effect.Effect<TopicReport, Error>
+  /** Optional model-led interpretation, synthesis and independent check over a scoped window. */
+  readonly windowReasoner?: WindowReasoner
   /** Optional tool-free selection of original records for a bounded final answer. */
   selectEvidence?(input: AnswerInput, language?: LanguageContext): Effect.Effect<EvidenceSelection, Error>
   /** Optional semantic interpreter for bounded native continuations; receives no native IDs. */
@@ -212,7 +217,7 @@ const report = Effect.fn("ChatSummarizer.report")(function*(
     : followup ? undefined : activityIntent(command.question)
   const since = selectedWindow.kind === "time" ? timeSince(anchor.value, selectedWindow) : undefined
   if (selectedWindow.kind === "time" && since === undefined) return usage()
-  if (command.kind === "ask" && !provider.answer && !activity) return botReply(replyText(fallback).unsupported)
+  if (command.kind === "ask" && !provider.answer && !provider.windowReasoner && !activity) return botReply(replyText(fallback).unsupported)
   // One extra eligible row distinguishes an exactly-full time range from an oversized one.
   const limit = selectedWindow.kind === "count" ? selectedWindow.count : monthMax + 1
   const page = yield* driver.history(anchorMessage, { limit, since })
@@ -232,9 +237,17 @@ const report = Effect.fn("ChatSummarizer.report")(function*(
   const context = { language, ...identity }, writing = { language, ...persona }
   const ui = replyText(language)
   const timeTruncated = since !== undefined && unique.size > monthMax
-  if (activity) {
-    const result = yield* activityResult(activity, eligible, language, provider.describeTopics ? input => provider.describeTopics!(input, context) : undefined, maxChars)
-    return { ...botReply(timeTruncated ? `${ui.limitedHistory(eligible.length)}\n${result.text}` : result.text, eligible.length ? "answer" : null), activity: result.snapshot, language }
+  const reasoner = provider.windowReasoner
+  const groupReport = activity && { intent: activity, render: () =>
+    activityResult(activity, eligible, language, provider.describeTopics ? input => provider.describeTopics!(input, context) : undefined, maxChars).pipe(
+      Effect.map(result => ({ ...botReply(result.text, eligible.length ? "answer" : null), activity: result.snapshot }))) }
+  // With a model-led provider the old leaderboard recognizer may offer a report, not decide the task.
+  // A named request is not a request for a leaderboard, even with a summary-only plugin.
+  const legacyNames = groupReport && !reasoner && !followup && command.kind === "ask"
+    ? matchParticipants(command.question, eligible) : undefined
+  if (groupReport && ((!reasoner && !legacyNames?.hints.length && !legacyNames?.ambiguous) || (snapshot && plan?.kind === "activity"))) {
+    const report = yield* groupReport.render()
+    return { ...report, language, text: timeTruncated ? `${ui.limitedHistory(eligible.length)}\n${report.text}` : report.text }
   }
   const records = eligible.map(m => {
     const senderHash = senderHashOf(m)
@@ -244,11 +257,19 @@ const report = Effect.fn("ChatSummarizer.report")(function*(
     const prepared = prepareQuestion(command.question, message, records, eligible, MAX_QUESTION_CHARS, followup, plan)
     const { ambiguous, prior } = prepared
     const requesterSenderHash = followup ? undefined : senderHashOf(message)
-    const input: AnswerInput = { ...prepared.input, windowEnd: DateTime.formatIso(anchor.value), ...(requesterSenderHash && { requesterSenderHash }) }
+    const windowEnd = DateTime.formatIso(anchor.value)
+    const windowScope: WindowScope | undefined = reasoner ? { window: selectedWindow, end: windowEnd,
+      ...(since !== undefined && { start: DateTime.formatIso(DateTime.makeUnsafe(since)) }),
+      available: records.length, complete: page.complete && !timeTruncated } : undefined
+    const input: AnswerInput = { ...prepared.input, windowEnd, ...(windowScope && { windowScope }), ...(requesterSenderHash && { requesterSenderHash }) }
     if (ambiguous) return { ...botReply(ui.whichPerson(ambiguous), "clarification"), language }
     const coverage = timeTruncated ? ui.limitedHistory(records.length) : ""
     return yield* answerQuestion({
-      answer: input => provider.answer!(input, writing),
+      windowReasoner: reasoner && {
+        plan: frame => reasoner.plan(frame, context), write: packet => reasoner.write(packet, packet.stage === "observe" ? context : writing),
+        check: (packet, proposal) => reasoner.check(packet, proposal, context)
+      }, groupReport,
+      answer: provider.answer ? input => provider.answer!(input, writing) : undefined,
       answerExamples: provider.answerExamples ? input => provider.answerExamples!(input, writing) : undefined,
       verify: !provider.reviewAnswer && provider.verifyAnswer ? check => provider.verifyAnswer!(check, context) : undefined,
       review: provider.reviewAnswer ? check => provider.reviewAnswer!(check, context) : undefined,

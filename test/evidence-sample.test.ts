@@ -14,7 +14,8 @@ const rows: TranscriptRecord[] = Array.from({ length: 3_600 }, (_, i) => ({
 const budget = 12_000
 const answer = "The selected examples mention the reading group."
 const start = async (service: Parameters<typeof answerQuestion>[0], messages = rows, dialogue?: AnswerInput["dialogue"]) => Effect.runPromise(answerQuestion(service, {
-  question: "What did the group discuss?", windowEnd: "2025-02-01T00:00:00.000Z", requesterSenderHash: "a0b1c2d3", messages, ...(dialogue ? { dialogue } : {})
+  question: "What did the group discuss?", windowEnd: "2025-02-01T00:00:00.000Z", requesterSenderHash: "a0b1c2d3", messages, ...(dialogue ? { dialogue } : {}),
+  ...(service.windowReasoner && {windowScope:{window:{kind:"count" as const,count:window.max},end:"2025-02-01T00:00:00.000Z",available:messages.length,complete:true}})
 }, window, budget, "en"))
 
 const selector = (input: { readonly messages: readonly TranscriptRecord[] }) => Effect.succeed({ refused: false, messages: input.messages.map((_, i) => i + 1) })
@@ -63,8 +64,14 @@ test("only strict overflow gets spread whole-original sample, bounded numbered w
   assert.deepEqual(result.sourcePositions, [scopedPositions[0]])
 })
 
-test("quotes-only sampled verdict still carries scope notice and original attribution", async () => {
+test("a sampled repair retains its scope notice and source binding, but publishes checked prose rather than a quote", async () => {
+  const narrower = "One selected exchange concerned a reading group."
+  let checks = 0
   const result = await start({
+    windowReasoner:{plan:()=>Effect.succeed("passages"),
+      write:packet=>Effect.sync(()=>{assert.equal(packet.basis,"cited");assert.deepEqual(packet.messages,[rows[0]])
+        assert.equal(packet.frame.scope.available,rows.length);return {status:"ok" as const,text:narrower}}),
+      check:(packet,proposal)=>Effect.sync(()=>{checks++;return packet.messages?.length===1 && proposal===narrower})},
     select: selector, answer: () => Effect.die("strict answer should not run"),
     answerExamples: input => {
       const first = input.messages[0]!
@@ -73,7 +80,7 @@ test("quotes-only sampled verdict still carries scope notice and original attrib
     review: () => Effect.succeed({ verdict: "quotes", quotes: [1] })
   })
   assert.ok(result.text.startsWith(`I scanned ${rows.length} accessible messages;`))
-  assert.match(result.text, /“Original exchange .*” — Speaker/)
+  assert.equal(checks,1);assert.ok(result.text.endsWith(narrower));assert.doesNotMatch(result.text,/“Original exchange/)
   assert.deepEqual(result.sourcePositions, [1])
 })
 
