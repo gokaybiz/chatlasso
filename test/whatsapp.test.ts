@@ -89,7 +89,9 @@ test("WhatsApp memory identities bind an active receipt to account and full part
         const first = { ...raw("peer-one", 10, "hello"), pushName: "Same name" }
         const second = { ...raw("peer-two", 11, "hello"), key: { ...raw("peer-two", 11, "hello").key, participant: "3333@s.whatsapp.net" }, pushName: "Same name" }
         const unknown = { ...raw("peer-unknown", 12, "hello"), key: { remoteJid: room, id: "peer-unknown", fromMe: false } }
-        notify(ev, [first, second, unknown])
+        const alias = { ...raw("peer-alias", 13, "hello"), key: { remoteJid: room, id: "peer-alias", fromMe: false,
+          participant: "90001:4@lid", participantAlt: first.key.participant } }
+        notify(ev, [first, second, unknown, alias])
         assert.equal(driver.memoryIdentity?.(emitted[2]!), undefined)
         first.key.participant = second.key.participant
         assert.equal(driver.memoryIdentity?.(emitted[0]!), undefined, "a reused native object must not retarget note ownership")
@@ -109,6 +111,7 @@ test("WhatsApp memory identities bind an active receipt to account and full part
   assert.ok(first && second)
   assert.equal(first.namespace, second.namespace)
   assert.notEqual(first.author, second.author)
+  assert.deepEqual(identities[2], first, "matching native phone metadata keeps ownership stable on a LID-addressed receipt")
   assert.match(first.namespace, /^whatsapp:[0-9a-f]{64}$/u)
   assert.match(first.author, /^[0-9a-f]{64}$/u)
   assert.equal(driver.memoryIdentity?.(emitted[2]!), undefined, "a missing native participant has no trusted author")

@@ -62,7 +62,7 @@ MOOD=playful
 | `@Gokai what release day did I ask you to remember?` | Matching saved notes from this conversation, not a search of what people have said. |
 | `@Gokai forget “the sample release is Friday”` | Only your exact note here. Another member cannot remove it. |
 
-Notes are shared, not a private notebook: any authenticated member in the same platform/account, group and thread can ask to recall them. There are up to 16 notes per conversation, each at most 240 characters. Saving your note twice does not use another slot; a full store does not evict anyone else's note. Ordinary talk and unaddressed replies never save notes. On recall the model can propose numbered selections, but the reply contains the stored text, not a generated reconstruction.
+Notes are shared, not a private notebook: any authenticated member in the same platform/account, group and thread can ask to recall them. There are up to 16 notes per conversation, each at most 240 characters. Saving your note twice does not use another slot; a full store does not evict anyone else's note. Ordinary talk and unaddressed replies never save notes. If a platform changes a sender’s ID without supplying a trusted link to the earlier one, the bot won’t guess ownership from a display name. On recall the model can propose numbered selections, but the reply contains the stored text, not a generated reconstruction.
 
 ## What the commands select
 

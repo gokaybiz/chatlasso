@@ -68,7 +68,14 @@ function memoryJid(value: string | undefined): string | undefined {
 
 function memoryAuthor(raw: WAMessage, request: ChatMessage, account: string) {
   if (raw.key.fromMe === true && request.fromSelf && request.selfOrigin === "operator") return memoryJid(account)
-  if (raw.key.fromMe === false && !request.fromSelf && request.selfOrigin === undefined) return memoryJid(raw.key.participant ?? raw.participant ?? undefined)
+  if (raw.key.fromMe !== false || request.fromSelf || request.selfOrigin !== undefined) return
+  const primary = memoryJid(raw.key.participant ?? raw.participant ?? undefined)
+  if (primary?.endsWith("@lid") && raw.key.participant) {
+    // Baileys derives participantAlt from the authenticated stanza, not the body or a quote.
+    const phone = memoryJid(raw.key.participantAlt)
+    if (phone?.endsWith("@s.whatsapp.net")) return phone
+  }
+  return primary
 }
 
 export function makeWhatsAppDriver(options: WhatsAppOptions = {}, overrides: Partial<Runtime> = {}): ChatDriver & { readonly setup: Effect.Effect<void, Error>; readonly listChats: Effect.Effect<Chats, Error> } {
@@ -149,7 +156,7 @@ export function makeWhatsAppDriver(options: WhatsAppOptions = {}, overrides: Par
               const sequence = interaction ? live.store.reserveId(chat, message.id, message.timestamp) : live.store.remember(message)
               if (sequence === undefined || message.historical) continue
               // Only now is a live account-sent request known not to be a reply we reserved.
-              const event: ChatMessage = { ...attribution.event(message), sequence, selfOrigin: message.fromSelf ? "operator" : undefined }
+              const event: ChatMessage = Object.freeze({ ...attribution.event(message), sequence, selfOrigin: message.fromSelf ? "operator" : undefined })
               receipts.set(event, { raw, live, author: memoryAuthor(raw, event, live.accountId) })
               emit(event)
             }
@@ -242,7 +249,7 @@ export function makeWhatsAppDriver(options: WhatsAppOptions = {}, overrides: Par
       let stored: ReturnType<typeof receipt>
       try { stored = receipt(request) } catch { return }
       const { live, raw, author: authorJid } = stored
-      if (request.historical || !authorJid || memoryJid(live.socket.user?.id ?? live.accountId) !== live.accountId ||
+      if (request.historical !== false || !authorJid || memoryJid(live.socket.user?.id ?? live.accountId) !== live.accountId ||
           memoryAuthor(raw, request, live.accountId) !== authorJid) return
       const namespace = `whatsapp:${memoryDigest("namespace", live.accountId)}`
       return { namespace, author: memoryDigest("author", live.accountId, authorJid) }
