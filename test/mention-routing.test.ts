@@ -60,6 +60,51 @@ test("explicit legacy keeps command behavior; unavailable or failing mention pla
   }
 })
 
+test("only the original public handle authorizes a request; native stripping cannot expose a linked ID or splice a note", async () => {
+  const planned: string[] = [], sends: string[] = [], writes: string[] = []
+  const events = [
+    row("native", "@1234 Hello", { mentionsSelf: true, commandText: "@Gokai Hello" }),
+    row("both", "@1234 @Gokai Write a poem", { mentionsSelf: true, commandText: "Write a poem" }),
+    row("splice", "Remember red @Gokai door")
+  ]
+  await Effect.runPromise(runBot({ run: emit => Effect.sync(() => events.forEach(emit)), history: unused,
+    reply: request => Effect.sync(() => { sends.push(request.id) }),
+    memoryIdentity: () => ({ namespace: "fixture", author: "member" }) }, {
+    summarize: unused, planIntent: q => Effect.sync(() => {
+      planned.push(q)
+      return q.includes("Remember") ? plan("remember", null, "red door") : plan("chat")
+    }), answerGeneral: () => Effect.succeed({ status: "answered", answer: "A poem." })
+  }, { botName: "Gokai", memory: { list: unused, forget: unused, add: (_, __, s) => Effect.sync(() => { writes.push(s); return "added" as const }) } }))
+  assert.deepEqual(planned, ["Write a poem", "Remember red door"])
+  assert.deepEqual(sends, ["both", "splice"])
+  assert.deepEqual(writes, [])
+})
+
+test("a bare slash revision needs its actual delivered parent; reserving a native ID is not a delivery", async () => {
+  for (const delivered of [true, false]) {
+    const sent: string[] = [], planned: string[] = []
+    let offer!: (m: ChatMessage) => void, endFeed!: () => void
+    const end = new Promise<void>(r => { endFeed = r })
+    await Effect.runPromise(runBot({ run: emit => Effect.promise(async () => {
+      offer = emit; emit(row("first", "@Gokai write a poem")); await end
+    }), history: unused, reply: (r, _, register) => Effect.gen(function*() {
+      sent.push(r.id)
+      if (r.id !== "first") return
+      register?.("parent")
+      offer(row("revision", "/ask -1 make it rhyme", { replyToId: "parent" }))
+      offer(row("copy", "/ask -1 wrong branch", { replyToId: "untracked" }))
+      endFeed()
+      if (!delivered) return yield* Effect.fail(new Error("Fixture delivery failed"))
+    }) }, { summarize: unused, planIntent: () => Effect.succeed(plan("chat")),
+      answerGeneral: () => Effect.succeed({ status: "answered", answer: "Rain falls." }),
+      planFollowUp: q => Effect.sync(() => { planned.push(q.latestUtterance); return { kind: "context" as const, answer: "Rain on the main." } }),
+      verifyFollowUp: () => Effect.succeed(true)
+    }, { botName: "Gokai" }))
+    assert.deepEqual(sent, delivered ? ["first", "revision"] : ["first"])
+    assert.deepEqual(planned, delivered ? ["make it rhyme"] : [])
+  }
+})
+
 test("pre-limit observed history ignores a public handle even if the driver also strips it as a native mention",async()=>{
   const rows=[row("old","A real earlier original.",{timestamp:end-2,historical:true}),
     row("ping","@Gokai previous interaction",{timestamp:end-1,mentionsSelf:true,commandText:"previous interaction",historical:true}),

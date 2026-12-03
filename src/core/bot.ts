@@ -187,7 +187,9 @@ const parseCommandText = (text: string, max: number): Command | undefined => {
 // Some adapters also strip a platform-verified mention from commandText. Do not lose an actual public handle in the original.
 const addressOf = (name: string | undefined, m: ChatMessage, requireAt: boolean) => {
   const body = commandBody(m)
-  return addressedText(name, body, requireAt) ?? (body !== m.text ? addressedText(name, m.text, requireAt) : undefined)
+  const original = addressedText(name, m.text, requireAt)
+  if (body === m.text.trim() || (requireAt && original === undefined)) return original
+  return addressedText(name, body, requireAt) ?? (original === undefined ? undefined : body)
 }
 
 const report = Effect.fn("ChatSummarizer.report")(function*(
@@ -356,14 +358,23 @@ export const runBot = Effect.fn("ChatSummarizer.run")(function*(driver: ChatDriv
       if (seen.size > 4096) seen.delete(seen.values().next().value!)
     }
     if (mentionOnly) {
-      if (addressed === undefined && (!target || rawText.startsWith("/"))) return
-      if (addressed !== undefined && !addressed.startsWith("/")) {
+      if (addressed === undefined) {
+        if (!target) return
+        if (rawText.startsWith("/")) {
+          // A quoted revision is not an independent command. If the parent's send fails, drop it.
+          const command = parseCommandText(rawText, max)
+          if (command && (command.kind === "ask" || (command.kind === "general" && target.kind === "standalone")) &&
+              !asksBotIdentity(command.question, botName)) enqueue({ message, command, followup: target })
+          return
+        }
+      } else if (!addressed.startsWith("/")) {
+        if (isChatCommand(addressed)) return // a command directed to someone else
         if (!addressed || addressed.length > MAX_QUESTION_CHARS) enqueue({ message, command: { kind: "usage" } })
         else if (!asksBotIdentity(addressed, botName)) enqueue({ message, utterance: addressed, target })
         return
       }
     }
-    let independent = parseCommandText(rawText, max), command = independent, inheritWindow = false
+    let independent = parseCommandText(mentionOnly ? addressed ?? rawText : rawText, max), command = independent, inheritWindow = false
     if (!command) {
       if (rawText.startsWith("/")) return
       const text = addressed ?? rawText

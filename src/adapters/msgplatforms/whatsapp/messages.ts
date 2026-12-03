@@ -3,7 +3,7 @@ import {
   getContentType, isJidGroup, jidDecode, jidNormalizedUser, normalizeMessageContent, type Contact, type WAMessage
 } from "@whiskeysockets/baileys"
 import type { ChatMessage } from "../../../core/bot.js"
-import { commandBody } from "../../../core/question-context.js"
+import { commandBody, matchesAddress } from "../../../core/question-context.js"
 
 // Keep the established per-group tag for known senders, including existing SQLite rows.
 export const participantTag = (chat: string, jid: string) => tag(chat, jidNormalizedUser(jid))
@@ -48,7 +48,7 @@ export function messageFrom(raw: WAMessage, me: Contact, historical: boolean, al
   if (isSelf) {
     const body = commandBody({ text, mentionsSelf, commandText })
     // Historical owner requests may reserve the ID, never execute. Only a *live* reply can continue a branch.
-    if (!body.startsWith("/") && !isNameAddress?.(body) &&
+    if (!body.startsWith("/") && !matchesAddress(body, text, isNameAddress) &&
         (historical || typeof replyToId !== "string" || replyToId === id || !allowSelfReply?.(replyToId))) return
   }
   return {

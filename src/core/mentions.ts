@@ -32,6 +32,8 @@ export const addressedAction = Effect.fn("ChatSummarizer.addressedAction")(funct
     case "clarify": return reply(ui.clarify)
     case "refuse": return reply(replyText(context.language).generalRefused)
   }
+  // Removing a mid-sentence handle can join two fragments that were never one note in the original.
+  if ((intent.kind === "remember" || intent.kind === "forget") && !message.text.includes(intent.text)) return reply(ui.clarify)
   if (!memory || !services.identity) return reply(ui.unavailable)
   const identity = yield* Effect.try(() => services.identity!(message))
   if (!identity || !validKey(identity.namespace) || !validKey(identity.author)) return reply(ui.unavailable)
