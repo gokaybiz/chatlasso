@@ -12,6 +12,7 @@ import {
   type Contact, type WAMessage, type WAMessageKey
 } from "@whiskeysockets/baileys"
 import { runBot, type ChatMessage } from "../src/core.js"
+import { addressedText } from "../src/bot-name.js"
 import { makeWhatsAppDriver } from "../src/whatsapp.js"
 import { WhatsAppAttribution } from "../src/whatsapp/attribution.js"
 import { activityReport } from "../src/activity.js"
@@ -78,7 +79,7 @@ test("legacy SQLite schema upgrades additively and duplicate replay fills only a
 
 const cmdForHistory = (): ChatMessage => ({ chatId: room, threadId: room, id: "request", timestamp: 100, speaker: "Alice", text: "/ask", fromSelf: false, isDirect: false, mentionsSelf: false, historical: false })
 
-test("account slash commands preserve fromMe for origin checks; non-commands and DMs stay excluded", () => {
+test("account slash commands preserve fromMe and configured name callsign accepts only live owner messages", () => {
   const command: WAMessage = { ...raw("operator", 10, "/help"), key: { remoteJid: room, id: "operator", fromMe: true } }
   const parsed = messageFrom(command, me, false)!
   assert.equal(parsed.fromSelf, true)
@@ -87,6 +88,9 @@ test("account slash commands preserve fromMe for origin checks; non-commands and
   assert.equal(messageFrom({ ...command, key: { ...command.key, id: "old" } }, me, true)?.historical, true)
   const nonCommand: WAMessage = { ...command, message: { conversation: "ordinary self text" } }
   assert.equal(messageFrom(nonCommand, me, false), undefined)
+  const ownerPing: WAMessage = { ...command, key: { ...command.key, id: "owner-ping" }, message: { conversation: "Gokai, 2+2?" } }
+  assert.equal(messageFrom(ownerPing, me, false, undefined, text => text.startsWith("Gokai,"))?.text, "Gokai, 2+2?")
+  assert.equal(messageFrom(ownerPing, me, true, undefined, text => text.startsWith("Gokai,"))?.historical, true)
   assert.equal(messageFrom({ ...command, key: { ...command.key, remoteJid: pn } }, me, false), undefined)
 })
 
@@ -307,6 +311,31 @@ test("manual self commands work while synchronously echoed slash replies are sup
   assert.deepEqual(delivered.map(m => [m.id, m.fromSelf, m.selfOrigin]), [["H3", true, "operator"]])
 })
 
+test("a live linked owner may use the callsign, while a synchronous callsign echo is suppressed by its reserved ID", { timeout: 5000 }, async t => {
+  const { root } = await profile(t, true), stop = new AbortController(), { sock, ev } = fakeSocket(me)
+  const sent: Parameters<Socket["sendMessage"]>[] = []
+  sock.sendMessage = async (...args) => { sent.push(args); notify(ev, [{ ...raw(args[2]!.messageId!, 301, "Gokai, 2+2?"), key: { remoteJid: room, id: args[2]!.messageId, fromMe: true } }]); setImmediate(() => stop.abort()) }
+  const owner: WAMessage = { ...raw("owner-name", 300, "Gokai, 2+2?"), key: { remoteJid: room, id: "owner-name", fromMe: true } }
+  const driver = makeWhatsAppDriver({ stateDir: root, allowedChats: [room] }, { connect() {
+    setImmediate(() => {
+      ev.emit("connection.update", { connection: "open" })
+      const replay = { ...owner, key: { ...owner.key, id: "historical-owner-ping" } }
+      ev.emit("messages.upsert", { messages: [replay], type: "append" })
+      notify(ev, [replay, owner])
+    })
+    return sock
+  } })
+  let answers = 0
+  await assert.rejects(Effect.runPromise(runBot(driver, {
+    summarize: () => Effect.die("unexpected"),
+    answerGeneral: () => Effect.sync(() => { answers++; return { status: "answered" as const, answer: "2+2 is 4." } })
+  }, { botName: "Gokai" }), { signal: AbortSignal.any([stop.signal, t.signal]) }))
+  assert.equal(answers, 1)
+  assert.equal(sent.length, 1)
+  assert.equal(sent[0]![0], room)
+  assert.equal(sent[0]![2]!.quoted.key.id, owner.key.id)
+})
+
 test("history resolves missing push names only through a stable observed group participant tag", async t => {
   const directory = await mkdtemp(join(tmpdir(), "chat-history-attribution-"))
   t.after(() => rm(directory, { recursive: true, force: true }))
@@ -481,8 +510,8 @@ test("native quotes of another member, the account owner's command, or a deliver
 test("a linked owner can quote a delivered grounded answer and continue the original ask", { timeout:5000 }, async t => {
   const { root } = await profile(t,true), stop = new AbortController(), {sock,ev}=fakeSocket(me)
   const command = raw("root-ask",200,"/ask 2 what was agreed?")
-  const ownerQuote = (parent: string): WAMessage => ({ ...raw("owner-followup",300,"please clarify"), key:{remoteJid:room,participant:me.id,id:"owner-followup",fromMe:true},
-    message:{extendedTextMessage:{text:"please clarify",contextInfo:{stanzaId:parent,participant:pn,quotedMessage:{conversation:"untrusted preview"}}}} })
+  const ownerQuote = (parent: string): WAMessage => ({ ...raw("owner-followup",300,"Gokai, please clarify"), key:{remoteJid:room,participant:me.id,id:"owner-followup",fromMe:true},
+    message:{extendedTextMessage:{text:"Gokai, please clarify",contextInfo:{stanzaId:parent,participant:pn,quotedMessage:{conversation:"untrusted preview"}}}} })
   const sends: Parameters<Socket["sendMessage"]>[] = [], observedQuestions: string[]=[]
   sock.sendMessage = async (...args) => {
     sends.push(args)
@@ -492,11 +521,12 @@ test("a linked owner can quote a delivered grounded answer and continue the orig
   }
   const driver=makeWhatsAppDriver({stateDir:root,allowedChats:[room]},{connect(){setImmediate(()=>{ev.emit("connection.update",{connection:"open"});sync(ev,[raw("source",100,"We agreed to meet Friday.")]);notify(ev,[command])});return sock}})
   const provider={summarize:()=>Effect.die("unused"),answer:(input:{question:string})=>Effect.sync(()=>{observedQuestions.push(input.question);return {found:true,language:"en",answer:"We agreed to meet Friday.",evidence:[{message:1,quote:"We agreed to meet Friday."}]}})}
-  await assert.rejects(Effect.runPromise(runBot(driver,provider),{signal:AbortSignal.any([stop.signal,t.signal])}))
+  await assert.rejects(Effect.runPromise(runBot(driver,provider,{botName:"Gokai"}),{signal:AbortSignal.any([stop.signal,t.signal])}))
   assert.equal(sends.length,3)
   assert.equal(sends[0]![2].quoted,command)
   assert.deepEqual(sends.slice(1).map(s=>s[2].quoted.key.id),["peer-followup","owner-followup"])
-  assert.match(observedQuestions[1]!,/please clarify/)
+  assert.match(observedQuestions[1]!, /Follow-up: please clarify/)
+  assert.doesNotMatch(observedQuestions[1]!, /Gokai/)
   const cache = new HistoryStore(join(root,"account-default"),me.id)
   try { assert.deepEqual(cache.select({...cmdForHistory(), timestamp:400_000},{limit:10}).map(r=>r.id),["source"]) }
   finally { cache.close() }
@@ -575,6 +605,17 @@ test("durable receipts share row order but never become transcript text or older
   assert.deepEqual(store.select(atCommand, { limit: 10 }).map(m => m.id), ["before"])
   assert.equal(store.count(request, { limit: 10 }), 2)
   assert.equal(store.anchor(request, { remoteJid: room, id: "fallback", fromMe: false }).key.id, "before")
+})
+
+test("configured name interactions are excluded by SQLite before count and LIMIT", async t => {
+  const { root } = await profile(t), store = new HistoryStore(root, me.id, text => addressedText("Gokai", text) !== undefined)
+  t.after(() => store.close())
+  const original = messageFrom(raw("original", 100, "keep this"), me, false)!
+  const ping = messageFrom(raw("ping", 200, "Gokai, do not archive"), me, false)!
+  store.remember(original); store.remember(ping)
+  const request = messageFrom(raw("request", 300, "request"), me, false)!
+  assert.equal(store.count(request, { limit: 1 }), 1)
+  assert.deepEqual(store.select(request, { limit: 1 }).map(row => row.id), ["original"])
 })
 
 test("month pagination seeds from request, stops at lower bound; unknown response ID cannot advance the request", async t => {

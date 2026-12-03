@@ -9,7 +9,10 @@ export type { TopicInput, TopicReport } from "./activity-topics.js"
 import { AskReplies, type AskReplyTarget } from "./ask-replies.js"
 import { summarizeRecords } from "./summary-batches.js"
 import { largerWindow, MAX_MESSAGES, parseWindow, timeSince, type MessageWindow } from "./windows.js"
-import { isChatCommand } from "./question-context.js"
+import { commandBody, isChatCommand } from "./question-context.js"
+import { addressedText } from "./bot-name.js"
+import { readPersona, type BotPersona } from "./persona.js"
+export type { BotMood, BotPersona } from "./persona.js"
 import { answerQuestion, decodeFollowUpPlan, GeneralAnswerSchema, MAX_QUESTION_CHARS, type Answer, type AnswerInput, type AnswerReviewDecision, type AnswerVerification, type EvidenceSelection, type FollowUpInput, type FollowUpPlan, type FollowUpVerification, type GeneralAnswer } from "./questions.js"
 import { languageCode, questionLanguage, selectLanguage, type LanguageContext } from "./language.js"
 export type { ParticipantHint } from "./participants.js"
@@ -77,8 +80,9 @@ export interface ChatDriver {
   readonly listChats?: Effect.Effect<readonly { id: string; name: string }[], Error>
   /** Optional passive session: no archive, model, or chat sends. Notify once connected. */
   listenOnly?(onConnected: () => void): Effect.Effect<void, Error>
-  /** Emit only authorized group messages; keep running while connected and stop emitting/release on interruption. */
-  run(onMessage: (message: ChatMessage) => void, isTrackedReply?: (chatId: string, threadId: string, nativeParentId: string) => boolean): Effect.Effect<void, Error>
+  /** Emit only authorized group messages. Drivers may use isNameAddress on the effective command body
+   * to exclude bot interactions before history limits. It does not authenticate a mention or a sender. */
+  run(onMessage: (message: ChatMessage) => void, isTrackedReply?: (chatId: string, threadId: string, nativeParentId: string) => boolean, isNameAddress?: (text: string) => boolean): Effect.Effect<void, Error>
   history(request: ChatMessage, query: HistoryQuery): Effect.Effect<HistoryPage, Error>
   /** Native drivers may publish the actual outgoing ID once reserved. The continuation is usable only if delivery succeeds. */
   reply(request: ChatMessage, text: string, onNativeId?: (outgoingId: string) => void): Effect.Effect<void, Error>
@@ -107,7 +111,7 @@ export interface SummaryProvider {
   /** Optional standalone informational answer; receives no chat transcript or identifiers. */
   answerGeneral?(question: string, language?: LanguageContext): Effect.Effect<GeneralAnswer, Error>
 }
-export interface BotOptions {
+export interface BotOptions extends BotPersona {
   /** Used when no history language is known, including for /help. Defaults to English. */
   readonly defaultLanguage?: string
   readonly maxMessages?: number
@@ -119,9 +123,7 @@ type Command = { kind: "summary"; window: MessageWindow } | { kind: "ask"; windo
 interface Job { message: ChatMessage; command: Command; followup?: AskReplyTarget }
 interface ReportReply extends BotReply { readonly sources?: readonly SourceRef[]; readonly activity?: ActivitySnapshot; readonly language?: string }
 
-const commandBody = (m: ChatMessage) => (m.mentionsSelf ? m.commandText ?? m.text : m.text).trim()
-const parseCommand = (message: ChatMessage, max: number): Command | undefined => {
-  const text = commandBody(message)
+const parseCommandText = (text: string, max: number): Command | undefined => {
   if (/^\/help$/i.test(text)) return { kind: "usage" }
   const verb = /^\/(summarize|ask)(?=\s|$)/i.exec(text)
   if (!verb) return
@@ -142,15 +144,16 @@ const parseCommand = (message: ChatMessage, max: number): Command | undefined =>
 }
 
 const report = Effect.fn("ChatSummarizer.report")(function*(
-  driver: ChatDriver, provider: SummaryProvider, { message, command, followup }: Job, max: number, monthMax: number, maxChars: number, fallback: string, privateTags: Set<string>
+  driver: ChatDriver, provider: SummaryProvider, { message, command, followup }: Job, max: number, monthMax: number, maxChars: number, fallback: string, privateTags: Set<string>, persona: BotPersona
 ): Effect.fn.Return<ReportReply, Error> {
   const anchorMessage = followup?.root ?? message
-  const usage = () => botReply(usageText(max, monthMax, fallback, MAX_QUESTION_CHARS))
+  const usage = () => botReply(usageText(max, monthMax, fallback, MAX_QUESTION_CHARS) +
+    (persona.botName ? `\n@${persona.botName} 5*5=? · ${persona.botName}, /help` : ""))
   if (command.kind === "usage") return usage()
   if (command.kind === "general") {
     const ui = replyText(fallback)
     if (!provider.answerGeneral) return botReply(ui.generalUnsupported)
-    const result = yield* provider.answerGeneral(command.question, { language: fallback })
+    const result = yield* provider.answerGeneral(command.question, { language: fallback, ...persona })
     const decoded = yield* Schema.decodeUnknownEffect(GeneralAnswerSchema, { onExcessProperty: "error" })(result)
     if (decoded.status === "unknown") return botReply(ui.generalUnknown)
     if (decoded.status === "refused") return botReply(ui.generalRefused)
@@ -161,13 +164,14 @@ const report = Effect.fn("ChatSummarizer.report")(function*(
   const anchor = DateTime.make(before)
   if (Option.isNone(anchor)) return usage()
   const selectedWindow = command.window
+  const identity = persona.botName ? { botName: persona.botName } : {}
   const snapshot = followup?.activity
   let plan: FollowUpPlan | undefined
   if (command.kind === "ask" && followup && provider.planFollowUp) {
     const input = prepareFollowUpInput(followup, message, command.question, maxChars)
     const language = followup.language
     if (input) {
-      plan = yield* Effect.suspend(() => provider.planFollowUp!(input, { language })).pipe(
+      plan = yield* Effect.suspend(() => provider.planFollowUp!(input, { language, ...persona })).pipe(
         Effect.flatMap(decodeFollowUpPlan), Effect.catch(() => Effect.succeed(undefined)))
       if (plan?.kind === "reuse" && !input.priorVerifiedSourcesAvailable) return botReply(replyText(language).unconfirmed)
       if ((plan?.kind === "context" || plan?.kind === "clarify") && provider.verifyFollowUp) {
@@ -175,7 +179,7 @@ const report = Effect.fn("ChatSummarizer.report")(function*(
         const focus = plan.focus
         const check: FollowUpVerification = { kind: plan.kind, question: command.question, answer, dialogue: input.dialogue, ...(focus === undefined ? {} : { focus }) }
         if ((focus === undefined || snapshot?.rows.some(row => row.rank === focus)) && JSON.stringify(check).length <= maxChars) {
-          const supported = yield* Effect.suspend(() => provider.verifyFollowUp!(check, { language })).pipe(Effect.catch(() => Effect.succeed(false)))
+          const supported = yield* Effect.suspend(() => provider.verifyFollowUp!(check, { language, ...identity })).pipe(Effect.catch(() => Effect.succeed(false)))
           if (supported === true) return { ...botReply(answer, plan.kind === "clarify" ? "clarification" : "answer"),
             activity: snapshot && focus !== undefined ? { ...snapshot, focus } : snapshot }
         }
@@ -194,7 +198,8 @@ const report = Effect.fn("ChatSummarizer.report")(function*(
   const page = yield* driver.history(anchorMessage, { limit, since })
   const unique = new Map<string, ChatMessage>()
   for (const item of page.messages) {
-    if (isChatCommand(commandBody(item)) || item.isDirect || item.chatId !== anchorMessage.chatId || item.threadId !== anchorMessage.threadId || item.id === anchorMessage.id ||
+    const body = commandBody(item)
+    if (isChatCommand(body) || addressedText(persona.botName, body) !== undefined || item.isDirect || item.chatId !== anchorMessage.chatId || item.threadId !== anchorMessage.threadId || item.id === anchorMessage.id ||
         item.fromSelf || item.selfOrigin === "bot" || !item.text.trim() || Option.isNone(DateTime.make(item.timestamp)) ||
         item.timestamp > before || (item.timestamp === before && !(item.sequence !== undefined &&
           anchorMessage.sequence !== undefined && item.sequence < anchorMessage.sequence)) || (since !== undefined && item.timestamp < since)) continue
@@ -203,7 +208,8 @@ const report = Effect.fn("ChatSummarizer.report")(function*(
   const eligibleLimit = selectedWindow.kind === "time" ? monthMax : limit
   const eligible = [...unique.values()].sort((a, b) => a.timestamp - b.timestamp || (a.sequence ?? 0) - (b.sequence ?? 0)).slice(-eligibleLimit)
   for (const m of eligible) { const h = senderHashOf(m); if (h) privateTags.add(h) }
-  const language = selectLanguage(eligible.map(item => item.text), fallback), context = { language }
+  const language = selectLanguage(eligible.map(item => item.text), fallback)
+  const context = { language, ...identity }, writing = { language, ...persona }
   const ui = replyText(language)
   const timeTruncated = since !== undefined && unique.size > monthMax
   if (activity) {
@@ -222,7 +228,7 @@ const report = Effect.fn("ChatSummarizer.report")(function*(
     if (ambiguous) return { ...botReply(ui.whichPerson(ambiguous), "clarification"), language }
     const coverage = timeTruncated ? ui.limitedHistory(records.length) : ""
     return yield* answerQuestion({
-      answer: input => provider.answer!(input, context),
+      answer: input => provider.answer!(input, writing),
       verify: !provider.reviewAnswer && provider.verifyAnswer ? check => provider.verifyAnswer!(check, context) : undefined,
       review: provider.reviewAnswer ? check => provider.reviewAnswer!(check, context) : undefined,
       select: provider.selectEvidence ? input => provider.selectEvidence!(input, context) : undefined
@@ -244,13 +250,16 @@ const report = Effect.fn("ChatSummarizer.report")(function*(
     if (typeof result !== "string" || !result.trim()) throw new Error("Empty summary format")
     return omitInventedOrdinals(result, eligible)
   })
-  const rendered = records.length ? summarizeRecords(records, provider, maxChars, context).pipe(
+  const rendered = records.length ? summarizeRecords(records, provider, maxChars, writing).pipe(
     Effect.flatMap(summary => summary === undefined ? Effect.succeed(ui.summaryTooLarge) : format(summary))
   ) : format(null)
   return yield* rendered.pipe(Effect.catch(() => Effect.succeed(ui.summaryFailed)), Effect.map(text => botReply(text)))
 })
 
 export const runBot = Effect.fn("ChatSummarizer.run")(function*(driver: ChatDriver, provider: SummaryProvider, options: BotOptions = {}) {
+  const persona = yield* Effect.try({ try: () => readPersona(options),
+    catch: error => error instanceof Error ? error : new Error("Invalid bot name or mood") })
+  const { botName } = persona
   const defaultLanguage = languageCode(options.defaultLanguage ?? "en")
   if (!defaultLanguage) return yield* Effect.fail(new Error("Expected a language code such as en or tr"))
   const max = options.maxMessages ?? MAX_MESSAGES
@@ -266,19 +275,28 @@ export const runBot = Effect.fn("ChatSummarizer.run")(function*(driver: ChatDriv
     if (message.historical || message.isDirect || (message.fromSelf ? message.selfOrigin !== "operator" : message.selfOrigin !== undefined)) return
     const key = JSON.stringify([message.chatId, message.threadId, message.id])
     if (seen.has(key)) return
-    let command = parseCommand(message, max), followup: AskReplyTarget | undefined
+    const rawText = commandBody(message)
+    let command = parseCommandText(rawText, max), followup: AskReplyTarget | undefined
     if (!command) {
-      if (!message.replyToId) return
-      const text = commandBody(message)
-      if (!text || text.length > MAX_QUESTION_CHARS || text.startsWith("/") || isChatCommand(text)) return
-      followup = replies.lookup(message.chatId, message.threadId, message.replyToId)
-      if (!followup) return
-      command = { kind: "ask", window: followup.window, question: text }
+      if (rawText.startsWith("/")) return // Don't reinterpret an unknown slash command's arguments.
+      const addressed = addressedText(botName, rawText), text = addressed ?? rawText
+      if (addressed !== undefined && text.startsWith("/")) command = parseCommandText(text, max) ?? { kind: "usage" }
+      else if (isChatCommand(text)) return // Addressed to someone else.
+      else if (!text || text.length > MAX_QUESTION_CHARS) {
+        if (addressed === undefined) return
+        command = { kind: "usage" }
+      } else {
+        if (message.replyToId) followup = replies.lookup(message.chatId, message.threadId, message.replyToId)
+        if (followup) command = { kind: "ask", window: followup.window, question: text }
+        else if (addressed !== undefined) command = { kind: "general", question: text }
+        else return
+      }
     }
     if (!Queue.offerUnsafe(jobs, { message, command, followup })) return
     seen.add(key)
     if (seen.size > 4096) seen.delete(seen.values().next().value!)
-  }, (chat, thread, id) => replies.lookup(chat, thread, id) !== undefined).pipe(Effect.tap(() => Queue.end(jobs)))
+  }, (chat, thread, id) => replies.lookup(chat, thread, id) !== undefined,
+    botName ? text => addressedText(botName, text) !== undefined : undefined).pipe(Effect.tap(() => Queue.end(jobs)))
 
   const work = Stream.runForEach(Stream.fromQueue(jobs), (job) => {
     if (job.followup && !replies.confirmed(job.followup)) return Effect.void
@@ -290,7 +308,7 @@ export const runBot = Effect.fn("ChatSummarizer.run")(function*(driver: ChatDriv
       ...(job.followup?.turns.map(t => t.authorSenderHash) ?? [])]) {
       const hash = canonicalHash(value); if (hash) privateTags.add(hash)
     }
-    return report(driver, provider, job, max, monthMax, maxChars, fallback, privateTags).pipe(
+    return report(driver, provider, job, max, monthMax, maxChars, fallback, privateTags, persona).pipe(
       Effect.catch(() => {
         const ui = replyText(fallback)
         return Effect.succeed(botReply(job.command.kind === "general" ? ui.generalFailed : job.command.kind === "ask" ? ui.askFailed : ui.summaryFailed))

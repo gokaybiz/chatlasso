@@ -7,7 +7,7 @@ import { setTimeout as delay } from "node:timers/promises"
 import type { ChatDriver, ChatMessage } from "./core.js"
 import { formatWhatsAppSummary } from "./whatsapp/format.js"
 import { WhatsAppAttribution } from "./whatsapp/attribution.js"
-import { isChatCommand } from "./question-context.js"
+import { commandBody, isChatCommand } from "./question-context.js"
 import { HistoryStore, readHistory } from "./whatsapp/history.js"
 import { messageFrom } from "./whatsapp/messages.js"
 import { connect, type Socket } from "./whatsapp/socket.js"
@@ -69,7 +69,7 @@ export function makeWhatsAppDriver(options: WhatsAppOptions = {}, overrides: Par
     return stored
   }
 
-  async function listen(mode: Mode, emit: (message: ChatMessage) => void, signal: AbortSignal, onConnected?: () => void, isTrackedReply?: (chatId: string, threadId: string, nativeParentId: string) => boolean): Promise<Chats> {
+  async function listen(mode: Mode, emit: (message: ChatMessage) => void, signal: AbortSignal, onConnected?: () => void, isTrackedReply?: (chatId: string, threadId: string, nativeParentId: string) => boolean, isNameAddress?: (text: string) => boolean): Promise<Chats> {
     let chats: Chats = []
     const setup = mode === "setup"
     const phone = setup ? options.pairingPhone : undefined
@@ -87,7 +87,7 @@ export function makeWhatsAppDriver(options: WhatsAppOptions = {}, overrides: Par
     const { state, saveCreds } = await runtime.auth(authDir)
     const identity = state.creds.me?.id && jidNormalizedUser(state.creds.me.id)
     if (!setup && !identity) throw new Error(needsSetup)
-    const store = mode === "start" && identity ? new HistoryStore(accountDir, identity) : undefined
+    const store = mode === "start" && identity ? new HistoryStore(accountDir, identity, isNameAddress) : undefined
     let attempts = 0
     try {
       while (!signal.aborted) {
@@ -119,13 +119,14 @@ export function makeWhatsAppDriver(options: WhatsAppOptions = {}, overrides: Par
               const chat = raw.key.remoteJid
               if (!chat || !permits(chat)) continue
               const tracked = (id: string) => isTrackedReply?.(chat, chat, id) === true
-              const message = messageFrom(raw, me, historical || !opened, tracked)
+              const message = messageFrom(raw, me, historical || !opened, tracked, isNameAddress)
               if (!message) continue
               attribution.remember(message)
-              const interaction = message.fromSelf || isChatCommand(message.commandText ?? message.text) || (message.replyToId && tracked(message.replyToId))
+              const body = commandBody(message)
+              const interaction = message.fromSelf || isChatCommand(body) || isNameAddress?.(body) || (message.replyToId && tracked(message.replyToId))
               const sequence = interaction ? live.store.reserveId(chat, message.id, message.timestamp) : live.store.remember(message)
               if (sequence === undefined || message.historical) continue
-              // Only now is a live account-sent command known not to be a reply we reserved.
+              // Only now is a live account-sent request known not to be a reply we reserved.
               const event: ChatMessage = { ...attribution.event(message), sequence, selfOrigin: message.fromSelf ? "operator" : undefined }
               receipts.set(event, { raw, live })
               emit(event)
@@ -197,16 +198,16 @@ export function makeWhatsAppDriver(options: WhatsAppOptions = {}, overrides: Par
     return chats
   }
 
-  const session = (mode: Mode, emit: (message: ChatMessage) => void, onConnected?: () => void, isTrackedReply?: (chatId: string, threadId: string, nativeParentId: string) => boolean) => Effect.callback<Chats, Error>((resume) => {
+  const session = (mode: Mode, emit: (message: ChatMessage) => void, onConnected?: () => void, isTrackedReply?: (chatId: string, threadId: string, nativeParentId: string) => boolean, isNameAddress?: (text: string) => boolean) => Effect.callback<Chats, Error>((resume) => {
     const stop = new AbortController()
-    const done = listen(mode, emit, stop.signal, onConnected, isTrackedReply).then(chats => resume(Effect.succeed(chats)), err => resume(Effect.fail(err instanceof Error ? err : new Error("WhatsApp session failed"))))
+    const done = listen(mode, emit, stop.signal, onConnected, isTrackedReply, isNameAddress).then(chats => resume(Effect.succeed(chats)), err => resume(Effect.fail(err instanceof Error ? err : new Error("WhatsApp session failed"))))
     return Effect.promise(async () => { stop.abort(); await done })
   })
   return {
     setup: session("setup", () => {}).pipe(Effect.asVoid),
     listChats: session("list", () => {}),
     listenOnly: onConnected => session("listen-only", () => {}, onConnected).pipe(Effect.asVoid),
-    run: (emit, isTrackedReply) => session("start", emit, undefined, isTrackedReply).pipe(Effect.asVoid),
+    run: (emit, isTrackedReply, isNameAddress) => session("start", emit, undefined, isTrackedReply, isNameAddress).pipe(Effect.asVoid),
     history: (request, query) => Effect.tryPromise({
       try: async signal => {
         const { raw, live } = receipt(request)

@@ -46,6 +46,24 @@ test("only an explicitly linked pseudonym reaches a model, never a private key, 
   assert.doesNotMatch(sent,/aabb1234/i); assert.match(sent,/2028/); assert.match(sent,/defaced0/)
 })
 
+test("name addressing is applied to verified mention text before observed and platform history limits", async () => {
+  const inputs = [event("1", "keep me"), event("2", "Gokai, don't archive"), event("3", "@123 Gokai, hello"), event("4", "/ask 1 why?")]
+  const project = (e: Event) => ({ ...normalize(e), threadId: e.room, mentionsSelf: e.id === "3",
+    ...(e.id === "3" && { commandText: "Gokai, hello" }) })
+  const isPing = (text: string) => text.startsWith("Gokai,")
+  for (const kind of ["observed", "platform"] as const) {
+    const driver = makeChatDriver<Event>({ allowedChats: ["#ok"], subscribe: emit => Effect.sync(() => inputs.forEach(emit)), normalize: project,
+      history: kind === "observed" ? { kind, capacity: 1 } : { kind, read: (_native, _req, _query, isNameAddress) => {
+        assert.equal(isNameAddress, isPing, "a paged platform API can use the same predicate before its own LIMIT")
+        return Effect.succeed({ messages: inputs.map(project), complete: true })
+      } }, delivery: { kind: "text", send: () => Effect.void } })
+    const emitted: ChatMessage[] = []
+    await Effect.runPromise(driver.run(m => emitted.push(m), undefined, isPing))
+    const page = await Effect.runPromise(driver.history(emitted.at(-1)!, { limit: 1 }))
+    assert.deepEqual(page.messages.map(m => m.id), ["1"], kind)
+  }
+})
+
 test("observed feeds without platform sequences retain same-timestamp arrival order", async () => {
   const messages = [event("a", "first", { timestamp: 500 }), event("b", "second", { timestamp: 500 }), event("c", "/help", { timestamp: 500 })]
   const driver = makeChatDriver<Event>({ allowedChats: ["#ok"], subscribe: emit => Effect.sync(() => messages.forEach(emit)), normalize,

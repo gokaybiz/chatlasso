@@ -1,6 +1,10 @@
 import { normalizedWords } from "./participants.js"
 import type { AnswerInput, TranscriptRecord } from "./questions.js"
 
+// Only a platform-verified self mention may substitute the driver's cleaned text.
+export const commandBody = (m: { text: string; mentionsSelf: boolean; commandText?: string }) =>
+  (m.mentionsSelf ? m.commandText ?? m.text : m.text).trim()
+
 export const isChatCommand = (text: string) => /^(?:@\S+\s+)*\/(?:ask|summarize|help)(?:\s|$)/i.test(text.trimStart())
 
 /** Resolve native IDs only after the driver and core have scoped, sorted, and capped this window. */

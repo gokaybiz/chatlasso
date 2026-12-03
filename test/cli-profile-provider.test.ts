@@ -52,6 +52,23 @@ test("custom driver and provider are independent; stale transports fail closed b
   assert.doesNotMatch(help.stdout, /externally billed|Responses/)
 })
 
+test("CLI passes the configured persona to a name-addressed standalone chat, rejecting invalid active configs before plugins load", async t => {
+  const cwd = await temp(t), driver = join(cwd,"driver.mjs"), provider = join(cwd,"provider.mjs")
+  const imports = `import {Effect} from ${JSON.stringify(import.meta.resolve("effect"))};`
+  await writeFile(driver, imports + `export default {run:emit=>Effect.sync(()=>emit({id:"q",chatId:"room",threadId:"room",timestamp:1,
+    speaker:"Peer",text:"@gOkAi 4+4=?",historical:false,fromSelf:false,isDirect:false,mentionsSelf:false})),history:()=>Effect.die("unexpected history"),
+    reply:(r,text)=>Effect.sync(()=>console.log(JSON.stringify({replyTo:r.id,text})))}`)
+  await writeFile(provider, imports + `export default {summarize:()=>Effect.die("unexpected summary"),
+    answerGeneral:(q,ctx)=>Effect.succeed({status:"answered",answer:[ctx.botName,ctx.mood,q].join(" | ")})}`)
+  const env = {AI_BOT_NAME:"@Gokai",MOOD:"playful",CHAT_DRIVER_MODULE:driver,CHAT_PROVIDER_MODULE:provider,CODEX_BIN:"no-real-model"}
+  const active = await cli(cwd,[],env)
+  assert.deepEqual(JSON.parse(active.stdout),{replyTo:"q",text:"Gokai | playful | 4+4=?"})
+  const invalid = {...env,CHAT_DRIVER_MODULE:join(cwd,"must-not-load.mjs")}
+  await assert.rejects(cli(cwd,[],{...invalid,MOOD:"invented"}),{code:1,stderr:/MOOD must be one of/})
+  await assert.rejects(cli(cwd,[],{...invalid,AI_BOT_NAME:"@not a handle"}),{code:1,stderr:/AI_BOT_NAME/})
+  assert.match((await cli(cwd,["--help"],{...invalid,MOOD:"invented"})).stdout,/AI_BOT_NAME/)
+})
+
 test("a legacy allow-all flag cannot activate WhatsApp, even with one listed group", async t => {
   const cwd = await temp(t)
   await assert.rejects(cli(cwd, [], { WHATSAPP_ALLOW_ALL: "1", WHATSAPP_ALLOWED_CHATS: "123456@g.us" }),

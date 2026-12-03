@@ -3,6 +3,7 @@ import {
   getContentType, isJidGroup, jidDecode, jidNormalizedUser, normalizeMessageContent, type Contact, type WAMessage
 } from "@whiskeysockets/baileys"
 import type { ChatMessage } from "../core.js"
+import { commandBody } from "../question-context.js"
 
 // Keep the established per-group tag for known senders, including existing SQLite rows.
 export const participantTag = (chat: string, jid: string) => tag(chat, jidNormalizedUser(jid))
@@ -16,7 +17,7 @@ function groupUsername(value: string | undefined) {
   return name && name.length <= 64 && /\p{L}/u.test(name) && /^[\p{L}\p{M}\p{N}_.-]+$/u.test(name) ? name : undefined
 }
 
-export function messageFrom(raw: WAMessage, me: Contact, historical: boolean, allowSelfReply?: (nativeParentId: string) => boolean): ChatMessage | undefined {
+export function messageFrom(raw: WAMessage, me: Contact, historical: boolean, allowSelfReply?: (nativeParentId: string) => boolean, isNameAddress?: (text: string) => boolean): ChatMessage | undefined {
   const { remoteJid: chatId, id, fromMe } = raw.key
   const isSelf = fromMe === true
   const timestamp = Number(raw.messageTimestamp) * 1000
@@ -44,7 +45,12 @@ export function messageFrom(raw: WAMessage, me: Contact, historical: boolean, al
   const context = payload?.contextInfo
   // Baileys decodes an absent remoteJid as null. Never import an embedded quotation or a foreign-chat link.
   const replyToId = context?.remoteJid == null || context.remoteJid === chatId ? context?.stanzaId : undefined
-  if (isSelf && !(commandText ?? text).trimStart().startsWith("/") && (historical || typeof replyToId !== "string" || replyToId === id || !allowSelfReply?.(replyToId))) return
+  if (isSelf) {
+    const body = commandBody({ text, mentionsSelf, commandText })
+    // Historical owner requests may reserve the ID, never execute. Only a *live* reply can continue a branch.
+    if (!body.startsWith("/") && !isNameAddress?.(body) &&
+        (historical || typeof replyToId !== "string" || replyToId === id || !allowSelfReply?.(replyToId))) return
+  }
   return {
     chatId, threadId: chatId, id, timestamp, fromSelf: isSelf, historical, text,
     ...(typeof replyToId === "string" && replyToId.trim() && replyToId !== id ? { replyToId } : {}),

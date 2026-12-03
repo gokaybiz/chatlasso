@@ -1,7 +1,8 @@
 import { detect } from "tinyld"
+import type { BotPersona } from "./persona.js"
 
 export type ReplyLanguage = string
-export interface LanguageContext { readonly language: ReplyLanguage }
+export interface LanguageContext extends BotPersona { readonly language: ReplyLanguage }
 export type UiLanguage = "en" | "tr" | "sv" | "es"
 
 export function uiLanguage(language: string): UiLanguage | undefined {

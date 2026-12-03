@@ -21,7 +21,7 @@ export class HistoryStore {
   private readonly countMatching: StatementSync
   private readonly oldest: StatementSync
 
-  constructor(directory: string, accountId: string) {
+  constructor(directory: string, accountId: string, isNameAddress?: (text: string) => boolean) {
     // Relinking another account in the same profile must never reuse the previous account's transcript.
     const account = createHash("sha256").update(jidNormalizedUser(accountId)).digest("hex")
     const file = join(directory, `history-${account}.sqlite`)
@@ -41,7 +41,9 @@ export class HistoryStore {
     const prior = "chat=? AND (ts<? OR (ts=? AND rowid<?)) AND body<>''"
     // Old caches may contain peer commands as text. Exclude those before LIMIT, not after paging.
     this.db.function("is_chat_command", { deterministic: true }, body => typeof body === "string" && isChatCommand(body) ? 1 : 0)
-    const eligible = `${prior} AND ts>=? AND id<>? AND CASE WHEN instr(body,'/') THEN NOT is_chat_command(body) ELSE 1 END`
+    const named = isNameAddress ? " AND NOT is_name_address(body)" : ""
+    if (isNameAddress) this.db.function("is_name_address", { deterministic: true }, body => typeof body === "string" && isNameAddress(body) ? 1 : 0)
+    const eligible = `${prior} AND ts>=? AND id<>?${named} AND CASE WHEN instr(body,'/') THEN NOT is_chat_command(body) ELSE 1 END`
     this.newest = this.db.prepare(`SELECT rowid AS seq,id,ts,speaker,body,reply_to_id FROM messages WHERE ${eligible}
       ORDER BY ts DESC,rowid DESC LIMIT ?`)
     this.countMatching = this.db.prepare(`SELECT count(*) AS n FROM (SELECT 1 FROM messages WHERE ${eligible} LIMIT ?)`)

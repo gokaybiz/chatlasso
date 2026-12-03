@@ -3,6 +3,7 @@ import { resolve } from "node:path"
 import { pathToFileURL } from "node:url"
 import { makeCodexProvider } from "./codex.js"
 import { MAX_MESSAGES, runBot, type ChatDriver, type SummaryProvider } from "./core.js"
+import { readPersona } from "./persona.js"
 
 export * from "./core.js"
 export * from "./codex.js"
@@ -21,6 +22,8 @@ Use CHAT_DRIVER_MODULE or CHAT_PROVIDER_MODULE for a trusted local default expor
 Set WHATSAPP_ALLOWED_CHATS to comma-separated group IDs (@g.us). DMs and unlisted groups are ignored.
 Use WHATSAPP_PAIRING_PHONE during setup for phone-code linking instead of QR (international digits only).
 State: ~/.chat-summarizer/account-default/; override the parent directory with CHAT_SUMMARIZER_STATE_DIR.
+AI_BOT_NAME optionally lets people address the bot (e.g. Gokai, or @Gokai). A new named chat uses no history.
+MOOD optionally sets the writing voice: diplomatic, friendly, playful, quirky, cynical, direct.
 CHAT_DEFAULT_LANGUAGE selects the fallback (e.g. tr). Chat-grounded replies use the majority language; standalone answers use the question’s language.
 The only built-in model backend is Codex CLI (gpt-6-luna, medium reasoning by default; CODEX_MODEL and CODEX_BIN override it). Its read-only sandbox is not a guarantee of no tools. CHAT_MODEL_TRANSPORT is retained only to reject stale non-codex settings; custom model plugins are selected independently with CHAT_PROVIDER_MODULE.
 Commands in allowed groups (no mention needed):
@@ -91,7 +94,9 @@ export async function main(args = process.argv.slice(2)): Promise<void> {
   const arg = args[0] ?? "start"
   if (args.length > 1 || !["start", "setup", "--setup", "--list-chats"].includes(arg)) throw new Error("Unknown arguments. See --help.")
   const mode = arg === "start" ? "start" : arg === "--list-chats" ? "list" : "setup"
-  if (mode === "start" && process.env.CHAT_LISTEN_ONLY !== "1") validateModelTransport()
+  const active = mode === "start" && process.env.CHAT_LISTEN_ONLY !== "1"
+  if (active) validateModelTransport()
+  const persona = active ? readPersona({ botName: process.env.AI_BOT_NAME, mood: process.env.MOOD }) : {}
   const driver = await selectDriver(mode)
   if (mode === "list" && !driver.listChats) throw new Error("This driver does not provide chat discovery.")
   const stop = new AbortController()
@@ -118,7 +123,7 @@ export async function main(args = process.argv.slice(2)): Promise<void> {
         if (timeLimit !== undefined && (!/^\d+$/.test(timeLimit) || !Number.isSafeInteger(maxMonthMessages) || !maxMonthMessages || maxMonthMessages > MAX_MESSAGES)) {
           throw new Error(`CHAT_MAX_TIME_MESSAGES must be a positive decimal integer no greater than ${MAX_MESSAGES}.`)
         }
-        await Effect.runPromise(runBot(driver, await selectProvider(), { defaultLanguage: process.env.CHAT_DEFAULT_LANGUAGE, maxMonthMessages }), { signal: stop.signal })
+        await Effect.runPromise(runBot(driver, await selectProvider(), { ...persona, defaultLanguage: process.env.CHAT_DEFAULT_LANGUAGE, maxMonthMessages }), { signal: stop.signal })
       }
     }
   } catch (error) { if (!stop.signal.aborted) throw error } finally {
