@@ -74,7 +74,9 @@ export interface AnswerInput {
 }
 export interface ExampleScope { readonly scanned: number; readonly candidates: number }
 export type ExampleAnswerInput = AnswerInput & { readonly exampleScope: ExampleScope }
-export const EvidenceSelectionSchema = Schema.Struct({ refused: Schema.Boolean, messages: Schema.Array(Schema.Int) })
+// This marker is explicit semantic evidence about the records shown, not a synonym for zero matches.
+const discussionAbsent = Schema.optionalKey(Schema.Boolean)
+export const EvidenceSelectionSchema = Schema.Struct({ refused: Schema.Boolean, messages: Schema.Array(Schema.Int), discussionAbsent })
 export type EvidenceSelection = typeof EvidenceSelectionSchema.Type
 const decodeSelection = Schema.decodeUnknownEffect(EvidenceSelectionSchema, { onExcessProperty: "error" })
 export interface AnswerVerification {
@@ -104,7 +106,7 @@ export function checkReview(decision: AnswerReviewDecision, evidence: AnswerVeri
 }
 export const AnswerSchema = Schema.Struct({
   found: Schema.Boolean, language: Schema.String, answer: Schema.String,
-  evidence: Schema.Array(Schema.Struct({ message: Schema.Int, quote: Schema.String })), refused: Schema.optionalKey(Schema.Boolean)
+  evidence: Schema.Array(Schema.Struct({ message: Schema.Int, quote: Schema.String })), refused: Schema.optionalKey(Schema.Boolean), discussionAbsent
 })
 export const GeneralAnswerSchema = Schema.Struct({
   status: Schema.Literals(["answered", "unknown", "refused"]), answer: Schema.String
@@ -113,9 +115,13 @@ export type GeneralAnswer = typeof GeneralAnswerSchema.Type
 export type Answer = typeof AnswerSchema.Type
 const decodeAnswer = Schema.decodeUnknownEffect(AnswerSchema, { onExcessProperty: "error" })
 interface RetryWindow { readonly kind: "count" | "time"; readonly max: number; readonly next?: string }
-function notFound(input: AnswerInput, window: RetryWindow, language: string) {
+function confirmsNoDiscussion(result: Answer): boolean {
+  return result.discussionAbsent === true && !result.refused && !result.found && !result.evidence.length && !result.answer.trim()
+}
+function notFound(input: AnswerInput, window: RetryWindow, language: string, noDiscussion = false) {
   const ui = replyText(language), question = input.dialogue?.latestUtterance ?? input.question
-  const notice = groundedNotice("missing", question, input.messages.length, language)
+  const notice = groundedNotice(noDiscussion ? "discussionAbsent" : "missing", question, input.messages.length, language)
+  if (noDiscussion) return notice
   if (!window.next) return window.kind === "count" ? `${notice} ${ui.atLimit(window.max)}` : notice
   return `${notice} ${window.kind === "time" ? ui.moreTime : ui.moreMessages}\n/ask ${window.next} ${question}`
 }
@@ -164,7 +170,8 @@ export interface PriorEvidence { readonly positions: readonly number[]; readonly
 export const answerQuestion = Effect.fn("ChatSummarizer.answer")(function*(
   service: QuestionService, input: AnswerInput, window: RetryWindow, maxChars: number, language: string, prior?: PriorEvidence
 ): Effect.fn.Return<QuestionReply, Error> {
-  const ui = replyText(language), missing = () => botReply(notFound(input, window, language))
+  const ui = replyText(language)
+  const missing = (discussionAbsent = false) => botReply(notFound(input, window, language, discussionAbsent))
   const records = input.messages
   // The addressed answer is about these specific originals. Never silently substitute a different
   // message (even an identical body) for a missing citation, or claim to have searched the whole window.
@@ -185,6 +192,9 @@ export const answerQuestion = Effect.fn("ChatSummarizer.answer")(function*(
   if (!starts) return botReply(ui.askTooLarge)
   if (prior?.referenceOnly && starts.length > 1) return botReply(ui.evidenceTooLarge, "clarification")
   let context = search, unboundCandidate = false, exampleScope: ExampleScope | undefined
+  // A single call sees the whole search. In a split search, one possible mention or uncertain
+  // batch vetoes a scope-wide negative, even if the final answerer sees no mention in its subset.
+  let canReportAbsence = !prior?.referenceOnly
   const unverified = () => botReply(groundedNotice("unverified", input.dialogue?.latestUtterance ?? input.question,
     exampleScope ? context.length : search.length, language))
   if (starts.length > 1) {
@@ -195,11 +205,13 @@ export const answerQuestion = Effect.fn("ChatSummarizer.answer")(function*(
         const result = yield* decodeSelection(yield* service.select(data))
         if (result.refused) return botReply(ui.refused)
         if (new Set(result.messages).size !== result.messages.length || result.messages.some(n => n < 1 || n > batch.length)) return botReply(ui.askFailed)
+        canReportAbsence &&= result.discussionAbsent === true && result.messages.length === 0
         for (const n of result.messages) candidates.add(start + n - 1)
       } else {
         // Legacy providers may select candidates with their original per-batch quotations, never generated prose.
         const result = yield* decodeAnswer(yield* service.answer(data))
         if (result.refused === true) return botReply(ui.refused)
+        canReportAbsence &&= confirmsNoDiscussion(result)
         if (citedSources(result, batch)) for (const { message } of result.evidence) candidates.add(start + message - 1)
         else if (result.found || result.evidence.length) unboundCandidate = true
       }
@@ -222,7 +234,7 @@ export const answerQuestion = Effect.fn("ChatSummarizer.answer")(function*(
       }
     }
     if (!selected) return botReply(ui.evidenceTooLarge, "clarification")
-    if (!selected.length) return unboundCandidate ? unverified() : missing()
+    if (!selected.length) return unboundCandidate ? unverified() : missing(canReportAbsence)
     context = selected
   }
   const data = request(context)
@@ -232,7 +244,8 @@ export const answerQuestion = Effect.fn("ChatSummarizer.answer")(function*(
   const cited = citedSources(result, context, service.verify || service.review ? records : undefined)
   if (!cited) {
     if (result.found || result.evidence.length || unboundCandidate || prior?.referenceOnly) return unverified()
-    return exampleScope ? botReply(ui.exampleInsufficient, "clarification") : missing()
+    if (exampleScope) return botReply(ui.exampleInsufficient, "clarification")
+    return missing(canReportAbsence && confirmsNoDiscussion(result))
   }
   const publish = (lines: string[], sourcePositions: readonly number[]) => {
     if (exampleScope) lines.unshift(ui.sampleScope(exampleScope.scanned, context.length))

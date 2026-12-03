@@ -88,7 +88,7 @@ test("Codex merge uses the same CLI boundary, consolidation prompt, and strict s
 test("Codex answer uses JSON stdin and a distinct strict answer schema", async () => {
   const dir = await mkdtemp(join(tmpdir(), "fake-codex-answer-"))
   const script = join(dir, "codex"), capturedInput = join(dir, "input.json"), capturedSchema = join(dir, "schema.json"), policyFile = join(dir, "policy")
-  const result = { refused:false, found:true, language:"en", answer:"They agreed on Friday.", evidence:[{ message:1, quote:"Agreed on Friday" }] }
+  const result = { refused:false, found:true, discussionAbsent:false, language:"en", answer:"They agreed on Friday.", evidence:[{ message:1, quote:"Agreed on Friday" }] }
   await writeFile(script, `#!/usr/bin/env node\nconst fs=require('node:fs');const a=process.argv;const s=a[a.indexOf('--output-schema')+1],o=a[a.indexOf('--output-last-message')+1];let x='';process.stdin.setEncoding('utf8');process.stdin.on('data',d=>x+=d);process.stdin.on('end',()=>{fs.writeFileSync(${JSON.stringify(capturedInput)},x);fs.copyFileSync(s,${JSON.stringify(capturedSchema)});fs.copyFileSync(JSON.parse(a.find(x=>x.startsWith('model_instructions_file=')).split('=').slice(1).join('=')),${JSON.stringify(policyFile)});fs.writeFileSync(o,${JSON.stringify(JSON.stringify(result))})})\n`)
   await chmod(script, 0o700)
   try {
@@ -104,7 +104,7 @@ test("Codex answer uses JSON stdin and a distinct strict answer schema", async (
     }
     const schema = JSON.parse(await readFile(capturedSchema, "utf8"))
     assert.equal(schema.additionalProperties, false)
-    assert.deepEqual(new Set(schema.required), new Set(["found", "answer", "language", "evidence", "refused"]))
+    assert.deepEqual(new Set(schema.required), new Set(["found", "answer", "language", "evidence", "refused", "discussionAbsent"]))
     assert.ok(schema.properties.found && schema.properties.evidence); assert.ok(!schema.properties.participants)
   } finally { await rm(dir, { recursive:true, force:true }) }
 })

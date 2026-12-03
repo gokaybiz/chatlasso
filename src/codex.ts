@@ -74,7 +74,7 @@ const generateText = (options: CodexOptions) => Effect.fn("Codex.generateText")(
 export function makeCodexProvider(options: CodexOptions = {}): SummaryProvider {
   const transport = generateText(options)
   return makeModelProvider(transport, {
-    maxInputBytes: (options.maxInputChars ?? DEFAULT_INPUT_CHARS) * 4,
+    maxInputBytes: (options.maxInputChars ?? DEFAULT_INPUT_CHARS) * 4, reportDiscussionAbsence: true,
     generateGeneralText: transport, generateTopicText: transport, generateFollowUpText: transport, generateAnswerReviewText: transport
   })
 }

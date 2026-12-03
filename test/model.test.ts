@@ -25,6 +25,9 @@ test("one neutral text hook serves all operations with separated inputs and stri
   assert.deepEqual(requests.map(request => request.operation), ["summarize", "merge", "selectEvidence", "answer", "verifyAnswer"])
   assert.ok(requests.every(request => request.instructions.includes("untrusted data") && typeof request.schema === "object"))
   assert.equal(requests[0]?.input, "[untrusted transcript]")
+  for (const { operation, schema } of requests) if (operation === "selectEvidence" || operation === "answer") {
+    assert.equal("discussionAbsent" in (schema as { properties: Record<string, unknown> }).properties, false, "legacy wire shape")
+  }
   const policyFor = (op: ModelRequest["operation"]) => requests.find(r => r.operation === op)!.instructions
   assert.match(policyFor("selectEvidence"), /their own statements and concrete exchanges/)
   for (const op of ["answer", "verifyAnswer"] as const) {
@@ -33,6 +36,35 @@ test("one neutral text hook serves all operations with separated inputs and stri
     assert.match(policyFor(op), /forwarded quotation does not establish that identity/)
   }
   assert.match(policyFor("answer"), /report that with a citation/)
+})
+
+test("discussion search uses the same operations with opt-in strict outputs, never a sample-wide negative", async () => {
+  const request = { question: "Was the rehearsal discussed, and if so, what did they think?", messages: [{time:"t", speaker:"A", text:"Hello."}] }
+  const seen: ModelRequest[] = []
+  const miss = { refused:false, found:false, language:"en", answer:"", evidence:[] }
+  let flag: Record<string, unknown> = { discussionAbsent:true }
+  const provider = makeModelProvider(op => Effect.sync(() => {
+    seen.push(op)
+    const result = op.operation === "selectEvidence" ? {refused:false, messages:[]} : miss
+    return JSON.stringify({ ...result, ...flag })
+  }), { reportDiscussionAbsence:true, generateAnswerReviewText:() => Effect.die("not called") })
+  assert.deepEqual(await Effect.runPromise(provider.selectEvidence!(request)), { refused:false, messages:[], ...flag })
+  assert.deepEqual(await Effect.runPromise(provider.answer!(request)), { ...miss, ...flag })
+  assert.deepEqual(seen.map(op => op.operation), ["selectEvidence","answer"])
+  for (const op of seen) {
+    const schema = op.schema as { required:string[]; properties:Record<string, unknown>; additionalProperties:boolean }
+    assert.equal(schema.additionalProperties, false)
+    assert.deepEqual(new Set(schema.required), new Set(Object.keys(schema.properties)))
+    assert.equal((schema.properties.discussionAbsent as {type:string}).type, "boolean")
+    assert.match(op.instructions, /after checking all supplied originals/)
+    assert.match(op.instructions, /single relevant mention can answer the first part/)
+  }
+  for (flag of [{discussionAbsent:"true"}, {}]) {
+    await assert.rejects(Effect.runPromise(provider.selectEvidence!(request)), /valid selection/)
+    await assert.rejects(Effect.runPromise(provider.answer!(request)), /valid answer/)
+  }
+  assert.deepEqual(await Effect.runPromise(provider.answerExamples!({ ...request, exampleScope:{scanned:1000, candidates:200} })), miss)
+  assert.equal("discussionAbsent" in (seen.at(-1)!.schema as {properties:Record<string,unknown>}).properties, false)
 })
 
 test("600 originals get one catch-up brief: model maps and merge share one output target, not one per batch", async () => {
