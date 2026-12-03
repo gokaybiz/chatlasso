@@ -639,11 +639,94 @@ test("month pagination seeds from request, stops at lower bound; unknown respons
   const other=new HistoryStore(root,"3333@s.whatsapp.net");try { assert.deepEqual(other.select(request,{limit:5}),[]) }finally {other.close()}
 })
 
+test("underfilled month walks the phone, not sparse cached dates or the oldest eligible text on a page", async t => {
+  const { root } = await profile(t), store = new HistoryStore(root, me.id)
+  t.after(() => store.close())
+  const end = 3_000_000, start = end - 30 * 86_400, rawCommand = mention("month-query", end)
+  const request = messageFrom(rawCommand, me, false)!, { sock, ev } = fakeSocket(me)
+  const photo = (id: string, sec: number): WAMessage => ({
+    key: { remoteJid: room, id, fromMe: true }, messageTimestamp: sec, message: { imageMessage: {} }
+  })
+  const cache = (ms: WAMessage[]) => {
+    for (const raw of ms) if (raw.key.remoteJid === room) {
+      const m = messageFrom(raw, me, true)
+      if (m && !m.fromSelf) store.remember(m)
+    }
+  }
+  const recent = raw("cached", end - 10, "newest known")
+  cache([raw("old-island", start - 60, "outside"), recent])
+  ev.on("messaging-history.set", e => cache(e.messages))
+  const anchors: string[] = []
+  sock.fetchMessageHistory = async (count, key, ts) => {
+    assert.equal(key.remoteJid, room); assert.ok(count <= 512); anchors.push(key.id!)
+    const id = "accepted-" + anchors.length
+    if (key.id === "month-query") {
+      assert.equal(Number(ts), end * 1000)
+      sync(ev, [photo("wrong-request", start - 1)], "unrelated")
+      sync(ev, [raw("wrong-room", start - 1, "private", "other@g.us")], id)
+      // Longer than the ordinary page wait, shorter than the scaled large-page wait.
+      setTimeout(() => sync(ev, [recent, photo("media-cursor", end - 200)], id), 100)
+    } else if (key.id === "media-cursor") {
+      assert.equal(key.fromMe, true); assert.equal(Number(ts), (end - 200) * 1000)
+      sync(ev, [raw("middle", start + 300, "The venue is Birch Hall.")], id)
+    } else if (key.id === "middle") sync(ev, [raw("boundary-a", start, "boundary A")], id)
+    else if (key.id === "boundary-a") sync(ev, [raw("boundary-b", start, "boundary B"), raw("outside", start - 1, "outside")], id)
+    else assert.fail("unexpected anchor")
+    return id
+  }
+  const page = await readHistory(store, sock, request, rawCommand.key, { since: start * 1000, limit: 20_001 }, new AbortController().signal, 60)
+  assert.deepEqual(anchors, ["month-query", "media-cursor", "middle", "boundary-a"])
+  assert.deepEqual(page.messages.map(m => m.id), ["boundary-a", "boundary-b", "middle", "cached"])
+  assert.equal(page.complete, false); assert.equal(ev.listenerCount("messaging-history.set"), 1)
+})
+
+test("short native pages must traverse the recent span before an older cached island can satisfy a count", async t => {
+  const { root } = await profile(t), store = new HistoryStore(root, me.id)
+  t.after(() => store.close())
+  const end = 50_000, rawCommand = mention("count-query", end), request = messageFrom(rawCommand, me, false)!
+  const { sock, ev } = fakeSocket(me)
+  for (let i = 0; i < 596; i++) store.remember(messageFrom(raw("island-" + i, 1_000 + i, "old island"), me, true)!)
+  ev.on("messaging-history.set", e => e.messages.forEach((m: WAMessage) => store.remember(messageFrom(m, me, true)!)))
+  let offset = 0, pages = 0
+  sock.fetchMessageHistory = async (count, key) => {
+    assert.equal(key.id, offset === 0 ? "count-query" : "new-" + offset)
+    const n = Math.min(count, offset === 0 ? 4 : 64), id = "page-" + ++pages
+    sync(ev, Array.from({ length: n }, () => raw("new-" + ++offset, end - offset, "in traversed span")), id)
+    return id
+  }
+  const read = () => readHistory(store, sock, request, rawCommand.key, { limit: 600 }, new AbortController().signal, 400)
+  const result = await read()
+  assert.deepEqual(result.messages.map(m => m.id), Array.from({ length: 600 }, (_, i) => "new-" + (600 - i)))
+  const total = pages; assert.ok(total > 5)
+  assert.equal((await read()).messages.length, 600); assert.equal(pages, total, "sufficient cache is a fast path")
+})
+
+test("large traversal removes its listener on abort and stops on a repeated key", async t => {
+  const { root } = await profile(t), store = new HistoryStore(root, me.id); t.after(() => store.close())
+  const rawCommand = mention("large", 50_000), request = messageFrom(rawCommand, me, false)!, { sock, ev } = fakeSocket(me)
+  const stop = new AbortController()
+  let sent!: () => void, calls = 0
+  const called = new Promise<void>(resolve => { sent = resolve })
+  sock.fetchMessageHistory = async () => { calls++; sent(); return "true-id" }
+  const pending = readHistory(store, sock, request, rawCommand.key, { limit: 20_000 }, stop.signal, 500)
+  await called
+  sync(ev, [raw("wrong", 1, "ignored")], "wrong-id")
+  sync(ev, [raw("foreign", 1, "ignored", "other@g.us")], "true-id")
+  stop.abort()
+  await assert.rejects(pending, { name: "AbortError" }); assert.equal(calls, 1)
+  assert.equal(ev.listenerCount("messaging-history.set"), 0)
+  sock.fetchMessageHistory = async () => { calls++; sync(ev, [rawCommand], "echo-id"); return "echo-id" }
+  const partial = await readHistory(store, sock, request, rawCommand.key, { limit: 20_000 }, new AbortController().signal, 100)
+  assert.equal(calls, 2); assert.equal(partial.messages.length, 0); assert.match(partial.coverage!, /no progress/)
+  assert.equal(ev.listenerCount("messaging-history.set"), 0)
+})
+
 for (const mode of ["count", "time"] as const) test(`maximum ${mode} backfill reaches its limit within 157 bounded pages`, async t => {
   const { root } = await profile(t)
   const store = new HistoryStore(root, me.id); t.after(() => store.close())
   const limit = mode === "count" ? 20_000 : 20_001 // one overflow row for a rolling window
-  const rawCommand = mention("max-window", 50_000), request = messageFrom(rawCommand, me, false)!, { sock, ev } = fakeSocket(me)
+  const commandSecond = mode === "time" ? 1_000_000 : 50_000
+  const rawCommand = mention("max-window", commandSecond), request = messageFrom(rawCommand, me, false)!, { sock, ev } = fakeSocket(me)
   ev.on("messaging-history.set", (e: { messages: WAMessage[] }) => e.messages.forEach(m => store.remember(messageFrom(m, me, true)!)))
   const pages: number[] = []
   sock.fetchMessageHistory = async (count, _key, timestamp) => {
@@ -654,9 +737,9 @@ for (const mode of ["count", "time"] as const) test(`maximum ${mode} backfill re
   }
   const query = mode === "count" ? { limit } : { limit, since: 1 }
   const page = await readHistory(store, sock, request, rawCommand.key, query, new AbortController().signal, 5000)
-  assert.deepEqual(pages, [...Array<number>(156).fill(128), limit - 156 * 128])
+  assert.deepEqual(pages, [...Array<number>(Math.floor(limit / 512)).fill(512), limit % 512])
   assert.equal(page.messages.length, limit)
-  assert.equal(page.messages[0]?.timestamp, (50_000 - limit) * 1000)
+  assert.equal(page.messages[0]?.timestamp, (commandSecond - limit) * 1000)
   assert.equal(page.complete, false)
 })
 

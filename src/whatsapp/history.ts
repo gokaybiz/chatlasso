@@ -10,6 +10,9 @@ import type { Socket } from "./socket.js"
 import { participantTag, unlinkedTag } from "./messages.js"
 
 const PAGE_SIZE = 128
+const LARGE_PAGE_SIZE = 512
+const MAX_PAGES = Math.ceil((MAX_MESSAGES + 1) / PAGE_SIZE)
+const WEEK_MS = 7 * 24 * 60 * 60 * 1000
 interface Anchor { key: WAMessageKey; timestamp: number }
 
 export class HistoryStore {
@@ -116,33 +119,66 @@ export class HistoryStore {
   close() { this.db.close() }
 }
 
-// Baileys returns a request ID, not rows. Register first because the phone's reply can race the acknowledgement.
-function requestPage(socket: Socket, anchor: Anchor, count: number, signal: AbortSignal, waitMs: number): Promise<boolean> {
-  if (signal.aborted) return Promise.resolve(false)
+type HistoryEvent = BaileysEventMap["messaging-history.set"]
+interface PageStep { readonly cursor?: Anchor }
+
+/** Take a cursor from native keys, not from archived text. An image or duplicate can be the
+ * last item on a full page. Only metadata from the requested group survives this call. */
+function pageStep(event: HistoryEvent, anchor: Anchor, visited: ReadonlySet<string>): PageStep | undefined {
+  let inRoom = false, cursor: Anchor | undefined
+  for (const { key, messageTimestamp } of event.messages) {
+    if (key.remoteJid !== anchor.key.remoteJid) continue
+    inRoom = true
+    if (!key.id || visited.has(key.id)) continue
+    const timestamp = Number(messageTimestamp) * 1000
+    if (!Number.isSafeInteger(timestamp) || timestamp <= 0 || timestamp > anchor.timestamp) continue
+    // Baileys history is newest first. At equal seconds use the last unseen native key.
+    if (!cursor || timestamp <= cursor.timestamp) {
+      cursor = { key: { remoteJid: key.remoteJid, id: key.id, fromMe: key.fromMe === true }, timestamp }
+    }
+  }
+  if (!inRoom && (event.messages.length || (event.chats.length && !event.chats.some(c => c.id === anchor.key.remoteJid)))) return
+  return { cursor }
+}
+
+// An acknowledgement is a request ID, not a page. An empty correlated page is different from a timeout.
+function requestPage(socket: Socket, anchor: Anchor, count: number, signal: AbortSignal, waitMs: number,
+  visited: ReadonlySet<string>): Promise<PageStep | undefined> {
+  if (signal.aborted) return Promise.resolve(undefined)
   return new Promise(resolve => {
     let expected: string | undefined, finished = false
-    const earlyIds = new Set<string>()
-    function received(event: BaileysEventMap["messaging-history.set"]) {
+    const early = new Map<string, PageStep>()
+    function received(event: HistoryEvent) {
       const id = event.peerDataRequestSessionId
-      if (!id || (event.messages.length && !event.messages.some(m => m.key.remoteJid === anchor.key.remoteJid))) return
-      if (id === expected) finish(true)
-      else if (!expected && earlyIds.size < 32) earlyIds.add(id)
+      if (!id || (expected && id !== expected)) return
+      const step = pageStep(event, anchor, visited)
+      if (!step) return
+      if (id === expected) finish(step)
+      else if (early.size < 32 || early.has(id)) {
+        const previous = early.get(id)?.cursor
+        if (!previous || (step.cursor && step.cursor.timestamp <= previous.timestamp)) early.set(id, step)
+      }
     }
-    function finish(ok: boolean) {
+    function finish(step?: PageStep) {
       if (finished) return
       finished = true
       clearTimeout(timer)
       signal.removeEventListener("abort", cancel)
       socket.ev.off("messaging-history.set", received)
-      resolve(ok)
+      early.clear()
+      resolve(step)
     }
-    const cancel = () => finish(false)
+    const cancel = () => finish()
     const timer = setTimeout(cancel, waitMs)
     socket.ev.on("messaging-history.set", received)
     signal.addEventListener("abort", cancel, { once: true })
-    Promise.resolve().then(() => socket.fetchMessageHistory(count, anchor.key, anchor.timestamp)).then(id => {
+    Promise.resolve().then(() => {
+      signal.throwIfAborted()
+      return socket.fetchMessageHistory(count, anchor.key, anchor.timestamp)
+    }).then(id => {
+      if (finished) return
       expected = id
-      if (!id || earlyIds.has(id)) finish(Boolean(id))
+      if (!id || early.has(id)) finish(early.get(id))
     }, cancel)
   })
 }
@@ -150,32 +186,51 @@ function requestPage(socket: Socket, anchor: Anchor, count: number, signal: Abor
 export async function readHistory(store: HistoryStore, socket: Socket, request: ChatMessage, key: WAMessageKey,
   query: HistoryQuery, signal: AbortSignal, waitMs: number): Promise<HistoryPage> {
   signal.throwIfAborted()
-  let rows = store.count(request, query)
-  let anchor = store.anchor(request, key)
+  if (key.remoteJid !== request.chatId || key.id !== request.id || !key.id) throw new Error("History anchor does not match the request")
+  const { since } = query
+  const limit = Math.min(query.limit, MAX_MESSAGES + (since === undefined ? 0 : 1))
+  const bounded = { ...query, limit }
+  const available = store.count(request, bounded)
   let coverage = "Available WhatsApp text only; linked-device history can have gaps."
-  const timeRange = query.since !== undefined
-  // Allow enough full pages for the window (and a time-range overflow row), without extending the deadline.
-  const windowLimit = Math.min(query.limit, MAX_MESSAGES + (timeRange ? 1 : 0))
-  const maxPages = Math.max(timeRange ? 40 : 5, Math.ceil(windowLimit / PAGE_SIZE))
-  const deadline = performance.now() + 5 * waitMs
-  for (let page = 0; rows < query.limit; page++) {
-    if (query.since !== undefined && anchor.timestamp <= query.since) break
+  const result = () => ({ messages: store.select(request, bounded), complete: false, coverage })
+  if (available >= limit) return result()
+
+  const large = limit > LARGE_PAGE_SIZE && (since === undefined || request.timestamp - since >= WEEK_MS)
+  // Underfilled date ranges and large counts must traverse from the command: the cache may
+  // have old and recent islands with a hole between them. Small counts can extend the local tail.
+  const fromCommand = large || since !== undefined
+  let anchor = fromCommand ? { key, timestamp: request.timestamp } : store.anchor(request, key)
+  // Only retry a genuinely empty first page, from the newest eligible original known BEFORE
+  // the request. An unrelated sync racing the acknowledgement must not supply a fallback key.
+  const fallback = fromCommand && available > 0 ? store.select(request, { ...bounded, limit: 1 })[0] : undefined
+  const pageSize = large ? LARGE_PAGE_SIZE : PAGE_SIZE
+  const maxPages = large ? MAX_PAGES : Math.max(since === undefined ? 5 : 40, Math.ceil(limit / pageSize))
+  const deadline = performance.now() + (large ? 48 : 5) * waitMs
+  const pageWait = (large ? 4 : 1) * waitMs
+  const visited = new Set<string>()
+  let covered = fromCommand ? 0 : available
+  for (let page = 0; covered < limit; page++) {
+    // Since is inclusive; there may be more IDs in its exact second on the next page.
+    if (since !== undefined && anchor.timestamp < since) break
     const timeLeft = deadline - performance.now()
     if (timeLeft <= 0 || page >= maxPages) {
       coverage = "Only available WhatsApp text was included; the history retrieval budget was reached."
       break
     }
-    const count = Math.min(PAGE_SIZE, query.limit - rows)
-    const confirmed = await requestPage(socket, anchor, count, signal, Math.min(waitMs, timeLeft))
+    if (anchor.key.id) visited.add(anchor.key.id)
+    const step = await requestPage(socket, anchor, Math.min(pageSize, limit - covered), signal, Math.min(pageWait, timeLeft), visited)
     signal.throwIfAborted()
-    // History events are ingested independently, including uncorrelated sync batches.
-    rows = store.count(request, query)
-    const next = store.anchor(request, key)
-    if (!confirmed || next.key.id === anchor.key.id) {
+    let next = step?.cursor
+    if (!next && step && page === 0 && fallback && !visited.has(fallback.id)) {
+      next = { key: { remoteJid: request.chatId, id: fallback.id, fromMe: false }, timestamp: fallback.timestamp }
+    }
+    if (!next) {
       coverage = "Only available WhatsApp text was included; older history was unavailable or made no progress."
       break
     }
     anchor = next
+    // An older cached island must not satisfy the count until the cursor reaches it.
+    covered = store.count(request, fromCommand ? { limit, since: Math.max(since ?? 0, anchor.timestamp) } : bounded)
   }
-  return { messages: store.select(request, query), complete: false, coverage }
+  return result()
 }

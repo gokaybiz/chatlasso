@@ -122,7 +122,7 @@ function notFound(input: AnswerInput, window: RetryWindow, language: string, noD
   const ui = replyText(language), question = input.dialogue?.latestUtterance ?? input.question
   const notice = groundedNotice(noDiscussion ? "discussionAbsent" : "missing", question, input.messages.length, language)
   if (noDiscussion) return notice
-  if (!window.next) return window.kind === "count" ? `${notice} ${ui.atLimit(window.max)}` : notice
+  if (!window.next) return window.kind === "count" && input.messages.length >= window.max ? `${notice} ${ui.atLimit(window.max)}` : notice
   return `${notice} ${window.kind === "time" ? ui.moreTime : ui.moreMessages}\n/ask ${window.next} ${question}`
 }
 

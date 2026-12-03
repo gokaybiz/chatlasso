@@ -347,12 +347,14 @@ test("/ask handles not-found, empty windows, limits, unsupported plugins and inv
   const empty = await check([request], { complete: true, messages: [] }, undefined, answering)
   assert.match(empty.replies[0]!.text, /İncelediğim 0 mesajda/)
   assert.equal(calls, 1)
-  const limit = await check([cmd({ text:"/ask 500 neden ayrıldı" })], { complete:true, messages:[] }, { maxMessages:500 }, answering)
+  const partialLimit = await check([cmd({ text:"/ask 500 neden ayrıldı" })], { complete:true, messages:[entry("a",1,"Ayşe ayrıldı")] }, { maxMessages:500 }, answering)
+  assert.match(partialLimit.replies[0]!.text, /İncelediğim 1 mesajda/); assert.doesNotMatch(partialLimit.replies[0]!.text, /Mesaj sınırına \(500\)|\/ask 1000/)
+  const limit = await check([cmd({ text:"/ask 500 neden ayrıldı" })], { complete:true, messages:Array.from({length:500},(_,i)=>entry(String(i),i+1,"Ayşe ayrıldı")) }, { maxMessages:500 }, answering)
   assert.match(limit.replies[0]!.text, /Mesaj sınırına \(500\) ulaşıldı/); assert.doesNotMatch(limit.replies[0]!.text, /\/ask 1000/)
   const nearTop = await check([cmd({ text: "/ask 15000 why?" })], { complete: true, messages: [] }, undefined, answering)
   assert.match(nearTop.replies[0]!.text, /\/ask 20000 why\?$/)
   const atTop = await check([cmd({ text: "/ask 20000 why?" })], { complete: true, messages: [] }, undefined, answering)
-  assert.match(atTop.replies[0]!.text, /limit \(20000\) has been reached/); assert.doesNotMatch(atTop.replies[0]!.text, /\/ask/)
+  assert.doesNotMatch(atTop.replies[0]!.text, /limit \(20000\) has been reached|\/ask/)
   const unsupported = await check([request], { complete:true, messages:[entry("a",1,"x")] }, undefined, { summarize: () => Effect.succeed({ participants:[], events:[], discussions:[] }) })
   assert.match(unsupported.replies[0]!.text, /desteklemiyor/); assert.equal(unsupported.queries.length, 0)
   for (const text of ["/ask 0 why", "/ask 20001 why", "/ask +2 why", "/ask 2.0 why", "/ask 1e1 why", "/ask 0x10 why", "/ask 1monthx why", "/ask 3 months", "/ask 2", `/ask 2 ${"x".repeat(2001)}`]) {
@@ -360,7 +362,7 @@ test("/ask handles not-found, empty windows, limits, unsupported plugins and inv
     assert.match(invalid.replies[0]!.text, /Usage:/); assert.equal(invalid.queries.length, 0)
   }
   const oversized = await check([cmd({ text:"/ask 2 why" })], { complete:true, messages:[entry("a",1,"x".repeat(100))] }, { maxTranscriptChars: 50 }, answering)
-  assert.match(oversized.replies[0]!.text, /too large to check safely/); assert.equal(calls, 1)
+  assert.match(oversized.replies[0]!.text, /too large to check safely/); assert.equal(calls, 3)
 })
 
 test("only explicitly operator-originated live group commands are accepted from the linked identity", async () => {
