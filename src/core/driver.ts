@@ -25,7 +25,7 @@ export interface ChatDriverOptions<Native> extends Pick<ChatDriver, "setup" | "l
   readonly normalize: (event: Native) => NormalizedChatMessage | undefined
   readonly history: ChatHistory<Native>
   readonly delivery: ChatDelivery<Native>
-  /** Optional platform authentication bound to the exact admitted native receipt. */
+  /** Pure projection of authenticated account/author metadata. A live receipt snapshots it and rechecks it before use. */
   readonly memoryIdentity?: (native: Native, request: ChatMessage) => MemoryIdentity | undefined
 }
 
@@ -49,7 +49,7 @@ function scopeHistory(rows: Iterable<ChatMessage>, request: ChatMessage, query: 
 export function makeChatDriver<Native>(options: ChatDriverOptions<Native>): ChatDriver {
   const { allowedChats, subscribe, normalize, history, delivery, memoryIdentity, ...lifecycle } = options
   const allowed = new Set(allowedChats)
-  const handles = new WeakMap<ChatMessage, { native: Native; isNameAddress?: (text: string) => boolean }>()
+  const handles = new WeakMap<ChatMessage, { native: Native; identity?: MemoryIdentity; isNameAddress?: (text: string) => boolean }>()
   const observed = new Map<string, ChatMessage>()
   let arrival = 0
   // One extra retained row can disclose a truncated rolling window without sending it to the model.
@@ -68,6 +68,14 @@ export function makeChatDriver<Native>(options: ChatDriverOptions<Native>): Chat
       (m.sequence !== undefined && !Number.isSafeInteger(m.sequence))) return
     if (!(m.fromSelf === false && m.selfOrigin === undefined) && !(m.fromSelf === true && m.selfOrigin === "operator")) return
     return m
+  }
+  function identityOf(event: Native, request: ChatMessage): MemoryIdentity | undefined {
+    if (!memoryIdentity || request.historical) return
+    try {
+      const identity = memoryIdentity(event, request)
+      if (identity && typeof identity.namespace === "string" && identity.namespace.trim() && typeof identity.author === "string" && identity.author.trim())
+        return Object.freeze({ namespace: identity.namespace, author: identity.author })
+    } catch { /* Missing platform authentication disables notes for this receipt. */ }
   }
   function sameNativeTarget(event: Native, request: ChatMessage) {
     const m = admitted(event)
@@ -98,7 +106,7 @@ export function makeChatDriver<Native>(options: ChatDriverOptions<Native>): Chat
           if (observed.size > capacity) observed.delete(observed.keys().next().value!)
         }
       }
-      handles.set(message, { native: event, isNameAddress }); emit(message)
+      handles.set(message, { native: event, identity: identityOf(event, message), isNameAddress }); emit(message)
     }, isTrackedReply, isNameAddress),
     history: (request, query) => Effect.suspend((): Effect.Effect<HistoryPage, Error> => {
       const handle = handles.get(request)
@@ -118,12 +126,9 @@ export function makeChatDriver<Native>(options: ChatDriverOptions<Native>): Chat
     }),
     ...(memoryIdentity ? { memoryIdentity: (request: ChatMessage) => {
       const handle = handles.get(request)
-      if (!handle || request.historical !== false || !sameNativeTarget(handle.native, request)) return undefined
-      try {
-        const identity = memoryIdentity(handle.native, request)
-        return identity && typeof identity.namespace === "string" && identity.namespace.length > 0 &&
-          typeof identity.author === "string" && identity.author.length > 0 ? identity : undefined
-      } catch { return undefined }
+      if (!handle?.identity || !sameNativeTarget(handle.native, request)) return
+      const current = identityOf(handle.native, request)
+      return current?.namespace === handle.identity.namespace && current.author === handle.identity.author ? handle.identity : undefined
     } } : {})
   }
 }

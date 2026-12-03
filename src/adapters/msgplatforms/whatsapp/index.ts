@@ -9,7 +9,7 @@ import type { ChatDriver, ChatMessage } from "../../../core/bot.js"
 import type { MemoryIdentity } from "../../../core/memory.js"
 import { formatWhatsAppSummary } from "./format.js"
 import { WhatsAppAttribution } from "./attribution.js"
-import { commandBody, isChatCommand } from "../../../core/question-context.js"
+import { commandBody, isChatCommand, matchesAddress } from "../../../core/question-context.js"
 import { readPersona } from "../../../core/persona.js"
 import { HistoryStore, readHistory } from "./history.js"
 import { messageFrom } from "./messages.js"
@@ -61,9 +61,14 @@ function memoryJid(value: string | undefined): string | undefined {
   try {
     const jid = jidNormalizedUser(value)
     const decoded = jidDecode(jid)
-    if (!decoded?.user || (decoded.server !== "s.whatsapp.net" && decoded.server !== "lid")) return
+    if (!decoded?.user || !/^\d+$/u.test(decoded.user) || (decoded.server !== "s.whatsapp.net" && decoded.server !== "lid")) return
     return jid
   } catch { return }
+}
+
+function memoryAuthor(raw: WAMessage, request: ChatMessage, account: string) {
+  if (raw.key.fromMe === true && request.fromSelf && request.selfOrigin === "operator") return memoryJid(account)
+  if (raw.key.fromMe === false && !request.fromSelf && request.selfOrigin === undefined) return memoryJid(raw.key.participant ?? raw.participant ?? undefined)
 }
 
 export function makeWhatsAppDriver(options: WhatsAppOptions = {}, overrides: Partial<Runtime> = {}): ChatDriver & { readonly setup: Effect.Effect<void, Error>; readonly listChats: Effect.Effect<Chats, Error> } {
@@ -75,7 +80,7 @@ export function makeWhatsAppDriver(options: WhatsAppOptions = {}, overrides: Par
   const { accountDir, authDir } = whatsAppProfile(options.stateDir)
   const attribution = new WhatsAppAttribution()
   // The originating message object is the reply capability. No unbounded global raw-message cache.
-  const receipts = new WeakMap<ChatMessage, { live: Live; raw: WAMessage }>()
+  const receipts = new WeakMap<ChatMessage, { live: Live; raw: WAMessage; author?: string }>()
   let active: Live | undefined
   function receipt(request: ChatMessage) {
     const stored = receipts.get(request)
@@ -140,12 +145,12 @@ export function makeWhatsAppDriver(options: WhatsAppOptions = {}, overrides: Par
               if (!message) continue
               attribution.remember(message)
               const body = commandBody(message)
-              const interaction = message.fromSelf || isChatCommand(body) || isNameAddress?.(body) || (message.replyToId && tracked(message.replyToId))
+              const interaction = message.fromSelf || isChatCommand(body) || matchesAddress(body, message.text, isNameAddress) || (message.replyToId && tracked(message.replyToId))
               const sequence = interaction ? live.store.reserveId(chat, message.id, message.timestamp) : live.store.remember(message)
               if (sequence === undefined || message.historical) continue
               // Only now is a live account-sent request known not to be a reply we reserved.
               const event: ChatMessage = { ...attribution.event(message), sequence, selfOrigin: message.fromSelf ? "operator" : undefined }
-              receipts.set(event, { raw, live })
+              receipts.set(event, { raw, live, author: memoryAuthor(raw, event, live.accountId) })
               emit(event)
             }
           } catch { end({ kind: "fatal", reason: "Could not process WhatsApp history" }) }
@@ -234,17 +239,11 @@ export function makeWhatsAppDriver(options: WhatsAppOptions = {}, overrides: Par
     }),
     formatSummary: formatWhatsAppSummary,
     memoryIdentity: (request: ChatMessage): MemoryIdentity | undefined => {
-      let stored: { live: Live; raw: WAMessage }
+      let stored: ReturnType<typeof receipt>
       try { stored = receipt(request) } catch { return }
-      const { live, raw } = stored
-      if (request.historical !== false || raw.key.remoteJid !== request.chatId) return
-      let authorJid: string | undefined
-      if (raw.key.fromMe === true && request.fromSelf === true && request.selfOrigin === "operator") {
-        authorJid = memoryJid(live.accountId)
-      } else if (raw.key.fromMe === false && request.fromSelf === false && request.selfOrigin === undefined) {
-        authorJid = memoryJid(raw.key.participant ?? raw.participant ?? undefined)
-      }
-      if (!authorJid) return
+      const { live, raw, author: authorJid } = stored
+      if (request.historical || !authorJid || memoryJid(live.socket.user?.id ?? live.accountId) !== live.accountId ||
+          memoryAuthor(raw, request, live.accountId) !== authorJid) return
       const namespace = `whatsapp:${memoryDigest("namespace", live.accountId)}`
       return { namespace, author: memoryDigest("author", live.accountId, authorJid) }
     },

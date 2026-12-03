@@ -25,9 +25,12 @@ test("portable memory identity remains bound to the exact live native receipt", 
   const mutable: Native = { id: "stale", author: "Alex" }
   const staleDriver = makeChatDriver<Native>({ allowedChats: ["group"], subscribe: emit => Effect.sync(() => emit(mutable)),
     normalize: project, history: { kind: "none" }, delivery: { kind: "text", send: () => Effect.void },
-    memoryIdentity: native => native.author === "Alex" ? { namespace: "scope", author: native.author } : undefined })
+    memoryIdentity: native => ({ namespace: "scope", author: native.author }) })
   const received: ChatMessage[] = []
   await Effect.runPromise(staleDriver.run(message => received.push(message)))
+  mutable.author = "Someone else"
+  assert.equal(staleDriver.memoryIdentity?.(received[0]!), undefined, "changed native author invalidates the receipt")
+  mutable.author = "Alex"
   mutable.id = "foreign"
   assert.equal(staleDriver.memoryIdentity?.(received[0]!), undefined, "changed native target invalidates the receipt")
 })

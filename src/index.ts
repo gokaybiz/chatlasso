@@ -23,14 +23,15 @@ Use CHAT_DRIVER_MODULE or CHAT_PROVIDER_MODULE for a trusted local default expor
 Set WHATSAPP_ALLOWED_CHATS to comma-separated group IDs (@g.us). DMs and unlisted groups are ignored.
 Use WHATSAPP_PAIRING_PHONE during setup for phone-code linking instead of QR (international digits only).
 State: ~/.chat-summarizer/account-default/; override the parent directory with CHAT_SUMMARIZER_STATE_DIR.
-AI_BOT_NAME optionally lets people address the bot (e.g. Gokai, or @Gokai). A new named chat uses no history.
-CHAT_INTERACTION_MODE=mention enables named planner chats; CHAT_INTERACTION_MODE=legacy disables them. Mention requires AI_BOT_NAME; unset keeps the default.
-  Example: @Gokai catch me up on the last week.
-  Named planner chats can store explicit private notes, scoped by account, group, thread and author, under ~/.chat-summarizer/memory/ (or CHAT_SUMMARIZER_STATE_DIR/memory/).
+AI_BOT_NAME sets the public handle. With a name and an intent planner, fresh requests require an explicit @handle.
+  Example: @Gokai catch me up on the last week. An ordinary chat does not read history.
+CHAT_INTERACTION_MODE=mention requires AI_BOT_NAME. CHAT_INTERACTION_MODE=legacy restores bare commands and vocatives.
+  Saved notes are shared within the current account/group/thread; only the author can remove an exact note.
+  Notes are stored locally under CHAT_SUMMARIZER_STATE_DIR/memory/ (default ~/.chat-summarizer/memory/).
 MOOD optionally sets the writing voice: diplomatic, friendly, playful, quirky, cynical, direct.
 CHAT_DEFAULT_LANGUAGE selects the fallback (e.g. tr). Chat-grounded replies use the majority language; standalone answers use the question’s language.
 The only built-in model backend is Codex CLI (gpt-6-luna, medium reasoning by default; CODEX_MODEL and CODEX_BIN override it). Its reply-only profile requires codex-cli 0.169.0 and a bundled model that supports medium reasoning; unsupported profiles fail before sending chat data. CHAT_MODEL_TRANSPORT is retained only to reject stale non-codex settings; custom model plugins are selected independently with CHAT_PROVIDER_MODULE.
-Commands in allowed groups (no mention needed):
+Command aliases (prefix with @AI_BOT_NAME in mention mode; no mention needed in legacy mode):
   /help · /summarize 50 · /summarize 3 months · /ask 50 <question> · /ask 1year <question>
   /ask 72h <question>  ask about the last 72 hours; quote a recent history-based answer in WhatsApp to clarify it
   /ask -1 <question>   answer from general knowledge, without chat history or live lookup (e.g. /ask -1 5*5=?)
@@ -139,9 +140,8 @@ export async function main(args = process.argv.slice(2)): Promise<void> {
           throw new Error(`CHAT_MAX_TIME_MESSAGES must be a positive decimal integer no greater than ${MAX_MESSAGES}.`)
         }
         const provider = await selectProvider()
-        const interactionMode = interactionValue as "mention" | "legacy" | undefined
-        const memoryEnabled = !!persona.botName && interactionMode !== "legacy" && !!driver.memoryIdentity &&
-          !!provider.planIntent && !!provider.pickMemories
+        const interactionMode = interactionValue
+        const memoryEnabled = !!persona.botName && interactionMode !== "legacy" && !!driver.memoryIdentity && !!provider.planIntent
         const memory = memoryEnabled
           ? (await import("./adapters/storage/sqlite-memory.js")).makeSqliteMemory(join(resolve(process.env.CHAT_SUMMARIZER_STATE_DIR ?? join(homedir(), ".chat-summarizer")), "memory"))
           : undefined

@@ -90,6 +90,9 @@ test("WhatsApp memory identities bind an active receipt to account and full part
         const second = { ...raw("peer-two", 11, "hello"), key: { ...raw("peer-two", 11, "hello").key, participant: "3333@s.whatsapp.net" }, pushName: "Same name" }
         const unknown = { ...raw("peer-unknown", 12, "hello"), key: { remoteJid: room, id: "peer-unknown", fromMe: false } }
         notify(ev, [first, second, unknown])
+        assert.equal(driver.memoryIdentity?.(emitted[2]!), undefined)
+        first.key.participant = second.key.participant
+        assert.equal(driver.memoryIdentity?.(emitted[0]!), undefined, "a reused native object must not retarget note ownership")
         close(ev, DisconnectReason.connectionReplaced)
       })
       return sock
