@@ -94,6 +94,8 @@ export interface ChatDriver {
   history(request: ChatMessage, query: HistoryQuery): Effect.Effect<HistoryPage, Error>
   /** Native drivers may publish the actual outgoing ID once reserved. The continuation is usable only if delivery succeeds. */
   reply(request: ChatMessage, text: string, onNativeId?: (outgoingId: string) => void): Effect.Effect<void, Error>
+  /** Optional account namespace and author for this admitted live request; never inferred from a label. */
+  memoryIdentity?(request: ChatMessage): MemoryIdentity | undefined
   /** Optional synchronous presentation hook; default delivery is readable plain text. */
   formatSummary?(report: SummaryReport): string
 }
@@ -128,7 +130,10 @@ export interface SummaryProvider {
   /** Propose 1-based slots. The host resolves them only against the exact presented notes. */
   pickMemories?(input: MemoryQuery, language?: LanguageContext): Effect.Effect<readonly number[], Error>
 }
+export type InteractionMode = "mention" | "legacy"
 export interface BotOptions extends BotPersona {
+  readonly interactionMode?: InteractionMode
+  readonly memory?: MemoryStore
   /** Used when no history language is known, including for /help. Defaults to English. */
   readonly defaultLanguage?: string
   readonly maxMessages?: number
