@@ -1,0 +1,67 @@
+import { chmodSync, mkdirSync } from "node:fs"
+import { join } from "node:path"
+import { DatabaseSync } from "node:sqlite"
+import { Effect } from "effect"
+import { MAX_NOTE_CHARS, MAX_NOTES, type MemoryScope, type MemoryStore } from "../../core/memory.js"
+
+const validKey = (value: string) => typeof value === "string" && !!value.trim() && value.length <= 512 && !value.includes("\0")
+const validScope = (scope: MemoryScope) => validKey(scope.namespace) && validKey(scope.chatId) && validKey(scope.threadId)
+const validNote = (text: string) => typeof text === "string" && !!text.trim() && text.length <= MAX_NOTE_CHARS && !text.includes("\0")
+
+/** A lazy private SQLite note store. Every operation opens and closes its own connection. */
+export function makeSqliteMemory(directory: string): MemoryStore {
+  const withDatabase = <A>(run: (db: DatabaseSync) => A): Effect.Effect<A, Error> => Effect.try({
+    try: () => {
+      mkdirSync(directory, { recursive: true, mode: 0o700 })
+      chmodSync(directory, 0o700)
+      const db = new DatabaseSync(join(directory, "memory.sqlite"))
+      try {
+        chmodSync(join(directory, "memory.sqlite"), 0o600)
+        db.exec(`PRAGMA journal_mode=WAL;
+          CREATE TABLE IF NOT EXISTS notes (
+            namespace TEXT NOT NULL, chat TEXT NOT NULL, thread TEXT NOT NULL,
+            author TEXT NOT NULL, text TEXT NOT NULL,
+            PRIMARY KEY(namespace, chat, thread, author, text)
+          );
+          CREATE INDEX IF NOT EXISTS notes_scope ON notes(namespace, chat, thread);`)
+        return run(db)
+      } finally {
+        db.close()
+      }
+    },
+    catch: () => new Error("Memory store operation failed")
+  })
+
+  const list: MemoryStore["list"] = scope => {
+    if (!validScope(scope)) return Effect.fail(new Error("Invalid memory scope"))
+    return withDatabase(db => db.prepare("SELECT text FROM notes WHERE namespace=? AND chat=? AND thread=? ORDER BY rowid")
+      .all(scope.namespace, scope.chatId, scope.threadId).map(row => String(row.text)))
+  }
+  const add: MemoryStore["add"] = (scope, author, text) => {
+    if (!validScope(scope) || !validKey(author) || !validNote(text) || text !== text.trim()) return Effect.fail(new Error("Invalid memory entry"))
+    return withDatabase(db => {
+      db.exec("BEGIN IMMEDIATE")
+      try {
+        const existing = db.prepare("SELECT 1 FROM notes WHERE namespace=? AND chat=? AND thread=? AND author=? AND text=?")
+          .get(scope.namespace, scope.chatId, scope.threadId, author, text)
+        if (existing) { db.exec("COMMIT"); return "duplicate" as const }
+        const count = db.prepare("SELECT count(*) AS n FROM notes WHERE namespace=? AND chat=? AND thread=?")
+          .get(scope.namespace, scope.chatId, scope.threadId) as { n: number }
+        if (count.n >= MAX_NOTES) { db.exec("COMMIT"); return "full" as const }
+        db.prepare("INSERT INTO notes(namespace,chat,thread,author,text) VALUES(?,?,?,?,?)")
+          .run(scope.namespace, scope.chatId, scope.threadId, author, text)
+        db.exec("COMMIT")
+        return "added" as const
+      } catch (error) {
+        try { db.exec("ROLLBACK") } catch { /* transaction may already have ended */ }
+        throw error
+      }
+    })
+  }
+  const forget: MemoryStore["forget"] = (scope, author, text) => {
+    if (!validScope(scope) || !validKey(author) || !validNote(text)) return Effect.fail(new Error("Invalid memory entry"))
+    return withDatabase(db => db.prepare("DELETE FROM notes WHERE namespace=? AND chat=? AND thread=? AND author=? AND text=?")
+      .run(scope.namespace, scope.chatId, scope.threadId, author, text).changes === 1)
+  }
+  return { list, add, forget }
+}

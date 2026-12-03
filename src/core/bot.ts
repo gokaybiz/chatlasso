@@ -19,8 +19,12 @@ import { languageCode, questionLanguage, selectLanguage, type LanguageContext } 
 import { matchParticipants } from "./participants.js"
 export type { ParticipantHint } from "./participants.js"
 import type { WindowReasoner, WindowScope } from "./window-reasoning.js"
+import type { IntentPlan } from "./intent.js"
+import type { MemoryIdentity, MemoryQuery, MemoryStore } from "./memory.js"
 export type { WindowReasoner, WindowScope, WindowFrame, WindowPacket, WindowDraft, WindowRoute } from "./window-reasoning.js"
 export type { LanguageContext, ReplyLanguage } from "./language.js"
+export type { IntentPlan } from "./intent.js"
+export type { MemoryIdentity, MemoryQuery, MemoryScope, MemoryStore } from "./memory.js"
 import { renderSummary, type SummaryReport } from "./report.js"
 import { botReply, replyText, usageText, type BotReply } from "./reply-text.js"
 export type { SummaryReport } from "./report.js"
@@ -119,6 +123,10 @@ export interface SummaryProvider {
   reviewAnswer?(check: AnswerVerification, language?: LanguageContext): Effect.Effect<AnswerReviewDecision, Error>
   /** Optional standalone informational answer; receives no chat transcript or identifiers. */
   answerGeneral?(question: string, language?: LanguageContext): Effect.Effect<GeneralAnswer, Error>
+  /** Optional strict semantic interpreter for an addressed request; no history, notes, or IDs are supplied. */
+  planIntent?(utterance: string, language?: LanguageContext): Effect.Effect<IntentPlan, Error>
+  /** Propose 1-based slots. The host resolves them only against the exact presented notes. */
+  pickMemories?(input: MemoryQuery, language?: LanguageContext): Effect.Effect<readonly number[], Error>
 }
 export interface BotOptions extends BotPersona {
   /** Used when no history language is known, including for /help. Defaults to English. */
