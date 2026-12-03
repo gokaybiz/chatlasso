@@ -1,6 +1,6 @@
 import { test } from "node:test"
 import assert from "node:assert/strict"
-import { mkdtemp, writeFile, readFile, access, chmod, rm } from "node:fs/promises"
+import { mkdtemp, writeFile, readFile, access, chmod, rm, watch } from "node:fs/promises"
 import { execFile } from "node:child_process"
 import { promisify } from "node:util"
 import { tmpdir } from "node:os"
@@ -10,10 +10,20 @@ import { makeCodexProvider } from "../src/codex.js"
 import { runBot, type ChatDriver, type ChatMessage } from "../src/core.js"
 import type { SummaryReport } from "../src/report.js"
 
-const fakeCli = async (result: string) => {
+const bundledCatalog = { models: [
+  { slug: "gpt-6-luna", model: "preserved-model", default_service_tier: "priority", context_window: 272000,
+    supported_reasoning_levels: [{ effort: "low" }, { effort: "medium" }, { effort: "high" }],
+    tool_mode: "old-tools", shell_type: "unified_exec", apply_patch_tool_type: "freeform", experimental_supported_tools: ["dangerous"],
+    supports_search_tool: true, use_responses_lite: true, multi_agent_version: "v2", node_repl_disabled: false,
+    include_skills_usage_instructions: true, include_plugin_usage_instructions: true, include_apps_usage_instructions: true },
+  { slug: "another-model", supported_reasoning_levels: [{ effort: "low" }] }
+] }
+const fixturePrelude = (version = "codex-cli 0.169.0", catalog: unknown = bundledCatalog) =>
+  `const fs=require('node:fs');const a=process.argv;if(a[2]==='--version'){process.stdout.write(${JSON.stringify(version)}+'\\n');process.exit(0)}if(a[2]==='debug'&&a[3]==='models'&&a[4]==='--bundled'){process.stdout.write(${JSON.stringify(JSON.stringify(catalog))});process.exit(0)}`
+const fakeCli = async (result: string, version?: string, catalog?: unknown) => {
   const dir = await mkdtemp(join(tmpdir(), "fake-codex-"))
   const script = join(dir, "codex")
-  await writeFile(script, `#!/usr/bin/env node\nconst fs=require('node:fs');const a=process.argv;const i=a.indexOf('--output-last-message');if(i<0)process.exit(4);fs.writeFileSync(a[i+1],${JSON.stringify(result)});process.stdout.write('diagnostic chatter\\n')\n`)
+  await writeFile(script, `#!/usr/bin/env node\n${fixturePrelude(version, catalog)};const i=a.indexOf('--output-last-message');if(i<0)process.exit(4);fs.writeFileSync(${JSON.stringify(join(dir, "args.json"))},JSON.stringify(a.slice(2)));const c=a.find(x=>x.startsWith('model_catalog_json='));fs.copyFileSync(JSON.parse(c.slice('model_catalog_json='.length)),${JSON.stringify(join(dir, "catalog.json"))});let input='';process.stdin.setEncoding('utf8');process.stdin.on('data',x=>input+=x);process.stdin.on('end',()=>{fs.writeFileSync(${JSON.stringify(join(dir, "input"))},input);fs.writeFileSync(a[i+1],${JSON.stringify(result)});process.stdout.write('diagnostic chatter\\n')})\n`)
   await chmod(script, 0o700)
   return { dir, script }
 }
@@ -23,8 +33,117 @@ test("Codex boundary takes only validated output-last-message JSON", async () =>
     const result = await Effect.runPromise(makeCodexProvider({ executable: fixture.script }).summarize("transcript"))
     assert.equal(result.participants[0]?.speaker, "A")
     assert.deepEqual(result.events, ["event"])
+    const args = JSON.parse(await readFile(join(fixture.dir, "args.json"), "utf8")) as string[]
+    const catalogArgument = args.find((arg) => arg.startsWith("model_catalog_json="))
+    assert.ok(catalogArgument)
+    const catalogPath = JSON.parse(catalogArgument.slice("model_catalog_json=".length)) as string
+    assert.ok(catalogPath.endsWith("model-catalog.json"))
+    const restricted = JSON.parse(await readFile(join(fixture.dir, "catalog.json"), "utf8")) as { models: Array<Record<string, unknown>> }
+    assert.equal(restricted.models.length, 1)
+    assert.equal(restricted.models[0]?.slug, "gpt-6-luna")
+    assert.equal(restricted.models[0]?.default_service_tier, "priority")
+    assert.equal(restricted.models[0]?.context_window, 272000)
+    assert.equal(restricted.models[0]?.tool_mode, "direct")
+    assert.equal(restricted.models[0]?.shell_type, "disabled")
+    assert.equal(restricted.models[0]?.apply_patch_tool_type, null)
+    assert.deepEqual(restricted.models[0]?.experimental_supported_tools, [])
+    assert.equal(restricted.models[0]?.supports_search_tool, false)
+    assert.equal(restricted.models[0]?.use_responses_lite, false)
+    assert.equal(restricted.models[0]?.multi_agent_version, null)
+    assert.equal(restricted.models[0]?.node_repl_disabled, true)
+    assert.equal(restricted.models[0]?.include_skills_usage_instructions, false)
+    assert.equal(restricted.models[0]?.include_plugin_usage_instructions, false)
+    assert.equal(restricted.models[0]?.include_apps_usage_instructions, false)
+    assert.deepEqual(restricted.models[0]?.supported_reasoning_levels, bundledCatalog.models[0]?.supported_reasoning_levels)
+    assert.equal(args[args.indexOf("--model") + 1], "gpt-6-luna")
+    assert.ok(args.includes('model_reasoning_effort="medium"'))
+    for (const feature of ["goals", "unified_exec", "multi_agent_v2", "sleep_tool", "tool_suggest", "skill_search", "incremental_tools"]) {
+      assert.ok(args.some((arg, index) => arg === "--disable" && args[index + 1] === feature), `missing --disable ${feature}`)
+    }
+    assert.ok(args.includes("tools.experimental_request_user_input.enabled=false"))
+    assert.ok(args.includes("mcp_servers={}"))
+    for (const feature of ["shell_tool", "apps", "plugins", "hooks", "multi_agent", "computer_use", "browser_use", "view_image", "js_repl", "code_mode"]) {
+      assert.ok(args.some((arg, index) => arg === "--disable" && args[index + 1] === feature), `missing --disable ${feature}`)
+    }
+    assert.match(await readFile(join(fixture.dir, "input"), "utf8"), /transcript/)
   } finally { await rm(fixture.dir, { recursive: true, force: true }) }
 })
+test("Codex rejects unsupported releases and unusable models before forwarding input", async () => {
+  const cases: Array<{ version?: string; model?: string; catalog?: unknown; error: RegExp }> = [
+    { version: "codex-cli 0.170.0", error: /Unsupported Codex CLI release/ },
+    { model: "not-bundled", error: /Requested Codex model is unavailable/ },
+    { catalog: { models: [{ slug: "gpt-6-luna", supported_reasoning_levels: [{ effort: "low" }] }] }, error: /does not support medium/ },
+    { catalog: { models: [{ slug: "gpt-6-luna" }, { slug: "gpt-6-luna" }] }, error: /ambiguous/ },
+    { catalog: { malformed: true }, error: /catalog is invalid/ }
+  ]
+  for (const item of cases) {
+    const fixture = await fakeCli("{}", item.version, item.catalog)
+    try {
+      await assert.rejects(Effect.runPromise(makeCodexProvider({ executable: fixture.script, model: item.model }).summarize("SENSITIVE PROMPT")), item.error)
+      await assert.rejects(access(join(fixture.dir, "args.json")), { code: "ENOENT" })
+      await assert.rejects(access(join(fixture.dir, "input")), { code: "ENOENT" })
+    } finally { await rm(fixture.dir, { recursive: true, force: true }) }
+  }
+})
+
+test("Codex metadata preflight bounds output and timeout before any generation input", async t => {
+  const dir = await mkdtemp(join(tmpdir(), "codex-metadata-boundary-"))
+  t.after(() => rm(dir, { recursive: true, force: true }))
+  const timeoutBin = join(dir, "timeout-codex")
+  await writeFile(timeoutBin, `#!/usr/bin/env node\nif(process.argv[2]==='--version')setInterval(()=>{},1000);else process.exit(0)`, { mode: 0o700 })
+  await assert.rejects(Effect.runPromise(makeCodexProvider({ executable: timeoutBin, timeoutMs: 250 }).summarize("PRIVATE QUESTION")), /metadata timed out/)
+  const oversizedBin = join(dir, "oversized-codex")
+  await writeFile(oversizedBin, `#!/usr/bin/env node\nif(process.argv[2]==='--version')process.stdout.write('codex-cli 0.169.0\\n');else if(process.argv[2]==='debug')process.stdout.write('x'.repeat(4*1024*1024+1));else process.exit(0)`, { mode: 0o700 })
+  await assert.rejects(Effect.runPromise(makeCodexProvider({ executable: oversizedBin }).summarize("PRIVATE QUESTION")), /metadata exceeded safe limit/)
+})
+
+test("metadata and generation share one timeout instead of renewing it at each stage", async t => {
+  const dir = await mkdtemp(join(tmpdir(), "codex-deadline-")), bin = join(dir, "codex"), ran = join(dir, "generated")
+  t.after(() => rm(dir, { recursive: true, force: true }))
+  await writeFile(bin, `#!/usr/bin/env node
+const [cmd] = process.argv.slice(2)
+if (cmd === '--version' || cmd === 'debug') setTimeout(() => process.stdout.write(cmd === '--version'
+  ? 'codex-cli 0.169.0' : ${JSON.stringify(JSON.stringify(bundledCatalog))}), 300)
+else require('node:fs').writeFileSync(${JSON.stringify(ran)}, 'unexpected')
+`, { mode: 0o700 })
+  await assert.rejects(Effect.runPromise(makeCodexProvider({ executable: bin, timeoutMs: 480 }).summarize("fixture")), /timed out/)
+  await assert.rejects(access(ran), { code: "ENOENT" })
+})
+
+test("metadata has private login paths and empty stdin; interrupting it never forwards the prompt", async t => {
+  const dir = await mkdtemp(join(tmpdir(), "codex-cancel-")), bin = join(dir, "codex"), ran = join(dir, "generated")
+  t.after(() => rm(dir, { recursive: true, force: true }))
+  await writeFile(bin, `#!/usr/bin/env node
+const fs = require('node:fs'), path = require('node:path'), cmd = process.argv[2]
+if (cmd === '--version') process.stdout.write('codex-cli 0.169.0')
+else if (cmd === 'debug') {
+  const cwd = process.cwd(), home = path.join(cwd, 'home')
+  let bytes = 0
+  process.stdin.on('data', chunk => bytes += chunk.length)
+  process.stdin.on('end', () => {
+    fs.writeFileSync(${JSON.stringify(join(dir,"inspect.json"))}, JSON.stringify({ cwd, bytes,
+      privateHome: process.env.HOME === home && process.env.CODEX_HOME === path.join(home, '.codex') }))
+    fs.writeFileSync(${JSON.stringify(join(dir,"ready"))}, 'ready')
+    setInterval(() => {}, 1000)
+  })
+} else fs.writeFileSync(${JSON.stringify(ran)}, 'unexpected')
+`, { mode: 0o700 })
+  const controller = new AbortController()
+  const ready = (async () => {
+    for await (const event of watch(dir, { signal: AbortSignal.timeout(7_000) })) if (event.filename === "ready") return
+  })()
+  const run = Effect.runPromise(makeCodexProvider({ executable: bin }).summarize("fixture"), { signal: controller.signal })
+  try {
+    await Promise.race([ready, run.then(() => assert.fail("ran before interrupted"))])
+    controller.abort()
+    await assert.rejects(run)
+    const metadata = JSON.parse(await readFile(join(dir, "inspect.json"), "utf8"))
+    assert.equal(metadata.privateHome, true); assert.equal(metadata.bytes, 0)
+    await assert.rejects(access(metadata.cwd), { code: "ENOENT" })
+    await assert.rejects(access(ran), { code: "ENOENT" })
+  } finally { controller.abort(); await run.catch(() => {}) }
+})
+
 test("offline feed-to-Codex-to-quoted-reply path completes with structured JSON", async () => {
   const value = { participants: [{ speaker: "Alice", contributions: ["shared plan"] }], events: ["plan shared"], discussions: [{ topic: "plan", points: ["ship Friday"], agreement: "agreed", disagreementOrUncertainty: "none" }] }
   const fixture = await fakeCli(JSON.stringify(value))
@@ -61,7 +180,7 @@ test("missing executable, timeout and excessive input fail without using an alte
   const dir = await mkdtemp(join(tmpdir(), "codex-boundary-test-")); t.after(() => rm(dir, { recursive: true, force: true }))
   const bin = join(dir, "codex"), marker = join(dir, "cwd")
   await assert.rejects(Effect.runPromise(makeCodexProvider({ executable: bin }).summarize("example")), /Could not start/)
-  await writeFile(bin, `#!/usr/bin/env node\nrequire('node:fs').writeFileSync(${JSON.stringify(marker)},process.cwd());setInterval(()=>{},1000)`, { mode: 0o700 })
+  await writeFile(bin, `#!/usr/bin/env node\n${fixturePrelude()};require('node:fs').writeFileSync(${JSON.stringify(marker)},process.cwd());setInterval(()=>{},1000)`, { mode: 0o700 })
   await assert.rejects(Effect.runPromise(makeCodexProvider({ executable: bin, maxInputChars: 4 }).summarize("example")), /safe limit/)
   await assert.rejects(access(marker))
   await assert.rejects(Effect.runPromise(makeCodexProvider({ executable: bin, timeoutMs: 500 }).summarize("example")), /timed out/)
@@ -72,7 +191,7 @@ test("Codex merge uses the same CLI boundary, consolidation prompt, and strict s
   const dir = await mkdtemp(join(tmpdir(), "fake-codex-merge-"))
   const script = join(dir, "codex"), captured = join(dir, "input"), policyFile = join(dir, "policy")
   const value = { participants: [], events: ["decision"], discussions: [] }
-  await writeFile(script, `#!/usr/bin/env node\nconst fs=require('node:fs');const a=process.argv;const i=a.indexOf('--output-last-message');let input='';process.stdin.setEncoding('utf8');process.stdin.on('data',x=>input+=x);process.stdin.on('end',()=>{fs.writeFileSync(${JSON.stringify(captured)},input);fs.copyFileSync(JSON.parse(a.find(x=>x.startsWith('model_instructions_file=')).split('=').slice(1).join('=')),${JSON.stringify(policyFile)});fs.writeFileSync(a[i+1],${JSON.stringify(JSON.stringify(value))})})\n`)
+  await writeFile(script, `#!/usr/bin/env node\n${fixturePrelude()};const i=a.indexOf('--output-last-message');let input='';process.stdin.setEncoding('utf8');process.stdin.on('data',x=>input+=x);process.stdin.on('end',()=>{fs.writeFileSync(${JSON.stringify(captured)},input);fs.copyFileSync(JSON.parse(a.find(x=>x.startsWith('model_instructions_file=')).split('=').slice(1).join('=')),${JSON.stringify(policyFile)});fs.writeFileSync(a[i+1],${JSON.stringify(JSON.stringify(value))})})\n`)
   await chmod(script, 0o700)
   try {
     const result = await Effect.runPromise(makeCodexProvider({ executable: script, maxInputChars: 500 }).merge!([value, value]))
@@ -89,7 +208,7 @@ test("Codex answer uses JSON stdin and a distinct strict answer schema", async (
   const dir = await mkdtemp(join(tmpdir(), "fake-codex-answer-"))
   const script = join(dir, "codex"), capturedInput = join(dir, "input.json"), capturedSchema = join(dir, "schema.json"), policyFile = join(dir, "policy")
   const result = { refused:false, found:true, discussionAbsent:false, language:"en", answer:"They agreed on Friday.", evidence:[{ message:1, quote:"Agreed on Friday" }] }
-  await writeFile(script, `#!/usr/bin/env node\nconst fs=require('node:fs');const a=process.argv;const s=a[a.indexOf('--output-schema')+1],o=a[a.indexOf('--output-last-message')+1];let x='';process.stdin.setEncoding('utf8');process.stdin.on('data',d=>x+=d);process.stdin.on('end',()=>{fs.writeFileSync(${JSON.stringify(capturedInput)},x);fs.copyFileSync(s,${JSON.stringify(capturedSchema)});fs.copyFileSync(JSON.parse(a.find(x=>x.startsWith('model_instructions_file=')).split('=').slice(1).join('=')),${JSON.stringify(policyFile)});fs.writeFileSync(o,${JSON.stringify(JSON.stringify(result))})})\n`)
+  await writeFile(script, `#!/usr/bin/env node\n${fixturePrelude()};const s=a[a.indexOf('--output-schema')+1],o=a[a.indexOf('--output-last-message')+1];let x='';process.stdin.setEncoding('utf8');process.stdin.on('data',d=>x+=d);process.stdin.on('end',()=>{fs.writeFileSync(${JSON.stringify(capturedInput)},x);fs.copyFileSync(s,${JSON.stringify(capturedSchema)});fs.copyFileSync(JSON.parse(a.find(x=>x.startsWith('model_instructions_file=')).split('=').slice(1).join('=')),${JSON.stringify(policyFile)});fs.writeFileSync(o,${JSON.stringify(JSON.stringify(result))})})\n`)
   await chmod(script, 0o700)
   try {
     const provider = makeCodexProvider({ executable:script })

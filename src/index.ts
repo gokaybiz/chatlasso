@@ -25,7 +25,7 @@ State: ~/.chat-summarizer/account-default/; override the parent directory with C
 AI_BOT_NAME optionally lets people address the bot (e.g. Gokai, or @Gokai). A new named chat uses no history.
 MOOD optionally sets the writing voice: diplomatic, friendly, playful, quirky, cynical, direct.
 CHAT_DEFAULT_LANGUAGE selects the fallback (e.g. tr). Chat-grounded replies use the majority language; standalone answers use the question’s language.
-The only built-in model backend is Codex CLI (gpt-6-luna, medium reasoning by default; CODEX_MODEL and CODEX_BIN override it). Its read-only sandbox is not a guarantee of no tools. CHAT_MODEL_TRANSPORT is retained only to reject stale non-codex settings; custom model plugins are selected independently with CHAT_PROVIDER_MODULE.
+The only built-in model backend is Codex CLI (gpt-6-luna, medium reasoning by default; CODEX_MODEL and CODEX_BIN override it). Its reply-only profile requires codex-cli 0.169.0 and a bundled model that supports medium reasoning; unsupported profiles fail before sending chat data. CHAT_MODEL_TRANSPORT is retained only to reject stale non-codex settings; custom model plugins are selected independently with CHAT_PROVIDER_MODULE.
 Commands in allowed groups (no mention needed):
   /help · /summarize 50 · /summarize 3 months · /ask 50 <question> · /ask 1year <question>
   /ask 72h <question>  ask about the last 72 hours; quote a recent history-based answer in WhatsApp to clarify it
