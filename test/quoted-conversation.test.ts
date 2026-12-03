@@ -39,29 +39,41 @@ test("verified standalone quotes chain through /ask -1 and positive-window conte
   assert.equal(verifications.length, 2)
 })
 
-test("an explicit grounded search after a standalone quote uses the new cutoff and only archive originals", async () => {
-  const requests = [message("1", "/ask -1 Plan a picnic"), message("2", "/ask 5 What venue did the group pick?", "bot-1")]
-  const inputs: unknown[] = [], planInputs: unknown[] = [], replies: string[] = []
-  let historyAnchor = "", historyLimit = 0, sent = 0
+test("switching from a draft to a factual question searches the new window and binds ‘I’ only to actual originals", async () => {
+  const fact = "I suggested the garden venue.", decoy = "I suggested the river venue.", q = "Which venue did I suggest?"
+  const root = message("1", "/ask -1 Plan a picnic"), current = message("2", "/ask 5 " + q, "bot-1")
+  let historyAnchor = "", historyLimit = 0, emit!: (m: ChatMessage) => void, finish!: () => void
+  const replies: string[] = [], done = new Promise<void>(r => { finish = r })
   const provider: SummaryProvider = {
-    summarize: () => Effect.die("unexpected"), answerGeneral: () => Effect.succeed({ status: "answered", answer: "Picnic plan text, not evidence." }),
-    planFollowUp: input => Effect.sync(() => { planInputs.push(input); return { kind: "search", question: "What venue did the group pick?" } }),
+    summarize: () => Effect.die("unexpected"), answerGeneral: () => Effect.succeed({ status: "answered", answer: "Here is an invented picnic draft." }),
+    planFollowUp: input => Effect.sync(() => {
+      assert.equal(input.dialogue.turns.length, 1)
+      assert.doesNotMatch(JSON.stringify(input), /private-account-id|5ea1babe|Private Person/)
+      return { kind: "search", question: q }
+    }),
     verifyFollowUp: () => Effect.succeed(true),
-    answer: input => Effect.sync(() => { inputs.push(input); return { found: false, language: "en", answer: "", evidence: [] } })
+    answer: input => Effect.sync(() => {
+      assert.equal(input.question, q)
+      assert.deepEqual(input.messages.map(m => [m.text, m.byCurrentRequester]), [[decoy, undefined], [fact, true]])
+      assert.ok(!JSON.stringify(input).includes("private-account-id"))
+      return { found:true, language:"en", answer:"You suggested the garden venue.", evidence:[{ message:2, quote:fact }] }
+    }),
+    verifyAnswer: check => Effect.succeed(check.evidence[0]?.text === fact && !!check.evidence[0].byCurrentRequester)
   }
   const driver: ChatDriver = {
-    run: emit => Effect.gen(function* () { for (const request of requests) { emit(request); yield* Effect.sleep("30 millis") } }),
-    history: (anchor, query) => Effect.sync(() => { historyAnchor = anchor.id; historyLimit = query.limit; return { complete: true, messages: [message("0", "We chose the garden venue.")] } }),
-    reply: (_request, text, delivered) => Effect.sync(() => { replies.push(text); delivered?.(`bot-${++sent}`) })
+    run: send => Effect.promise(async () => { emit=send; send(root); await done }),
+    history: (anchor, query) => Effect.sync(() => {
+      historyAnchor = anchor.id; historyLimit = query.limit
+      return { complete:true, messages:[{ ...message("-1",decoy), speakerKey:"different-account", senderHash:"1234cafe" }, message("0",fact)] }
+    }),
+    reply: (req, text, delivered) => Effect.sync(() => {
+      replies.push(text); delivered?.("bot-" + req.id)
+      if (req === root) emit(current); else finish()
+    })
   }
   await Effect.runPromise(runBot(driver, provider))
-  assert.equal(historyAnchor, "2")
-  assert.equal(historyLimit, 5)
-  const input = inputs[0] as { question: string; messages: { text: string }[] }
-  assert.equal(input.question, "What venue did the group pick?")
-  assert.deepEqual(input.messages.map(row => row.text), ["We chose the garden venue."])
-  const dialogue = (planInputs[0] as { dialogue: { turns: unknown[] } }).dialogue
-  assert.equal(dialogue.turns.length, 1)
+  assert.equal(historyAnchor, "2"); assert.equal(historyLimit, 5)
+  assert.equal(replies.length, 2); assert.match(replies[1]!, /You suggested the garden venue/); assert.doesNotMatch(replies[1]!, /river|invented/)
 })
 
 test("a failed semantic verifier does not publish an unverified standalone revision", async () => {

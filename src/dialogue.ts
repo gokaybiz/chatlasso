@@ -99,16 +99,20 @@ export function prepareQuestion(latest: string, message: ChatMessage, records: r
   const hints = participants.hints.length ? { participantHints: participants.hints } : {}
   const linked = withReplyLinks(records, originals)
   if (!branch) return { ambiguous: participants.ambiguous, input: { question: latest, messages: linked, ...hints } }
-  if (newScope) return { ambiguous: participants.ambiguous, input: { question, messages: linked, ...hints, dialogue: dialogueContext(branch, message, latest) } }
+  const key = senderKey(message)
+  const markRequester = (record: TranscriptRecord, i: number): TranscriptRecord =>
+    key && key === originals[i]!.speakerKey ? { ...record, byCurrentRequester: true } : record
+  if (newScope) return { ambiguous: participants.ambiguous,
+    input: { question, messages: linked.map(markRequester), ...hints, dialogue: dialogueContext(branch, message, latest) } }
 
   const last = branch.turns.at(-1), cited = [...branch.turns].reverse().find(t => t.sources.length)
   const rebound = reboundPositions(cited, originals)
   // Compare to the same turn we rebound: an intervening conversational reply has no sources of its own.
-  const positions = rebound.length === cited?.sources.length ? rebound : [], priorRows = new Set(positions), key = senderKey(message)
+  const positions = rebound.length === cited?.sources.length ? rebound : [], priorRows = new Set(positions)
   const ranks = new Map(branch.activity?.rows.flatMap(r => r.speakerKey ? [[r.speakerKey, r.rank] as const] : []))
   const messages = linked.map((record, i): TranscriptRecord => {
     const sender = originals[i]!.speakerKey, rank = sender ? ranks.get(sender) : undefined
-    return { ...record, ...(key && key === sender ? { byCurrentRequester: true } : {}),
+    return { ...markRequester(record, i),
       ...(priorRows.has(i + 1) ? { citedInPreviousAnswer: true } : {}), ...(rank ? { activityRank: rank } : {}) }
   })
   const referenceOnly = plan?.kind === "reuse"
