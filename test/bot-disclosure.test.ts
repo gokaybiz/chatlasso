@@ -1,7 +1,7 @@
 import { test } from "node:test"
 import assert from "node:assert/strict"
 import { Effect } from "effect"
-import { asksBotIdentity, assertsBotIdentity } from "../src/bot-disclosure.js"
+import { asksBotIdentity, assertsBotIdentity } from "../src/core/bot-disclosure.js"
 import { runBot, type ChatDriver } from "../src/core.js"
 
 test("bot identity questions are not requests about the group's product or AI discussions", () => {

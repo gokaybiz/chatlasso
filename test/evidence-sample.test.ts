@@ -1,9 +1,9 @@
 import { test } from "node:test"
 import assert from "node:assert/strict"
 import { Effect } from "effect"
-import { answerQuestion, type AnswerInput, type TranscriptRecord } from "../src/questions.js"
-import { questionWireInput } from "../src/question-context.js"
-import { evidenceSample } from "../src/evidence-sample.js"
+import { answerQuestion, type AnswerInput, type TranscriptRecord } from "../src/core/questions.js"
+import { questionWireInput } from "../src/core/question-context.js"
+import { evidenceSample } from "../src/core/evidence-sample.js"
 
 const window = { kind: "count" as const, max: 3_600 }
 const rows: TranscriptRecord[] = Array.from({ length: 3_600 }, (_, i) => ({

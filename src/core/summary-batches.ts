@@ -1,5 +1,5 @@
 import { Effect } from "effect"
-import type { Summary, SummaryProvider } from "./core.js"
+import type { Summary, SummaryProvider } from "./bot.js"
 import type { TranscriptRecord } from "./questions.js"
 import type { LanguageContext } from "./language.js"
 import { MAX_MESSAGES } from "./windows.js"

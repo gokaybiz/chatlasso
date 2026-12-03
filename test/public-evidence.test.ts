@@ -1,12 +1,12 @@
 import { test } from "node:test"
 import assert from "node:assert/strict"
 import { Effect } from "effect"
-import { activityReport } from "../src/activity.js"
+import { activityReport } from "../src/core/activity.js"
 import { runBot, type ChatDriver, type ChatMessage } from "../src/core.js"
 import { makeModelProvider } from "../src/model.js"
-import { answerQuestion, type TranscriptRecord } from "../src/questions.js"
-import { omitInventedOrdinals } from "../src/source-markers.js"
-import { groundedNotice } from "../src/question-notices.js"
+import { answerQuestion, type TranscriptRecord } from "../src/core/questions.js"
+import { omitInventedOrdinals } from "../src/core/source-markers.js"
+import { groundedNotice } from "../src/core/question-notices.js"
 
 const message = (id: number, speaker: string, text: string): ChatMessage => ({ chatId:"club", threadId:"club", id:String(id), timestamp:id,
   speaker, text, fromSelf:false, isDirect:false, mentionsSelf:false, historical:true })

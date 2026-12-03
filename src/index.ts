@@ -1,14 +1,14 @@
 import { Effect, Predicate } from "effect"
 import { resolve } from "node:path"
 import { pathToFileURL } from "node:url"
-import { makeCodexProvider } from "./codex.js"
-import { MAX_MESSAGES, runBot, type ChatDriver, type SummaryProvider } from "./core.js"
-import { readPersona } from "./persona.js"
+import { makeCodexProvider } from "./adapters/llms/codex.js"
+import { MAX_MESSAGES, runBot, type ChatDriver, type SummaryProvider } from "./core/bot.js"
+import { readPersona } from "./core/persona.js"
 
-export * from "./core.js"
-export * from "./codex.js"
-export * from "./model.js"
-export * from "./driver.js"
+export * from "./core/bot.js"
+export * from "./adapters/llms/codex.js"
+export * from "./core/model.js"
+export * from "./core/driver.js"
 
 const help = `Chat Summarizer — default driver: WhatsApp (Baileys)
   npm start -- --session-info  show the WhatsApp session path and credential-file presence (offline)
@@ -50,7 +50,7 @@ async function selectDriver(mode: "setup" | "start" | "list", botName?: string):
   const allowAllChats = process.env.WHATSAPP_ALLOW_ALL === "1"
   const allowedChats = (process.env.WHATSAPP_ALLOWED_CHATS ?? "").split(",").map(x => x.trim()).filter(Boolean)
   if (mode !== "start" && !process.stdout.isTTY) throw new Error("Run setup or chat discovery in a private interactive terminal, not a redirected log.")
-  const { makeWhatsAppDriver } = await import("./whatsapp.js")
+  const { makeWhatsAppDriver } = await import("./adapters/msgplatforms/whatsapp/index.js")
   return makeWhatsAppDriver({ botName, allowAllChats, allowedChats, stateDir: process.env.CHAT_SUMMARIZER_STATE_DIR,
     pairingPhone: process.env.WHATSAPP_PAIRING_PHONE })
 }
@@ -89,7 +89,7 @@ async function selectProvider(): Promise<SummaryProvider> {
 export async function main(args = process.argv.slice(2)): Promise<void> {
   if (args.length === 1 && args[0] === "--session-info") {
     if (process.env.CHAT_DRIVER_MODULE) throw new Error("--session-info is for the built-in WhatsApp driver; custom drivers manage their own credentials.")
-    const { inspectWhatsAppProfile } = await import("./whatsapp/profile.js")
+    const { inspectWhatsAppProfile } = await import("./adapters/msgplatforms/whatsapp/profile.js")
     console.log(JSON.stringify(await inspectWhatsAppProfile(process.env.CHAT_SUMMARIZER_STATE_DIR), null, 2))
     return
   }

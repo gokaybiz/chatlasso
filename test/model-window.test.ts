@@ -3,7 +3,7 @@ import assert from "node:assert/strict"
 import { Effect } from "effect"
 import { makeModelProvider } from "../src/model.js"
 import { runBot, type ChatMessage, type SummaryProvider } from "../src/core.js"
-import type { WindowFrame, WindowPacket } from "../src/window-reasoning.js"
+import type { WindowFrame, WindowPacket } from "../src/core/window-reasoning.js"
 
 const from = Date.UTC(2025, 5, 2, 14), until = from + 7 * 86_400_000, iso = (ms: number) => new Date(ms).toISOString()
 const scope = { window: { kind: "time" as const, amount: 1, unit: "weeks" as const }, start: iso(from), end: iso(until), available: 3, complete: false }

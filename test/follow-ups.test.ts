@@ -1,7 +1,7 @@
 import { test } from "node:test"
 import assert from "node:assert/strict"
 import { Effect } from "effect"
-import { AskReplies } from "../src/ask-replies.js"
+import { AskReplies } from "../src/core/ask-replies.js"
 import { runBot, type ChatDriver, type ChatMessage, type SummaryProvider } from "../src/core.js"
 import { makeModelProvider } from "../src/model.js"
 

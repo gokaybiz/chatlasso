@@ -1,7 +1,7 @@
 import { test } from "node:test"
 import assert from "node:assert/strict"
 import { Effect } from "effect"
-import { addressedText, parseBotName } from "../src/bot-name.js"
+import { addressedText, parseBotName } from "../src/core/bot-name.js"
 import { runBot, type ChatMessage } from "../src/core.js"
 
 test("bot names are validated and addressed without incidental or foreign matches", () => {

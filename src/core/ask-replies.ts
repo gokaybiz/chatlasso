@@ -1,5 +1,5 @@
 import { Effect, Exit } from "effect"
-import type { ChatDriver, ChatMessage } from "./core.js"
+import type { ChatDriver, ChatMessage } from "./bot.js"
 import type { MessageWindow } from "./windows.js"
 import type { StoredTurn } from "./dialogue.js"
 import type { ActivitySnapshot } from "./activity-reference.js"

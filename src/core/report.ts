@@ -1,5 +1,5 @@
 import { DateTime } from "effect"
-import type { Summary } from "./core.js"
+import type { Summary } from "./bot.js"
 import { replyText } from "./reply-text.js"
 import { uiLanguage, type UiLanguage } from "./language.js"
 

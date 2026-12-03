@@ -1,4 +1,4 @@
-import { renderSummary, type SummaryReport } from "../report.js"
+import { renderSummary, type SummaryReport } from "../../../core/report.js"
 
 // WhatsApp has no general Markdown escaping. Use visible lookalikes for formatting
 // markers in chat-derived fields; keep word-internal underscores such as ticket_id.

@@ -1,5 +1,5 @@
 import { Effect } from "effect"
-import type { ChatMessage } from "./core.js"
+import type { ChatMessage } from "./bot.js"
 import { sampledTopics, type TopicInput, type TopicReport } from "./activity-topics.js"
 import { uiLanguage } from "./language.js"
 import { senderHashOf } from "./sender-privacy.js"

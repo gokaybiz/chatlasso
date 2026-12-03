@@ -2,8 +2,8 @@ import { createHash } from "node:crypto"
 import {
   getContentType, isJidGroup, jidDecode, jidNormalizedUser, normalizeMessageContent, type Contact, type WAMessage
 } from "@whiskeysockets/baileys"
-import type { ChatMessage } from "../core.js"
-import { commandBody } from "../question-context.js"
+import type { ChatMessage } from "../../../core/bot.js"
+import { commandBody } from "../../../core/question-context.js"
 
 // Keep the established per-group tag for known senders, including existing SQLite rows.
 export const participantTag = (chat: string, jid: string) => tag(chat, jidNormalizedUser(jid))

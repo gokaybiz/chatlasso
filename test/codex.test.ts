@@ -8,7 +8,7 @@ import { join } from "node:path"
 import { Effect } from "effect"
 import { makeCodexProvider } from "../src/codex.js"
 import { runBot, type ChatDriver, type ChatMessage } from "../src/core.js"
-import type { SummaryReport } from "../src/report.js"
+import type { SummaryReport } from "../src/core/report.js"
 
 const bundledCatalog = { models: [
   { slug: "gpt-6-luna", model: "preserved-model", default_service_tier: "priority", context_window: 272000,

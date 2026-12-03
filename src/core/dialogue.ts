@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto"
-import type { ChatMessage } from "./core.js"
+import type { ChatMessage } from "./bot.js"
 import type { AskOrigin } from "./ask-replies.js"
 import { share } from "./activity-reference.js"
 import { senderHashOf } from "./sender-privacy.js"

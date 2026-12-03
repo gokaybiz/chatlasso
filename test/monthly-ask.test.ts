@@ -3,7 +3,7 @@ import assert from "node:assert/strict"
 import { Effect } from "effect"
 import { runBot, type AnswerVerification, type ChatDriver, type ChatMessage, type ExampleAnswerInput } from "../src/core.js"
 import { makeModelProvider } from "../src/model.js"
-import type { TranscriptRecord } from "../src/questions.js"
+import type { TranscriptRecord } from "../src/core/questions.js"
 
 const end = Date.UTC(2026, 2, 31, 12), since = Date.UTC(2026, 1, 28, 12), count = 600, budget = 8_000
 const msg = (id: string, timestamp: number, speaker: string, text: string, extra?: Partial<ChatMessage>): ChatMessage => ({

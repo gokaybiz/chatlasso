@@ -1,0 +1,235 @@
+import { Effect } from "effect"
+import { DisconnectReason, generateMessageIDV2, isJidGroup, jidNormalizedUser, useMultiFileAuthState, type BaileysEventMap, type WAMessage } from "@whiskeysockets/baileys"
+import qrcode from "qrcode-terminal"
+import { chmod, mkdir } from "node:fs/promises"
+import { whatsAppProfile } from "./profile.js"
+import { setTimeout as delay } from "node:timers/promises"
+import type { ChatDriver, ChatMessage } from "../../../core/bot.js"
+import { formatWhatsAppSummary } from "./format.js"
+import { WhatsAppAttribution } from "./attribution.js"
+import { commandBody, isChatCommand } from "../../../core/question-context.js"
+import { readPersona } from "../../../core/persona.js"
+import { HistoryStore, readHistory } from "./history.js"
+import { messageFrom } from "./messages.js"
+import { connect, type Socket } from "./socket.js"
+
+export interface WhatsAppOptions {
+  readonly stateDir?: string
+  /** Public name in the automated message signature. Never used to authenticate replies. */
+  readonly botName?: string
+  /** Exact WhatsApp group IDs. Direct chats are not supported. */
+  readonly allowedChats?: readonly string[]
+  /** @deprecated Wildcard access is no longer supported; true prevents listener startup. */
+  readonly allowAllChats?: boolean
+  /** Optional alternative to a QR; international digits without '+' or separators. */
+  readonly pairingPhone?: string
+}
+interface Runtime {
+  readonly connect: typeof connect
+  readonly auth: typeof useMultiFileAuthState
+  readonly display: (kind: "qr" | "code", value: string) => void
+  readonly historyWaitMs: number
+  readonly retryMs: number
+}
+const defaults: Runtime = {
+  connect, auth: useMultiFileAuthState, historyWaitMs: 5000, retryMs: 1000,
+  display(kind, value) {
+    if (!process.stdout.isTTY) throw new Error("Pair in a private interactive terminal")
+    if (kind === "qr") qrcode.generate(value, { small: true })
+    else console.log("WhatsApp linking code:", value)
+  }
+}
+const needsSetup = "WhatsApp needs linking. Run npm start -- --setup in a private terminal."
+function fatalClose(code: number | undefined): string | undefined {
+  switch (code) {
+    case DisconnectReason.loggedOut: return "WhatsApp session was revoked. Stop the bot, reset its auth directory and run setup again."
+    case DisconnectReason.badSession:
+    case DisconnectReason.multideviceMismatch: return "WhatsApp session is invalid. Reset its auth directory and run setup again."
+    case DisconnectReason.connectionReplaced: return "Another WhatsApp connection replaced this one. Stop the other instance before restarting."
+    case DisconnectReason.forbidden: return "WhatsApp refused this account's connection. Check account access before retrying."
+  }
+}
+interface Live { socket: Socket; store: HistoryStore; signal: AbortSignal }
+type Mode = "start" | "setup" | "list" | "listen-only"
+type Chats = readonly { id: string; name: string }[]
+interface End { kind: "stop" | "retry" | "restart" | "fatal"; reason?: string }
+
+export function makeWhatsAppDriver(options: WhatsAppOptions = {}, overrides: Partial<Runtime> = {}): ChatDriver & { readonly setup: Effect.Effect<void, Error>; readonly listChats: Effect.Effect<Chats, Error> } {
+  const runtime = { ...defaults, ...overrides }
+  const { botName } = readPersona({ botName: options.botName })
+  const signature = botName ? `🤖 ${botName}: ` : "🤖 "
+  const allowed = new Set(options.allowedChats)
+  const permits = (chat: string) => isJidGroup(chat) && allowed.has(chat)
+  const { accountDir, authDir } = whatsAppProfile(options.stateDir)
+  const attribution = new WhatsAppAttribution()
+  // The originating message object is the reply capability. No unbounded global raw-message cache.
+  const receipts = new WeakMap<ChatMessage, { live: Live; raw: WAMessage }>()
+  let active: Live | undefined
+  function receipt(request: ChatMessage) {
+    const stored = receipts.get(request)
+    if (!stored || stored.live !== active || stored.live.signal.aborted || !permits(request.chatId) ||
+        request.threadId !== request.chatId || stored.raw.key.remoteJid !== request.chatId || stored.raw.key.id !== request.id) {
+      throw new Error("WhatsApp request no longer belongs to an active chat")
+    }
+    return stored
+  }
+
+  async function listen(mode: Mode, emit: (message: ChatMessage) => void, signal: AbortSignal, onConnected?: () => void, isTrackedReply?: (chatId: string, threadId: string, nativeParentId: string) => boolean, isNameAddress?: (text: string) => boolean): Promise<Chats> {
+    let chats: Chats = []
+    const setup = mode === "setup"
+    const phone = setup ? options.pairingPhone : undefined
+    if (phone !== undefined && !/^[1-9]\d{6,14}$/.test(phone)) throw new Error("Pairing requires setup and an international phone number (digits only)")
+    if (mode === "start" || mode === "listen-only") {
+      if (options.allowAllChats) throw new Error("WHATSAPP_ALLOW_ALL is no longer supported. Configure exact group IDs in WHATSAPP_ALLOWED_CHATS.")
+      if (!allowed.size || [...allowed].some(id => !isJidGroup(id))) {
+        throw new Error("WHATSAPP_ALLOWED_CHATS must contain only explicit WhatsApp group IDs (@g.us).")
+      }
+    }
+    await mkdir(accountDir, { recursive: true, mode: 0o700 })
+    await chmod(accountDir, 0o700)
+    await mkdir(authDir, { recursive: true, mode: 0o700 })
+    await chmod(authDir, 0o700)
+    const { state, saveCreds } = await runtime.auth(authDir)
+    const identity = state.creds.me?.id && jidNormalizedUser(state.creds.me.id)
+    if (!setup && !identity) throw new Error(needsSetup)
+    const store = mode === "start" && identity ? new HistoryStore(accountDir, identity, isNameAddress) : undefined
+    let attempts = 0
+    try {
+      while (!signal.aborted) {
+        const socket = runtime.connect(state, mode === "listen-only")
+        const lifetime = new AbortController()
+        const live = store && { socket, store, signal: lifetime.signal }
+        let finish!: (end: End) => void
+        const ended = new Promise<End>(r => { finish = r })
+        let settled = false, opened = false, pairing = false, saveFailed = false
+        let saves = Promise.resolve()
+        function end(end: End) {
+          if (settled) return
+          settled = true
+          lifetime.abort()
+          finish(end)
+        }
+        const abort = () => end({ kind: "stop" })
+        const persist = () => {
+          saves = saves.then(saveCreds).catch(() => {
+            saveFailed = true
+            end({ kind: "fatal", reason: "Could not save WhatsApp credentials" })
+          })
+        }
+        const ingest = (batch: WAMessage[], historical: boolean) => {
+          const me = socket.user ?? state.creds.me
+          if (settled || !live || !me?.id || jidNormalizedUser(me.id) !== identity) return
+          try {
+            for (const raw of batch) {
+              const chat = raw.key.remoteJid
+              if (!chat || !permits(chat)) continue
+              const tracked = (id: string) => isTrackedReply?.(chat, chat, id) === true
+              const message = messageFrom(raw, me, historical || !opened, tracked, isNameAddress)
+              if (!message) continue
+              attribution.remember(message)
+              const body = commandBody(message)
+              const interaction = message.fromSelf || isChatCommand(body) || isNameAddress?.(body) || (message.replyToId && tracked(message.replyToId))
+              const sequence = interaction ? live.store.reserveId(chat, message.id, message.timestamp) : live.store.remember(message)
+              if (sequence === undefined || message.historical) continue
+              // Only now is a live account-sent request known not to be a reply we reserved.
+              const event: ChatMessage = { ...attribution.event(message), sequence, selfOrigin: message.fromSelf ? "operator" : undefined }
+              receipts.set(event, { raw, live })
+              emit(event)
+            }
+          } catch { end({ kind: "fatal", reason: "Could not process WhatsApp history" }) }
+        }
+        const upsert = (e: BaileysEventMap["messages.upsert"]) => ingest(e.messages, e.type !== "notify" || e.requestId !== undefined)
+        const sync = (e: BaileysEventMap["messaging-history.set"]) => ingest(e.messages, true)
+        const update = (e: BaileysEventMap["connection.update"]) => {
+          if (settled) return
+          if (e.connection === "close") {
+            const err = e.lastDisconnect?.error
+            const code = err && "output" in err ? err.output.statusCode : undefined
+            const reason = fatalClose(code)
+            end(reason ? { kind: "fatal", reason } : { kind: code === DisconnectReason.restartRequired ? "restart" : "retry" })
+          } else if (e.connection === "open") {
+            if (opened) return
+            opened = true
+            if (setup) { persist(); end({ kind: "stop" }) }
+            else if (!socket.user?.id || jidNormalizedUser(socket.user.id) !== identity) end({ kind: "fatal", reason: "WhatsApp account identity changed. Restart after verifying the linked device." })
+            else if (mode === "list") {
+              socket.groupFetchAllParticipating().then(groups => {
+                if (settled) return
+                chats = Object.values(groups).map(({ id, subject }) => ({ id, name: subject }))
+                end({ kind: "stop" })
+              }).catch(() => end({ kind: "fatal", reason: "Could not list WhatsApp groups" }))
+            } else if (mode === "listen-only") onConnected?.()
+            else active = live
+          } else if (e.qr) {
+            if (!setup) { end({ kind: "fatal", reason: needsSetup }); return }
+            if (phone) {
+              if (pairing) return
+              pairing = true
+              socket.requestPairingCode(phone).then(code => { if (!settled) runtime.display("code", code) })
+                .catch(() => end({ kind: "fatal", reason: "Pairing code failed. Retry setup in a private terminal." }))
+            } else {
+              try { runtime.display("qr", e.qr) } catch { end({ kind: "fatal", reason: "Could not display WhatsApp QR in a private terminal" }) }
+            }
+          }
+        }
+        socket.ev.on("creds.update", persist)
+        socket.ev.on("connection.update", update)
+        if (live) {
+          socket.ev.on("messages.upsert", upsert)
+          socket.ev.on("messaging-history.set", sync)
+        }
+        signal.addEventListener("abort", abort, { once: true })
+        if (signal.aborted) abort()
+        let outcome: End
+        try { outcome = await ended } finally {
+          active = undefined
+          signal.removeEventListener("abort", abort)
+          socket.ev.off("creds.update", persist)
+          socket.ev.off("connection.update", update)
+          socket.ev.off("messages.upsert", upsert)
+          socket.ev.off("messaging-history.set", sync)
+          try { await socket.end(undefined) } finally { await saves }
+        }
+        if (saveFailed) throw new Error("Could not save WhatsApp credentials")
+        if (signal.aborted || outcome.kind === "stop") return chats
+        if (outcome.kind === "fatal") throw new Error(outcome.reason)
+        attempts = opened ? 1 : attempts + 1
+        if (attempts > 8) throw new Error("WhatsApp reconnect limit reached. Check the network and linked devices, then restart.")
+        if (outcome.kind !== "restart" || attempts > 1) {
+          await delay(Math.min(30_000, runtime.retryMs * 2 ** (attempts - 1)), undefined, { signal })
+        }
+      }
+    } finally { store?.close() }
+    return chats
+  }
+
+  const session = (mode: Mode, emit: (message: ChatMessage) => void, onConnected?: () => void, isTrackedReply?: (chatId: string, threadId: string, nativeParentId: string) => boolean, isNameAddress?: (text: string) => boolean) => Effect.callback<Chats, Error>((resume) => {
+    const stop = new AbortController()
+    const done = listen(mode, emit, stop.signal, onConnected, isTrackedReply, isNameAddress).then(chats => resume(Effect.succeed(chats)), err => resume(Effect.fail(err instanceof Error ? err : new Error("WhatsApp session failed"))))
+    return Effect.promise(async () => { stop.abort(); await done })
+  })
+  return {
+    setup: session("setup", () => {}).pipe(Effect.asVoid),
+    listChats: session("list", () => {}),
+    listenOnly: onConnected => session("listen-only", () => {}, onConnected).pipe(Effect.asVoid),
+    run: (emit, isTrackedReply, isNameAddress) => session("start", emit, undefined, isTrackedReply, isNameAddress).pipe(Effect.asVoid),
+    history: (request, query) => Effect.tryPromise({
+      try: async signal => {
+        const { raw, live } = receipt(request)
+        const page = await readHistory(live.store, live.socket, request, raw.key, query, AbortSignal.any([signal, live.signal]), runtime.historyWaitMs)
+        return { ...page, messages: attribution.window(page.messages) }
+      }, catch: () => new Error("WhatsApp history unavailable")
+    }),
+    formatSummary: formatWhatsAppSummary,
+    reply: (request, text, onNativeId) => Effect.tryPromise({
+      try: async () => {
+        const { raw, live } = receipt(request)
+        const messageId = generateMessageIDV2(live.socket.user?.id)
+        // Reserve before send: an echo can beat its acknowledgement, or the acknowledgement can be lost.
+        if (live.store.reserveId(request.chatId, messageId, Date.now()) === undefined) throw new Error("WhatsApp reply ID reservation failed")
+        onNativeId?.(messageId)
+        await live.socket.sendMessage(request.chatId, { text: signature + attribution.outgoing(request.chatId, text), linkPreview: null }, { quoted: raw, messageId })
+      }, catch: () => new Error("WhatsApp reply unavailable")
+    })
+  }
+}

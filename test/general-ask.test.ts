@@ -2,9 +2,9 @@ import { test } from "node:test"
 import assert from "node:assert/strict"
 import { Effect } from "effect"
 import { runBot, type ChatDriver, type ChatMessage, type GeneralAnswer, type SummaryProvider } from "../src/core.js"
-import { replyText } from "../src/reply-text.js"
+import { replyText } from "../src/core/reply-text.js"
 import { makeModelProvider, type ModelRequest } from "../src/model.js"
-import { questionLanguage } from "../src/language.js"
+import { questionLanguage } from "../src/core/language.js"
 
 const command = (text: string, id = "request"): ChatMessage => ({ chatId: "fixture-room", threadId: "fixture-room", id, timestamp: Date.UTC(2025, 0, 1),
   speaker: "Fixture", text, fromSelf: false, isDirect: false, mentionsSelf: false, historical: false })

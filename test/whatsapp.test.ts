@@ -12,13 +12,13 @@ import {
   type Contact, type WAMessage, type WAMessageKey
 } from "@whiskeysockets/baileys"
 import { runBot, type ChatMessage } from "../src/core.js"
-import { addressedText } from "../src/bot-name.js"
+import { addressedText } from "../src/core/bot-name.js"
 import { makeWhatsAppDriver } from "../src/whatsapp.js"
-import { WhatsAppAttribution } from "../src/whatsapp/attribution.js"
-import { activityReport } from "../src/activity.js"
-import { messageFrom, participantTag } from "../src/whatsapp/messages.js"
-import { HistoryStore, readHistory } from "../src/whatsapp/history.js"
-import type { Socket } from "../src/whatsapp/socket.js"
+import { WhatsAppAttribution } from "../src/adapters/msgplatforms/whatsapp/attribution.js"
+import { activityReport } from "../src/core/activity.js"
+import { messageFrom, participantTag } from "../src/adapters/msgplatforms/whatsapp/messages.js"
+import { HistoryStore, readHistory } from "../src/adapters/msgplatforms/whatsapp/history.js"
+import type { Socket } from "../src/adapters/msgplatforms/whatsapp/socket.js"
 
 const me = { id: "1111:4@s.whatsapp.net", lid: "9999:4@lid", name: "Fixture bot" }
 const room = "123456@g.us", pn = "2222@s.whatsapp.net", lid = "9999@lid"

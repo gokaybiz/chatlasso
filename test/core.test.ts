@@ -2,10 +2,10 @@ import { test } from "node:test"
 import assert from "node:assert/strict"
 import { Effect } from "effect"
 import { MAX_MESSAGES, runBot, type ChatDriver, type ChatMessage, type HistoryQuery, type HistoryPage, type BotOptions, type SummaryProvider } from "../src/core.js"
-import type { SummaryReport } from "../src/report.js"
-import { selectLanguage } from "../src/language.js"
-import { renderSummary } from "../src/report.js"
-import { formatWhatsAppSummary } from "../src/whatsapp/format.js"
+import type { SummaryReport } from "../src/core/report.js"
+import { selectLanguage } from "../src/core/language.js"
+import { renderSummary } from "../src/core/report.js"
+import { formatWhatsAppSummary } from "../src/adapters/msgplatforms/whatsapp/format.js"
 
 const cmd = (overrides: Partial<ChatMessage> = {}): ChatMessage => ({ chatId: "room", threadId: "topic", id: "command", timestamp: Date.UTC(2025, 2, 31, 12), speaker: "Alice", text: "/summarize 2", fromSelf: false, isDirect: false, mentionsSelf: false, historical: false, ...overrides })
 const entry = (id: string, timestamp: number, text: string, extra?: Partial<ChatMessage>) => cmd({ id, timestamp, text, historical: true, ...extra })
