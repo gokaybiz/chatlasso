@@ -15,4 +15,4 @@ jobs:
       - run: npm ci
       - run: npm run check
       - run: node dist/index.js --help && node dist/index.js --session-info
-      - run: npm run demo
+      - run: npm run demo && npm run demo:mentions
