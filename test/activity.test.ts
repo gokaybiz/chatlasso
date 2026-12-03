@@ -15,6 +15,9 @@ const row = (id: number, speaker: string, text: string): ChatMessage => ({
 test("activity intent distinguishes rankings from opinions, other percentages and quotations", () => {
   for (const q of [question, "Kim en çok mesaj yazdı?", "En aktif üyeler kim?", "Who sent the most messages?", "What topics does each participant discuss?", "Hur stor andel av meddelandena skrev varje deltagare?", "¿Qué porcentaje de mensajes escribió cada participante?"]) assert.ok(activityIntent(q), q)
   for (const q of ["What percentage of participants voted yes?", "Did Alex discuss a top list?", "When did the activity start?", "Katılımcıların yüzde kaçı evet dedi?", "Ayşe neden ayrıldı?"]) assert.equal(activityIntent(q), undefined, q)
+  for (const q of ["Grubun en güzel geyik yapanı kim? Örnek muhabbetleri de ver.", "En güzel geyikleri kim yapıyor? Örnek konuşmalar da verir misin?",
+    "En iyi kim konusuyor? Bir örnek ver."]) assert.equal(activityIntent(q), undefined, q)
+  assert.equal(activityIntent("Kim hangi konularda konuştu?")?.topics, true)
   assert.equal(activityIntent("rank participants by message count, top 8\nFollow-up: ilk 3")?.top, 3)
   assert.equal(parseWindow("72h soru?", 10)?.window.kind, "time")
   assert.deepEqual(parseWindow("72h soru?", 10), parseWindow("72 hours soru?", 10))

@@ -132,7 +132,8 @@ type Fields = Omit<AnswerInput, "messages">
 export function fitDialogue(fields: Fields, fits: (candidate: Fields) => boolean): Fields {
   const d = fields.dialogue
   if (!d || fits(fields)) return fields
-  const base = { question: d.latestUtterance, ...(fields.windowEnd ? { windowEnd: fields.windowEnd } : {}), ...(fields.participantHints ? { participantHints: fields.participantHints } : {}) }
+  const { previousReply: _previousReply, ...retained } = fields
+  const base = { ...retained, question: d.latestUtterance }
   let candidate: Fields = fields
   for (const dialogue of dialogueVariants(d)) {
     candidate = { ...base, dialogue }

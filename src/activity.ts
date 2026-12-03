@@ -13,7 +13,8 @@ export function activityIntent(question: string): ActivityIntent | undefined {
   const messages = /\b(?:messages?|posts?|mesaj\w*|meddelande\w*|mensajes?)\b/u.test(q)
   const activity = /\b(?:participation|activity|active|aktif\w*|katilim\w*|aktiv\w*|actividad|activ[oa]s?|participacion)\b/u.test(q.replace(/\bkatilimci\w*\b/gu, ""))
   const rank = /\b(?:share\w*|percent\w*|counts?|how many|most|rank\w*|top|leaderboard|yuzde\w*|oran\w*|sirala\w*|kac|ne kadar|en (?:cok|aktif)|andel\w*|flest|mest|porcentaje\w*|mas)\b/u.test(q) || question.includes("%")
-  const topics = people && /\b(?:topics?|subjects?|konu\w*|amne\w*|temas?)\b/u.test(q) && /\b(?:each|which|who|per|hangi|kim\w*|varje|cada)\b/u.test(q)
+  // Accents are folded: Turkish “konuşmalar” (conversations) is not “konular” (topics).
+  const topics = people && /\b(?:topics?|subjects?|konu(?:lar\w*|ya|yu|da|dan|nun|yla|su(?:nu|na|nda|ndan|nun)?)?|amne\w*|temas?)\b/u.test(q) && /\b(?:each|which|who|per|hangi|kim\w*|varje|cada)\b/u.test(q)
   const perSpeaker = people || /\b(?:by speaker|leaderboard|grup\w*|group|top \d+|ilk \d+)\b/u.test(q)
   if (!topics && !(perSpeaker && rank && (activity || messages))) return
   const requested = [...q.matchAll(/\b(?:top|ilk|topp)\s+(\d+)\b/gu)].at(-1)?.[1]

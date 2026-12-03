@@ -8,7 +8,7 @@ interface ReplyText {
   summaryTooLarge: string; summaryFailed: string; askTooLarge: string; askFailed: string; unsupported: string; refused: string
   generalFailed: string; generalUnsupported: string; generalUnknown: string; generalRefused: string
   evidenceTooLarge: string; unconfirmed: string; whichPerson(labels: readonly string[]): string; limitedHistory(n: number): string
-  atLimit(n: number): string; moreTime: string; moreMessages: string
+  atLimit(n: number): string; moreTime: string; moreMessages: string; sampleScope(scanned: number, shown: number): string; exampleInsufficient: string
 }
 
 // Display only short inline labels from this conversation; don't turn a display name into chat markup.
@@ -30,7 +30,8 @@ const notices: Record<UiLanguage, ReplyText> = {
     refused: "I can’t perform actions outside this chat; I can only answer questions about the conversation.",
     generalFailed: "I couldn't provide a standalone answer. Please try again.", generalUnsupported: "Standalone questions are not supported by this provider.",
     generalUnknown: "I don't know for sure, and I can't check live sources.", generalRefused: "I can answer questions, but I can't perform outside actions like opening files or running commands.",
-    atLimit: n => `The message limit (${n}) has been reached.`, moreTime: "Try a longer time range:", moreMessages: "Try a larger message count:"
+    atLimit: n => `The message limit (${n}) has been reached.`, moreTime: "Try a longer time range:", moreMessages: "Try a larger message count:",
+    sampleScope: (scanned, shown) => `I scanned ${scanned} accessible messages; this answer uses examples from ${shown} selected messages, not an exhaustive comparison.`, exampleInsufficient: "These selected examples aren't enough to compare reliably. Could you narrow the person, event or time?"
   },
   tr: {
     summaryTooLarge: "Bu aralık özetlenemeyecek kadar büyük. Daha az mesaj veya daha kısa bir süre deneyin.",
@@ -46,7 +47,8 @@ const notices: Record<UiLanguage, ReplyText> = {
     refused: "Dosya açamam, komut çalıştıramam veya sohbet dışında işlem yapamam. Yalnızca konuşmada geçenleri yanıtlayabilirim.",
     generalFailed: "Soruyu yanıtlayamadım. Lütfen tekrar deneyin.", generalUnsupported: "Bu sağlayıcı sohbet geçmişinden bağımsız soruları desteklemiyor.",
     generalUnknown: "Emin değilim. Güncel bilgiyi buradan doğrulayamıyorum.", generalRefused: "Soru yanıtlayabilirim ama dosya açamam, komut çalıştıramam veya internette arama yapamam.",
-    atLimit: n => `Mesaj sınırına (${n}) ulaşıldı.`, moreTime: "Daha geniş bir zaman aralığıyla tekrar deneyin:", moreMessages: "Daha fazla mesajla tekrar deneyin:"
+    atLimit: n => `Mesaj sınırına (${n}) ulaşıldı.`, moreTime: "Daha geniş bir zaman aralığıyla tekrar deneyin:", moreMessages: "Daha fazla mesajla tekrar deneyin:",
+    sampleScope: (scanned, shown) => `Erişilebilen ${scanned} mesaj tarandı; bu yanıt seçilen ${shown} mesajdan örnekler içerir, tüm mesajları karşılaştırmaz.`, exampleInsufficient: "Seçilen örnekler güvenilir bir karşılaştırma için yeterli değil. Kişiyi, olayı veya zamanı biraz daha belirtir misiniz?"
   },
   sv: {
     summaryTooLarge: "Intervallet är för stort för att sammanfatta. Försök med färre meddelanden eller kortare tid.",
@@ -61,7 +63,8 @@ const notices: Record<UiLanguage, ReplyText> = {
     refused: "Jag kan inte utföra åtgärder utanför chatten. Jag kan bara svara på frågor om samtalet.",
     generalFailed: "Jag kunde inte ge ett fristående svar. Försök igen.", generalUnsupported: "Den här leverantören stöder inte fristående frågor.",
     generalUnknown: "Jag är inte säker och kan inte kontrollera det mot en aktuell källa.", generalRefused: "Jag kan svara på frågor men inte öppna filer, köra kommandon eller söka på nätet.",
-    atLimit: n => `Meddelandegränsen (${n}) har nåtts.`, moreTime: "Försök med en längre tidsperiod:", moreMessages: "Försök med fler meddelanden:"
+    atLimit: n => `Meddelandegränsen (${n}) har nåtts.`, moreTime: "Försök med en längre tidsperiod:", moreMessages: "Försök med fler meddelanden:",
+    sampleScope: (scanned, shown) => `${scanned} tillgängliga meddelanden genomsöktes; svaret använder exempel från ${shown} utvalda meddelanden och är ingen fullständig jämförelse.`, exampleInsufficient: "De utvalda exemplen räcker inte för en tillförlitlig jämförelse. Kan du precisera personen, händelsen eller tiden?"
   },
   es: {
     summaryTooLarge: "El intervalo es demasiado grande para resumirlo. Prueba con menos mensajes o un periodo más corto.",
@@ -76,13 +79,15 @@ const notices: Record<UiLanguage, ReplyText> = {
     refused: "No puedo realizar acciones fuera del chat. Solo puedo responder a preguntas sobre la conversación.",
     generalFailed: "No pude ofrecer una respuesta independiente. Inténtalo de nuevo.", generalUnsupported: "Este proveedor no admite preguntas independientes.",
     generalUnknown: "No lo sé con certeza y no puedo comprobarlo en una fuente actual.", generalRefused: "Puedo responder preguntas, pero no abrir archivos, ejecutar comandos ni buscar en Internet.",
-    atLimit: n => `Se alcanzó el límite de mensajes (${n}).`, moreTime: "Prueba con un periodo más amplio:", moreMessages: "Prueba con más mensajes:"
+    atLimit: n => `Se alcanzó el límite de mensajes (${n}).`, moreTime: "Prueba con un periodo más amplio:", moreMessages: "Prueba con más mensajes:",
+    sampleScope: (scanned, shown) => `Se revisaron ${scanned} mensajes accesibles; esta respuesta usa ejemplos de ${shown} mensajes seleccionados, no una comparación exhaustiva.`, exampleInsufficient: "Estos ejemplos seleccionados no bastan para comparar con fiabilidad. ¿Puedes precisar la persona, el hecho o el periodo?"
   }
 }
 const neutral: ReplyText = {
   evidenceTooLarge: "🔎 💬↓ /ask", unconfirmed: "⚠ 🔎 /ask", whichPerson: labels => sameNames(labels) ? "👤? 💬?" : `👤? ${choices(labels)}`, limitedHistory: n => `⚠ 🕒 ≤ ${n} 💬.`,
   summaryTooLarge: "⚠ 💬↓ /summarize", summaryFailed: "⚠ /summarize", askTooLarge: "⚠ 💬↓ /ask", askFailed: "⚠ /ask",
-  unsupported: "⛔ /ask", refused: "⛔ 🖥 · 💬 ✓", generalFailed: "⚠ /ask -1", generalUnsupported: "⛔ /ask -1", generalUnknown: "❔ 🌐", generalRefused: "⛔ 🖥", atLimit: n => `≤ ${n} 💬`, moreTime: "↗ 🕒", moreMessages: "↗ 💬"
+  unsupported: "⛔ /ask", refused: "⛔ 🖥 · 💬 ✓", generalFailed: "⚠ /ask -1", generalUnsupported: "⛔ /ask -1", generalUnknown: "❔ 🌐", generalRefused: "⛔ 🖥", atLimit: n => `≤ ${n} 💬`, moreTime: "↗ 🕒", moreMessages: "↗ 💬",
+  sampleScope: (scanned, shown) => `🔎 ${scanned} 💬 · 🧾 ${shown} 💬`, exampleInsufficient: "⚠ 🧾? /ask"
 }
 export const replyText = (language: string): ReplyText => {
   const code = uiLanguage(language)

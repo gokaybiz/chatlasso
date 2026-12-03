@@ -13,14 +13,14 @@ import { commandBody, isChatCommand } from "./question-context.js"
 import { addressedText } from "./bot-name.js"
 import { readPersona, type BotPersona } from "./persona.js"
 export type { BotMood, BotPersona } from "./persona.js"
-import { answerQuestion, decodeFollowUpPlan, GeneralAnswerSchema, MAX_QUESTION_CHARS, type Answer, type AnswerInput, type AnswerReviewDecision, type AnswerVerification, type EvidenceSelection, type FollowUpInput, type FollowUpPlan, type FollowUpVerification, type GeneralAnswer } from "./questions.js"
+import { answerQuestion, decodeFollowUpPlan, GeneralAnswerSchema, MAX_QUESTION_CHARS, type Answer, type AnswerInput, type AnswerReviewDecision, type AnswerVerification, type EvidenceSelection, type ExampleAnswerInput, type FollowUpInput, type FollowUpPlan, type FollowUpVerification, type GeneralAnswer } from "./questions.js"
 import { languageCode, questionLanguage, selectLanguage, type LanguageContext } from "./language.js"
 export type { ParticipantHint } from "./participants.js"
 export type { LanguageContext, ReplyLanguage } from "./language.js"
 import { renderSummary, type SummaryReport } from "./report.js"
 import { botReply, replyText, usageText, type BotReply } from "./reply-text.js"
 export type { SummaryReport } from "./report.js"
-export { AnswerReviewSchema, AnswerSchema, GeneralAnswerSchema, type AnswerReviewDecision, type Answer, type AnswerInput, type AnswerVerification, type DialogueContext, type DialogueTurn, type EvidenceSelection, type FollowUpInput, type FollowUpPlan, type FollowUpVerification, type GeneralAnswer } from "./questions.js"
+export { AnswerReviewSchema, AnswerSchema, GeneralAnswerSchema, type AnswerReviewDecision, type Answer, type AnswerInput, type AnswerVerification, type DialogueContext, type DialogueTurn, type EvidenceSelection, type ExampleAnswerInput, type ExampleScope, type FollowUpInput, type FollowUpPlan, type FollowUpVerification, type GeneralAnswer } from "./questions.js"
 export { MAX_MESSAGES } from "./windows.js"
 
 export const SummarySchema = Schema.Struct({
@@ -104,6 +104,9 @@ export interface SummaryProvider {
   verifyFollowUp?(input: FollowUpVerification, language?: LanguageContext): Effect.Effect<boolean, Error>
   /** Optional grounded answer over the exact supplied chronological records. */
   answer?(input: AnswerInput, language?: LanguageContext): Effect.Effect<Answer, Error>
+  /** Optional non-exhaustive comparison after candidate overflow; requires selectEvidence and reviewAnswer.
+   * May propose supported examples, or decline a question that needs a complete comparison. */
+  answerExamples?(input: ExampleAnswerInput, language?: LanguageContext): Effect.Effect<Answer, Error>
   /** Certify that cited originals support the proposal. Without either review method only a whole-message quote can be posted. */
   verifyAnswer?(check: AnswerVerification, language?: LanguageContext): Effect.Effect<boolean, Error>
   /** Optional structured review replacing verifyAnswer for grounded answers. */
@@ -229,6 +232,7 @@ const report = Effect.fn("ChatSummarizer.report")(function*(
     const coverage = timeTruncated ? ui.limitedHistory(records.length) : ""
     return yield* answerQuestion({
       answer: input => provider.answer!(input, writing),
+      answerExamples: provider.answerExamples ? input => provider.answerExamples!(input, writing) : undefined,
       verify: !provider.reviewAnswer && provider.verifyAnswer ? check => provider.verifyAnswer!(check, context) : undefined,
       review: provider.reviewAnswer ? check => provider.reviewAnswer!(check, context) : undefined,
       select: provider.selectEvidence ? input => provider.selectEvidence!(input, context) : undefined

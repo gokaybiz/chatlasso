@@ -25,7 +25,7 @@ export function withReplyLinks(records: readonly TranscriptRecord[], messages: r
 // Only the model wire needs explicit local labels. SummaryProvider plugins still receive original records.
 const indexed = (record: TranscriptRecord, index: number) => ({ ...record, index })
 export const questionWireInput = (input: AnswerInput) => ({ ...input, messages: input.messages.map((r, i) => indexed(r, i + 1)) })
-const appendedSize = (row: TranscriptRecord, index: number) => JSON.stringify(indexed(row, index)).length + (index > 1 ? 1 : 0)
+export const appendedSize = (row: TranscriptRecord, index: number) => JSON.stringify(indexed(row, index)).length + (index > 1 ? 1 : 0)
 
 export function batchStarts(records: readonly TranscriptRecord[], overhead: number, max: number) {
   const starts = [0]

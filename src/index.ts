@@ -60,6 +60,7 @@ function isProvider(value: unknown): value is SummaryProvider {
     (value.merge === undefined || Predicate.isFunction(value.merge)) &&
     (value.selectEvidence === undefined || Predicate.isFunction(value.selectEvidence)) &&
     (value.answer === undefined || Predicate.isFunction(value.answer)) &&
+    (value.answerExamples === undefined || Predicate.isFunction(value.answerExamples)) &&
     (value.verifyAnswer === undefined || Predicate.isFunction(value.verifyAnswer)) &&
     (value.reviewAnswer === undefined || Predicate.isFunction(value.reviewAnswer)) &&
     (value.planFollowUp === undefined || Predicate.isFunction(value.planFollowUp)) &&
@@ -78,7 +79,7 @@ async function selectProvider(): Promise<SummaryProvider> {
   if (!modulePath) return makeCodexProvider({ model: process.env.CODEX_MODEL })
   const provider: unknown = (await import(pathToFileURL(resolve(modulePath)).href)).default
   if (!isProvider(provider)) {
-    throw new Error("CHAT_PROVIDER_MODULE must export a default SummaryProvider: summarize is required; merge, selectEvidence, answer, verifyAnswer, reviewAnswer, answerGeneral, describeTopics, planFollowUp and verifyFollowUp must be methods if provided.")
+    throw new Error("CHAT_PROVIDER_MODULE must export a default SummaryProvider: summarize is required; merge, selectEvidence, answer, answerExamples, verifyAnswer, reviewAnswer, answerGeneral, describeTopics, planFollowUp and verifyFollowUp must be methods if provided.")
   }
   return provider
 }
