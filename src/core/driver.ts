@@ -3,6 +3,7 @@ import type { ChatDriver, ChatMessage, HistoryPage, HistoryQuery } from "./bot.j
 import { MAX_MESSAGES } from "./windows.js"
 import { commandBody, isChatCommand } from "./question-context.js"
 import { canonicalHash } from "./sender-privacy.js"
+import type { MemoryIdentity } from "./memory.js"
 
 export type NormalizedChatMessage = Omit<ChatMessage, "threadId" | "mentionsSelf"> & {
   readonly threadId?: string
@@ -24,6 +25,8 @@ export interface ChatDriverOptions<Native> extends Pick<ChatDriver, "setup" | "l
   readonly normalize: (event: Native) => NormalizedChatMessage | undefined
   readonly history: ChatHistory<Native>
   readonly delivery: ChatDelivery<Native>
+  /** Optional platform authentication bound to the exact admitted native receipt. */
+  readonly memoryIdentity?: (native: Native, request: ChatMessage) => MemoryIdentity | undefined
 }
 
 const invalid = () => Effect.fail(new Error("Chat request was not admitted by this driver"))
@@ -44,7 +47,7 @@ function scopeHistory(rows: Iterable<ChatMessage>, request: ChatMessage, query: 
 
 /** Platform-specific authentication, raw events, and I/O remain inside the adapter. */
 export function makeChatDriver<Native>(options: ChatDriverOptions<Native>): ChatDriver {
-  const { allowedChats, subscribe, normalize, history, delivery, ...lifecycle } = options
+  const { allowedChats, subscribe, normalize, history, delivery, memoryIdentity, ...lifecycle } = options
   const allowed = new Set(allowedChats)
   const handles = new WeakMap<ChatMessage, { native: Native; isNameAddress?: (text: string) => boolean }>()
   const observed = new Map<string, ChatMessage>()
@@ -112,6 +115,15 @@ export function makeChatDriver<Native>(options: ChatDriverOptions<Native>): Chat
       if (delivery.kind === "text") return delivery.send({ chatId: request.chatId, threadId: request.threadId }, text)
       const { native } = handle
       return sameNativeTarget(native, request) ? delivery.reply(native, text, request, onNativeId) : invalid()
-    })
+    }),
+    ...(memoryIdentity ? { memoryIdentity: (request: ChatMessage) => {
+      const handle = handles.get(request)
+      if (!handle || request.historical !== false || !sameNativeTarget(handle.native, request)) return undefined
+      try {
+        const identity = memoryIdentity(handle.native, request)
+        return identity && typeof identity.namespace === "string" && identity.namespace.length > 0 &&
+          typeof identity.author === "string" && identity.author.length > 0 ? identity : undefined
+      } catch { return undefined }
+    } } : {})
   }
 }

@@ -79,6 +79,61 @@ test("legacy SQLite schema upgrades additively and duplicate replay fills only a
 
 const cmdForHistory = (): ChatMessage => ({ chatId: room, threadId: room, id: "request", timestamp: 100, speaker: "Alice", text: "/ask", fromSelf: false, isDirect: false, mentionsSelf: false, historical: false })
 
+test("WhatsApp memory identities bind an active receipt to account and full participant identities", async t => {
+  const { root } = await profile(t, true)
+  const driver = makeWhatsAppDriver({ stateDir: root, allowedChats: [room] }, {
+    connect(auth) {
+      const { sock, ev } = fakeSocket(auth.creds.me)
+      setImmediate(() => {
+        ev.emit("connection.update", { connection: "open" })
+        const first = { ...raw("peer-one", 10, "hello"), pushName: "Same name" }
+        const second = { ...raw("peer-two", 11, "hello"), key: { ...raw("peer-two", 11, "hello").key, participant: "3333@s.whatsapp.net" }, pushName: "Same name" }
+        const unknown = { ...raw("peer-unknown", 12, "hello"), key: { remoteJid: room, id: "peer-unknown", fromMe: false } }
+        notify(ev, [first, second, unknown])
+        close(ev, DisconnectReason.connectionReplaced)
+      })
+      return sock
+    }
+  })
+  const identities: ReturnType<NonNullable<typeof driver.memoryIdentity>>[] = []
+  const emitted: ChatMessage[] = []
+  await assert.rejects(Effect.runPromise(driver.run(message => {
+    emitted.push(message)
+    const identity = driver.memoryIdentity?.(message)
+    if (identity) identities.push(identity)
+  })), /replaced/)
+  const [first, second] = identities
+  assert.ok(first && second)
+  assert.equal(first.namespace, second.namespace)
+  assert.notEqual(first.author, second.author)
+  assert.match(first.namespace, /^whatsapp:[0-9a-f]{64}$/u)
+  assert.match(first.author, /^[0-9a-f]{64}$/u)
+  assert.equal(driver.memoryIdentity?.(emitted[2]!), undefined, "a missing native participant has no trusted author")
+  assert.equal(driver.memoryIdentity?.({ ...emitted[0]! }), undefined)
+
+  const other = await profile(t)
+  let otherIdentity: ReturnType<NonNullable<typeof driver.memoryIdentity>> | undefined
+  const otherDriver = makeWhatsAppDriver({ stateDir: other.root, allowedChats: [room] }, {
+    async auth(directory) {
+      const state = await useMultiFileAuthState(directory)
+      state.state.creds.me = { id: "3333@s.whatsapp.net" }
+      return state
+    },
+    connect(auth) {
+      const { sock, ev } = fakeSocket(auth.creds.me)
+      setImmediate(() => {
+        ev.emit("connection.update", { connection: "open" })
+        notify(ev, [raw("other-account", 20, "hello")])
+        close(ev, DisconnectReason.connectionReplaced)
+      })
+      return sock
+    }
+  })
+  await assert.rejects(Effect.runPromise(otherDriver.run(message => { otherIdentity = otherDriver.memoryIdentity?.(message) })), /replaced/)
+  assert.ok(otherIdentity)
+  assert.notEqual(otherIdentity.namespace, first.namespace, "account changes produce a separate namespace")
+})
+
 test("account slash commands preserve fromMe and configured name callsign accepts only live owner messages", () => {
   const command: WAMessage = { ...raw("operator", 10, "/help"), key: { remoteJid: room, id: "operator", fromMe: true } }
   const parsed = messageFrom(command, me, false)!

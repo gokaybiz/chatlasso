@@ -1,10 +1,12 @@
 import { Effect } from "effect"
-import { DisconnectReason, generateMessageIDV2, isJidGroup, jidNormalizedUser, useMultiFileAuthState, type BaileysEventMap, type WAMessage } from "@whiskeysockets/baileys"
+import { createHash } from "node:crypto"
+import { DisconnectReason, generateMessageIDV2, isJidGroup, jidDecode, jidNormalizedUser, useMultiFileAuthState, type BaileysEventMap, type WAMessage } from "@whiskeysockets/baileys"
 import qrcode from "qrcode-terminal"
 import { chmod, mkdir } from "node:fs/promises"
 import { whatsAppProfile } from "./profile.js"
 import { setTimeout as delay } from "node:timers/promises"
 import type { ChatDriver, ChatMessage } from "../../../core/bot.js"
+import type { MemoryIdentity } from "../../../core/memory.js"
 import { formatWhatsAppSummary } from "./format.js"
 import { WhatsAppAttribution } from "./attribution.js"
 import { commandBody, isChatCommand } from "../../../core/question-context.js"
@@ -49,10 +51,20 @@ function fatalClose(code: number | undefined): string | undefined {
     case DisconnectReason.forbidden: return "WhatsApp refused this account's connection. Check account access before retrying."
   }
 }
-interface Live { socket: Socket; store: HistoryStore; signal: AbortSignal }
+interface Live { socket: Socket; store: HistoryStore; signal: AbortSignal; accountId: string }
 type Mode = "start" | "setup" | "list" | "listen-only"
 type Chats = readonly { id: string; name: string }[]
 interface End { kind: "stop" | "retry" | "restart" | "fatal"; reason?: string }
+const memoryDigest = (...parts: string[]) => createHash("sha256").update(parts.join("\0")).digest("hex")
+function memoryJid(value: string | undefined): string | undefined {
+  if (!value) return
+  try {
+    const jid = jidNormalizedUser(value)
+    const decoded = jidDecode(jid)
+    if (!decoded?.user || (decoded.server !== "s.whatsapp.net" && decoded.server !== "lid")) return
+    return jid
+  } catch { return }
+}
 
 export function makeWhatsAppDriver(options: WhatsAppOptions = {}, overrides: Partial<Runtime> = {}): ChatDriver & { readonly setup: Effect.Effect<void, Error>; readonly listChats: Effect.Effect<Chats, Error> } {
   const runtime = { ...defaults, ...overrides }
@@ -98,7 +110,7 @@ export function makeWhatsAppDriver(options: WhatsAppOptions = {}, overrides: Par
       while (!signal.aborted) {
         const socket = runtime.connect(state, mode === "listen-only")
         const lifetime = new AbortController()
-        const live = store && { socket, store, signal: lifetime.signal }
+        const live = store && identity ? { socket, store, signal: lifetime.signal, accountId: identity } : undefined
         let finish!: (end: End) => void
         const ended = new Promise<End>(r => { finish = r })
         let settled = false, opened = false, pairing = false, saveFailed = false
@@ -221,6 +233,21 @@ export function makeWhatsAppDriver(options: WhatsAppOptions = {}, overrides: Par
       }, catch: () => new Error("WhatsApp history unavailable")
     }),
     formatSummary: formatWhatsAppSummary,
+    memoryIdentity: (request: ChatMessage): MemoryIdentity | undefined => {
+      let stored: { live: Live; raw: WAMessage }
+      try { stored = receipt(request) } catch { return }
+      const { live, raw } = stored
+      if (request.historical !== false || raw.key.remoteJid !== request.chatId) return
+      let authorJid: string | undefined
+      if (raw.key.fromMe === true && request.fromSelf === true && request.selfOrigin === "operator") {
+        authorJid = memoryJid(live.accountId)
+      } else if (raw.key.fromMe === false && request.fromSelf === false && request.selfOrigin === undefined) {
+        authorJid = memoryJid(raw.key.participant ?? raw.participant ?? undefined)
+      }
+      if (!authorJid) return
+      const namespace = `whatsapp:${memoryDigest("namespace", live.accountId)}`
+      return { namespace, author: memoryDigest("author", live.accountId, authorJid) }
+    },
     reply: (request, text, onNativeId) => Effect.tryPromise({
       try: async () => {
         const { raw, live } = receipt(request)

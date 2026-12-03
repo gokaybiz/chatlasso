@@ -1,5 +1,6 @@
 import { Effect, Predicate } from "effect"
-import { resolve } from "node:path"
+import { join, resolve } from "node:path"
+import { homedir } from "node:os"
 import { pathToFileURL } from "node:url"
 import { makeCodexProvider } from "./adapters/llms/codex.js"
 import { MAX_MESSAGES, runBot, type ChatDriver, type SummaryProvider } from "./core/bot.js"
@@ -23,6 +24,9 @@ Set WHATSAPP_ALLOWED_CHATS to comma-separated group IDs (@g.us). DMs and unliste
 Use WHATSAPP_PAIRING_PHONE during setup for phone-code linking instead of QR (international digits only).
 State: ~/.chat-summarizer/account-default/; override the parent directory with CHAT_SUMMARIZER_STATE_DIR.
 AI_BOT_NAME optionally lets people address the bot (e.g. Gokai, or @Gokai). A new named chat uses no history.
+CHAT_INTERACTION_MODE=mention enables named planner chats; CHAT_INTERACTION_MODE=legacy disables them. Mention requires AI_BOT_NAME; unset keeps the default.
+  Example: @Gokai catch me up on the last week.
+  Named planner chats can store explicit private notes, scoped by account, group, thread and author, under ~/.chat-summarizer/memory/ (or CHAT_SUMMARIZER_STATE_DIR/memory/).
 MOOD optionally sets the writing voice: diplomatic, friendly, playful, quirky, cynical, direct.
 CHAT_DEFAULT_LANGUAGE selects the fallback (e.g. tr). Chat-grounded replies use the majority language; standalone answers use the question’s language.
 The only built-in model backend is Codex CLI (gpt-6-luna, medium reasoning by default; CODEX_MODEL and CODEX_BIN override it). Its reply-only profile requires codex-cli 0.169.0 and a bundled model that supports medium reasoning; unsupported profiles fail before sending chat data. CHAT_MODEL_TRANSPORT is retained only to reject stale non-codex settings; custom model plugins are selected independently with CHAT_PROVIDER_MODULE.
@@ -37,7 +41,8 @@ function isDriver(value: unknown): value is ChatDriver {
     Predicate.isFunction(value.reply) && (value.setup === undefined || Effect.isEffect(value.setup)) &&
     (value.listChats === undefined || Effect.isEffect(value.listChats)) &&
     (value.listenOnly === undefined || Predicate.isFunction(value.listenOnly)) &&
-    (value.formatSummary === undefined || Predicate.isFunction(value.formatSummary))
+    (value.formatSummary === undefined || Predicate.isFunction(value.formatSummary)) &&
+    (value.memoryIdentity === undefined || Predicate.isFunction(value.memoryIdentity))
 }
 
 async function selectDriver(mode: "setup" | "start" | "list", botName?: string): Promise<ChatDriver> {
@@ -67,6 +72,8 @@ function isProvider(value: unknown): value is SummaryProvider {
     (value.verifyFollowUp === undefined || Predicate.isFunction(value.verifyFollowUp)) &&
     (value.answerGeneral === undefined || Predicate.isFunction(value.answerGeneral)) &&
     (value.describeTopics === undefined || Predicate.isFunction(value.describeTopics)) &&
+    (value.planIntent === undefined || Predicate.isFunction(value.planIntent)) &&
+    (value.pickMemories === undefined || Predicate.isFunction(value.pickMemories)) &&
     (value.windowReasoner === undefined || (Predicate.isObject(value.windowReasoner) &&
       Predicate.isFunction(value.windowReasoner.plan) && Predicate.isFunction(value.windowReasoner.write) && Predicate.isFunction(value.windowReasoner.check)))
 }
@@ -99,7 +106,12 @@ export async function main(args = process.argv.slice(2)): Promise<void> {
   const mode = arg === "start" ? "start" : arg === "--list-chats" ? "list" : "setup"
   const active = mode === "start" && process.env.CHAT_LISTEN_ONLY !== "1"
   if (active) validateModelTransport()
+  const interactionValue = active ? process.env.CHAT_INTERACTION_MODE : undefined
+  if (interactionValue !== undefined && interactionValue !== "mention" && interactionValue !== "legacy") {
+    throw new Error("CHAT_INTERACTION_MODE must be mention or legacy.")
+  }
   const persona = active ? readPersona({ botName: process.env.AI_BOT_NAME, mood: process.env.MOOD }) : {}
+  if (active && interactionValue === "mention" && !persona.botName) throw new Error("CHAT_INTERACTION_MODE=mention requires a valid AI_BOT_NAME.")
   const driver = await selectDriver(mode, persona.botName)
   if (mode === "list" && !driver.listChats) throw new Error("This driver does not provide chat discovery.")
   const stop = new AbortController()
@@ -126,7 +138,14 @@ export async function main(args = process.argv.slice(2)): Promise<void> {
         if (timeLimit !== undefined && (!/^\d+$/.test(timeLimit) || !Number.isSafeInteger(maxMonthMessages) || !maxMonthMessages || maxMonthMessages > MAX_MESSAGES)) {
           throw new Error(`CHAT_MAX_TIME_MESSAGES must be a positive decimal integer no greater than ${MAX_MESSAGES}.`)
         }
-        await Effect.runPromise(runBot(driver, await selectProvider(), { ...persona, defaultLanguage: process.env.CHAT_DEFAULT_LANGUAGE, maxMonthMessages }), { signal: stop.signal })
+        const provider = await selectProvider()
+        const interactionMode = interactionValue as "mention" | "legacy" | undefined
+        const memoryEnabled = !!persona.botName && interactionMode !== "legacy" && !!driver.memoryIdentity &&
+          !!provider.planIntent && !!provider.pickMemories
+        const memory = memoryEnabled
+          ? (await import("./adapters/storage/sqlite-memory.js")).makeSqliteMemory(join(resolve(process.env.CHAT_SUMMARIZER_STATE_DIR ?? join(homedir(), ".chat-summarizer")), "memory"))
+          : undefined
+        await Effect.runPromise(runBot(driver, provider, { ...persona, interactionMode, ...(memory ? { memory } : {}), defaultLanguage: process.env.CHAT_DEFAULT_LANGUAGE, maxMonthMessages }), { signal: stop.signal })
       }
     }
   } catch (error) { if (!stop.signal.aborted) throw error } finally {
