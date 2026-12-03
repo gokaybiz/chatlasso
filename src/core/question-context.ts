@@ -5,6 +5,10 @@ import type { AnswerInput, TranscriptRecord } from "./questions.js"
 export const commandBody = (m: { text: string; mentionsSelf: boolean; commandText?: string }) =>
   (m.mentionsSelf ? m.commandText ?? m.text : m.text).trim()
 
+/** Normalizing a native mention must not hide a public @handle from a pre-limit archive filter. */
+export const matchesAddress = (body: string, original: string, test?: (s: string) => boolean) =>
+  test !== undefined && (test(body) || (body !== original && test(original)))
+
 export const isChatCommand = (text: string) => /^(?:@\S+\s+)*\/(?:ask|summarize|help)(?:\s|$)/i.test(text.trimStart())
 
 /** Resolve native IDs only after the driver and core have scoped, sorted, and capped this window. */

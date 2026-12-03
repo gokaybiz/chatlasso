@@ -1,7 +1,7 @@
 import { Effect } from "effect"
 import type { ChatDriver, ChatMessage, HistoryPage, HistoryQuery } from "./bot.js"
 import { MAX_MESSAGES } from "./windows.js"
-import { commandBody, isChatCommand } from "./question-context.js"
+import { commandBody, isChatCommand, matchesAddress } from "./question-context.js"
 import { canonicalHash } from "./sender-privacy.js"
 import type { MemoryIdentity } from "./memory.js"
 
@@ -40,7 +40,7 @@ function scopeHistory(rows: Iterable<ChatMessage>, request: ChatMessage, query: 
     if (typeof m.text !== "string") continue
     const body = commandBody(m)
     if (m.isDirect === false && m.fromSelf === false && m.selfOrigin === undefined && m.chatId === request.chatId && m.threadId === request.threadId &&
-      m.id !== request.id && m.text.trim() && !isChatCommand(body) && !isNameAddress?.(body) && before(m, request) && (query.since === undefined || m.timestamp >= query.since)) unique.set(m.id, m)
+      m.id !== request.id && m.text.trim() && !isChatCommand(body) && !matchesAddress(body, m.text, isNameAddress) && before(m, request) && (query.since === undefined || m.timestamp >= query.since)) unique.set(m.id, m)
   }
   return [...unique.values()].sort((a, b) => a.timestamp - b.timestamp || (a.sequence ?? 0) - (b.sequence ?? 0)).slice(-query.limit)
 }
@@ -89,7 +89,7 @@ export function makeChatDriver<Native>(options: ChatDriverOptions<Native>): Chat
         ...(typeof replyToId === "string" && replyToId.trim() && replyToId !== id ? { replyToId } : {}),
         text, fromSelf, selfOrigin, historical, isDirect: false, mentionsSelf: m.mentionsSelf === true, commandText })
       const body = commandBody(message)
-      if (history.kind === "observed" && !fromSelf && text.trim() && !isChatCommand(body) && !isNameAddress?.(body) &&
+      if (history.kind === "observed" && !fromSelf && text.trim() && !isChatCommand(body) && !matchesAddress(body, text, isNameAddress) &&
           !(message.replyToId && isTrackedReply?.(chatId, message.threadId, message.replyToId))) {
         const key = keyOf(message)
         if (!observed.has(key)) {

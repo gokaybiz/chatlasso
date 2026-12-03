@@ -10,14 +10,14 @@ const boundary = /^(?:$|\s|[,;:!?…]|\.+(?=\s|$)|[-–—](?=\s|$))/u
 
 /** Remove one direct address, not names in passing, mail addresses, URLs or parts of other handles.
  * Undefined means not addressed; an empty string is a request for usage. Leave the question itself intact. */
-export function addressedText(name: string | undefined, body: string): string | undefined {
+export function addressedText(name: string | undefined, body: string, requireAt = false): string | undefined {
   if (!name) return
   const lower = name.toLowerCase()
   if (!body.toLowerCase().includes(lower)) return
   const text = body.trim()
   for (const match of text.matchAll(tokens)) {
     const token = match[1]
-    if (!token || token.replace(/^@/u, "").toLowerCase() !== lower) continue
+    if (!token || (requireAt && !token.startsWith("@")) || token.replace(/^@/u, "").toLowerCase() !== lower) continue
     const before = text.slice(0, match.index), after = text.slice(match.index + token.length)
     if (!boundary.test(after) || (before && !/\s$/u.test(before))) continue
     if (!before) return after.replace(/^(?:[,;:.!?…]+|[-–—](?=\s|$))/u, "").trim()

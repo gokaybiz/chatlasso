@@ -12,6 +12,8 @@ import { summarizeRecords } from "./summary-batches.js"
 import { largerWindow, MAX_MESSAGES, parseWindow, timeSince, type MessageWindow } from "./windows.js"
 import { commandBody, isChatCommand } from "./question-context.js"
 import { addressedText } from "./bot-name.js"
+import { addressedAction } from "./mentions.js"
+import { mentionText } from "./mention-text.js"
 import { readPersona, type BotPersona } from "./persona.js"
 export type { BotMood, BotPersona } from "./persona.js"
 import { answerQuestion, decodeFollowUpPlan, GeneralAnswerSchema, MAX_QUESTION_CHARS, type Answer, type AnswerInput, type AnswerReviewDecision, type AnswerVerification, type EvidenceSelection, type ExampleAnswerInput, type FollowUpInput, type FollowUpPlan, type FollowUpVerification, type GeneralAnswer } from "./questions.js"
@@ -148,7 +150,10 @@ interface Job {
   inheritWindow?: boolean
   /** A real slash command or name address still works if its pending quoted send fails. */
   independent?: Command
+  /** A chat intent may edit a quoted grounded draft but never authorizes reading its archive. */
+  dialogueOnly?: true
 }
+interface AddressedJob { readonly message: ChatMessage; readonly utterance: string; readonly target?: AskReplyTarget }
 function referenceFor(job: Job): AskOrigin | undefined {
   const prior = job.followup
   if (!prior || prior.kind === "standalone" || job.inheritWindow) return prior
@@ -179,11 +184,17 @@ const parseCommandText = (text: string, max: number): Command | undefined => {
   return { kind: "usage" }
 }
 
+// Some adapters also strip a platform-verified mention from commandText. Do not lose an actual public handle in the original.
+const addressOf = (name: string | undefined, m: ChatMessage, requireAt: boolean) => {
+  const body = commandBody(m)
+  return addressedText(name, body, requireAt) ?? (body !== m.text ? addressedText(name, m.text, requireAt) : undefined)
+}
+
 const report = Effect.fn("ChatSummarizer.report")(function*(
-  driver: ChatDriver, provider: SummaryProvider, { message, command }: Job, followup: AskOrigin | undefined, max: number, monthMax: number, maxChars: number, fallback: string, privateTags: Set<string>, persona: BotPersona
+  driver: ChatDriver, provider: SummaryProvider, { message, command, dialogueOnly }: Job, followup: AskOrigin | undefined, max: number, monthMax: number, maxChars: number, fallback: string, privateTags: Set<string>, persona: BotPersona, mentionOnly: boolean
 ): Effect.fn.Return<ReportReply, Error> {
   const anchorMessage = followup && followup.kind !== "standalone" ? followup.root : message
-  const usage = () => botReply(usageText(max, monthMax, fallback, MAX_QUESTION_CHARS) +
+  const usage = () => mentionOnly ? botReply(mentionText(fallback).help(persona.botName!)) : botReply(usageText(max, monthMax, fallback, MAX_QUESTION_CHARS) +
     (persona.botName ? `\n@${persona.botName} 5*5=? · ${persona.botName}, /help` : ""))
   if (command.kind === "usage") return usage()
   if (command.kind === "general" && followup?.kind !== "standalone") {
@@ -221,7 +232,7 @@ const report = Effect.fn("ChatSummarizer.report")(function*(
       }
     }
   }
-  if (command.kind === "general") return botReply(replyText(fallback).unconfirmed)
+  if (command.kind === "general" || dialogueOnly) return botReply(replyText(fallback).unconfirmed)
   const selectedWindow = command.window, before = anchorMessage.timestamp
   const anchor = DateTime.make(before)
   if (Option.isNone(anchor)) return usage()
@@ -237,7 +248,7 @@ const report = Effect.fn("ChatSummarizer.report")(function*(
   const unique = new Map<string, ChatMessage>()
   for (const item of page.messages) {
     const body = commandBody(item)
-    if (isChatCommand(body) || addressedText(persona.botName, body) !== undefined || item.isDirect || item.chatId !== anchorMessage.chatId || item.threadId !== anchorMessage.threadId || item.id === anchorMessage.id ||
+    if (isChatCommand(body) || addressOf(persona.botName, item, mentionOnly) !== undefined || item.isDirect || item.chatId !== anchorMessage.chatId || item.threadId !== anchorMessage.threadId || item.id === anchorMessage.id ||
         item.fromSelf || item.selfOrigin === "bot" || !item.text.trim() || Option.isNone(DateTime.make(item.timestamp)) ||
         item.timestamp > before || (item.timestamp === before && !(item.sequence !== undefined &&
           anchorMessage.sequence !== undefined && item.sequence < anchorMessage.sequence)) || (since !== undefined && item.timestamp < since)) continue
@@ -287,7 +298,7 @@ const report = Effect.fn("ChatSummarizer.report")(function*(
       verify: !provider.reviewAnswer && provider.verifyAnswer ? check => provider.verifyAnswer!(check, context) : undefined,
       review: provider.reviewAnswer ? check => provider.reviewAnswer!(check, context) : undefined,
       select: provider.selectEvidence ? input => provider.selectEvidence!(input, context) : undefined
-    }, input, { kind: selectedWindow.kind, max, next: timeTruncated ? undefined : largerWindow(selectedWindow, max, anchor.value) }, maxChars, language, prior).pipe(
+    }, input, { kind: selectedWindow.kind, max, handle: mentionOnly ? persona.botName : undefined, next: timeTruncated ? undefined : largerWindow(selectedWindow, max, anchor.value) }, maxChars, language, prior).pipe(
       Effect.map(reply => ({ ...reply, language, sources: sourceRefs(reply.sourcePositions ?? [], eligible),
         text: coverage && reply.text !== ui.refused && reply.text !== ui.askFailed ? `${coverage} ${reply.text}` : reply.text })),
       Effect.catch(() => Effect.succeed(botReply(ui.askFailed)))
@@ -323,19 +334,39 @@ export const runBot = Effect.fn("ChatSummarizer.run")(function*(driver: ChatDriv
   if (!Number.isSafeInteger(max) || max < 1 || max > MAX_MESSAGES || !Number.isSafeInteger(monthMax) || monthMax < 1 || monthMax > MAX_MESSAGES || !Number.isSafeInteger(maxChars) || maxChars < 3) {
     return yield* Effect.fail(new Error(`Message limits must be between 1 and ${MAX_MESSAGES}; transcript limit must be at least 3`))
   }
-  const jobs = yield* Queue.make<Job, Cause.Done>({ capacity: 32, strategy: "dropping" })
+  const mode = options.interactionMode ?? (botName && provider.planIntent ? "mention" : "legacy")
+  if (mode !== "mention" && mode !== "legacy") return yield* Effect.fail(new Error("Unknown interaction mode"))
+  const mentionOnly = mode === "mention"
+  if (mentionOnly && !botName) return yield* Effect.fail(new Error("Mention mode requires AI_BOT_NAME"))
+  const address = (text: string) => addressedText(botName, text, mentionOnly)
+  const jobs = yield* Queue.make<Job | AddressedJob, Cause.Done>({ capacity: 32, strategy: "dropping" })
   const seen = new Set<string>()
   const replies = new AskReplies()
   const feed = driver.run(message => {
-    if (message.historical || message.isDirect || (message.fromSelf ? message.selfOrigin !== "operator" : message.selfOrigin !== undefined)) return
+    if (message.historical !== false || message.isDirect !== false ||
+        !(message.fromSelf === false && message.selfOrigin === undefined || message.fromSelf === true && message.selfOrigin === "operator")) return
     const key = JSON.stringify([message.chatId, message.threadId, message.id])
     if (seen.has(key)) return
     const rawText = commandBody(message)
     const target = message.replyToId ? replies.lookup(message.chatId, message.threadId, message.replyToId) : undefined
+    const addressed = addressOf(botName, message, mentionOnly)
+    const enqueue = (job: Job | AddressedJob) => {
+      if (!Queue.offerUnsafe(jobs, job)) return
+      seen.add(key)
+      if (seen.size > 4096) seen.delete(seen.values().next().value!)
+    }
+    if (mentionOnly) {
+      if (addressed === undefined && (!target || rawText.startsWith("/"))) return
+      if (addressed !== undefined && !addressed.startsWith("/")) {
+        if (!addressed || addressed.length > MAX_QUESTION_CHARS) enqueue({ message, command: { kind: "usage" } })
+        else if (!asksBotIdentity(addressed, botName)) enqueue({ message, utterance: addressed, target })
+        return
+      }
+    }
     let independent = parseCommandText(rawText, max), command = independent, inheritWindow = false
     if (!command) {
       if (rawText.startsWith("/")) return
-      const addressed = addressedText(botName, rawText), text = addressed ?? rawText
+      const text = addressed ?? rawText
       if (addressed !== undefined && text.startsWith("/")) independent = command = parseCommandText(text, max) ?? { kind: "usage" }
       else if (isChatCommand(text)) return
       else if (!text || text.length > MAX_QUESTION_CHARS) {
@@ -354,13 +385,11 @@ export const runBot = Effect.fn("ChatSummarizer.run")(function*(driver: ChatDriv
     if ((command.kind === "general" || command.kind === "ask") && asksBotIdentity(command.question, botName)) return
     // Exact -1 never inherits transcript-derived text; an explicit count can reference either kind.
     const followup = command.kind === "ask" || (command.kind === "general" && target?.kind === "standalone") ? target : undefined
-    if (!Queue.offerUnsafe(jobs, { message, command, followup, inheritWindow, independent })) return
-    seen.add(key)
-    if (seen.size > 4096) seen.delete(seen.values().next().value!)
+    enqueue({ message, command, followup, inheritWindow, independent })
   }, (chat, thread, id) => replies.lookup(chat, thread, id) !== undefined,
-    botName ? text => addressedText(botName, text) !== undefined : undefined).pipe(Effect.tap(() => Queue.end(jobs)))
+    botName ? text => address(text) !== undefined : undefined).pipe(Effect.tap(() => Queue.end(jobs)))
 
-  const work = Stream.runForEach(Stream.fromQueue(jobs), (queued) => {
+  const handleCommand = (queued: Job) => {
     let job = queued
     if (queued.followup && !replies.confirmed(queued.followup)) {
       if (!queued.independent) return Effect.void
@@ -376,7 +405,7 @@ export const runBot = Effect.fn("ChatSummarizer.run")(function*(driver: ChatDriv
       ...(job.followup?.turns.map(t => t.authorSenderHash) ?? [])]) {
       const hash = canonicalHash(value); if (hash) privateTags.add(hash)
     }
-    return report(driver, provider, job, branch, max, monthMax, maxChars, fallback, privateTags, persona).pipe(
+    return report(driver, provider, job, branch, max, monthMax, maxChars, fallback, privateTags, persona, mentionOnly).pipe(
       Effect.catch(() => {
         const ui = replyText(fallback)
         return Effect.succeed(botReply(job.command.kind === "general" ? ui.generalFailed : job.command.kind === "ask" ? ui.askFailed : ui.summaryFailed))
@@ -398,10 +427,34 @@ export const runBot = Effect.fn("ChatSummarizer.run")(function*(driver: ChatDriv
           window: job.command.window, question: origin?.question ?? job.command.question, language,
           turns: appendTurn(branch?.turns ?? [], job.message, job.command.question, text, reply.sources ?? []),
           activity: reply.activity ?? origin?.activity })
-      }),
-      Effect.catch(() => Effect.logWarning("Could not deliver a chat summary reply"))
+      })
     )
+  }
+
+  const handleAddress = Effect.fnUntraced(function*(job: AddressedJob) {
+    const { message, utterance } = job
+    const language = job.target && replies.confirmed(job.target) ? job.target.language : questionLanguage(utterance, defaultLanguage)
+    const action = yield* addressedAction({ planner: provider, memory: options.memory, identity: driver.memoryIdentity && (r => driver.memoryIdentity!(r)) },
+      message, utterance, { language, botName }, max, maxChars).pipe(
+      Effect.catch(() => Effect.succeed({ kind: "reply" as const, text: mentionText(language).failed })))
+    if (action.kind === "reply") {
+      const sender = senderHashOf(message)
+      return yield* replies.send(driver, message, sender ? redactSenderHashes(action.text, h => h === sender) : action.text)
+    }
+    if (action.kind === "summary") return yield* handleCommand({ message, command: { kind: "summary", window: action.window } })
+    // Recheck after classification: an expired quote must not swallow an independently addressed request.
+    const target = job.target && replies.confirmed(job.target) ? job.target : undefined
+    if (action.kind === "chat") {
+      if (target && target.kind !== "standalone" && provider.planFollowUp && provider.verifyFollowUp) {
+        return yield* handleCommand({ message, command: { kind: "ask", question: utterance, window: target.window }, followup: target, inheritWindow: true, dialogueOnly: true })
+      }
+      return yield* handleCommand({ message, command: { kind: "general", question: utterance }, followup: target?.kind === "standalone" ? target : undefined })
+    }
+    const inherit = !action.explicitWindow && target && target.kind !== "standalone" ? target : undefined
+    return yield* handleCommand({ message, command: { kind: "ask", window: inherit?.window ?? action.window, question: utterance }, followup: target, inheritWindow: !!inherit })
   })
+  const work = Stream.runForEach(Stream.fromQueue(jobs), queued =>
+    ("utterance" in queued ? handleAddress(queued) : handleCommand(queued)).pipe(Effect.catch(() => Effect.logWarning("Could not deliver a chat reply"))))
   // Finite feeds drain on success. A disconnect error or interruption cancels both sides.
   yield* Effect.all([feed, work], { concurrency: 2, discard: true })
 })
