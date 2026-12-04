@@ -1,3 +1,4 @@
+import { intentFixture, chooseReport } from "./intent-fixtures.js"
 import { test } from "node:test"
 import assert from "node:assert/strict"
 import { Effect } from "effect"
@@ -5,7 +6,9 @@ import { activityIntent, activityReport, activityResult } from "../src/core/acti
 import { parseWindow } from "../src/core/windows.js"
 import { makeModelProvider, type ModelRequest } from "../src/core/model.js"
 import type { TopicInput } from "../src/core/activity-topics.js"
-import { runBot, type ChatDriver, type ChatMessage, type SummaryProvider, type HistoryQuery } from "../src/core/bot.js"
+import { type ChatDriver, type ChatMessage, type SummaryProvider, type HistoryQuery } from "../src/core/bot.js"
+
+const fx = intentFixture()
 
 const question = "Katılımcıların yüzdesel olarak aktiflik oranları nedir? Top list yapalım. Ve hangi katılımcı hangi konuya dahil olma eğiliminde bunu inceleyelim."
 const row = (id: number, speaker: string, text: string): ChatMessage => ({
@@ -94,17 +97,17 @@ test("counts never reach the model; optional themes need multiple examples from 
   assert.match(failed,/Private A: 1200/);assert.doesNotMatch(failed,/sensitive/)
 })
 
-test("one-week and 72h mixed /ask rank all eligible originals locally with zero provider calls", async () => {
+test("a selected group report ranks a week or 72h of originals without generating prose", async () => {
   const timestamp = Date.UTC(2025, 0, 10)
   const originals = Array.from({ length: 3000 }, (_, i) => ({ ...row(i, i % 2 ? "B" : "A", i % 2 ? "Orkestra provası bu akşam yapılacak." : "Maraton antrenmanı için koşu programı yaptık."), timestamp: timestamp - i - 1000 }))
   originals.push({ ...originals[0]!, id: "cmd", text: "@123 /ask 72h say", timestamp: timestamp - 2 }, { ...originals[1]!, id: "off", chatId: "other" }, { ...originals[2]!, id: "self", fromSelf: true })
   for (const window of ["72h", "1 week"]) {
-    const req = { ...row(9000, "C", `/ask ${window} ${question}`), timestamp, historical: false }
+    const req = { ...row(9000, "C", fx.ask(window, question)), timestamp, historical: false }
     let calls = 0, captured = "", query: HistoryQuery | undefined
     const driver: ChatDriver = { run: emit => Effect.sync(() => emit(req)), history: (_req, q) => Effect.sync(() => { query = q; return { complete: false, messages: originals } }), reply: (_, text) => Effect.sync(() => { captured = text }) }
     const trap = () => { calls++; return Effect.die("unexpected model call") }
-    const provider: SummaryProvider = { summarize: trap, answer: trap, selectEvidence: trap, verifyAnswer: trap }
-    await Effect.runPromise(runBot(driver, provider))
+    const provider: SummaryProvider = { windowReasoner: chooseReport, summarize: trap, answer: trap, selectEvidence: trap, verifyAnswer: trap }
+    await Effect.runPromise(fx.run(driver, provider))
     assert.equal(calls, 0); assert.match(captured, /3000 mesaj/); assert.match(captured, /A: 1500 \(%50\)/); assert.match(captured, /B: 1500 \(%50\)/)
     assert.match(captured, /orkestra provası/i); assert.doesNotMatch(captured, /eksik olabilir|karşılaştırılamayacak/)
     assert.equal(query?.limit, 20_001); assert.equal(query?.since, timestamp - (window === "72h" ? 72 : 168) * 3_600_000)

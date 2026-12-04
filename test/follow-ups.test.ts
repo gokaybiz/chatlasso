@@ -1,16 +1,19 @@
+import { intentFixture, chooseReport } from "./intent-fixtures.js"
 import { test } from "node:test"
 import assert from "node:assert/strict"
 import { Effect } from "effect"
 import { AskReplies } from "../src/core/ask-replies.js"
-import { runBot, type ChatDriver, type ChatMessage, type SummaryProvider } from "../src/core/bot.js"
+import { type ChatDriver, type ChatMessage, type SummaryProvider } from "../src/core/bot.js"
 import { makeModelProvider } from "../src/core/model.js"
+
+const fx = intentFixture()
 
 const latch = () => {
   let resolve!: () => void
   const promise = new Promise<void>(r => { resolve = r })
   return { promise, resolve }
 }
-const ask: ChatMessage = { chatId:"room", threadId:"room", id:"ask", timestamp:1000, speaker:"Peer", speakerKey:"peer-a", text:"/ask 2 Ayşe neden ayrıldı?", fromSelf:false, isDirect:false, mentionsSelf:false, historical:false }
+const ask: ChatMessage = { chatId:"room", threadId:"room", id:"ask", timestamp:1000, speaker:"Peer", speakerKey:"peer-a", text:fx.ask("2", "Ayşe neden ayrıldı?"), fromSelf:false, isDirect:false, mentionsSelf:false, historical:false }
 const quote = (id: string, changes: Partial<ChatMessage> = {}): ChatMessage => ({ ...ask, id, replyToId:"outbound", timestamp:2000, text:"Ayşe Demir", ...changes })
 
 test("a real clarification uses the original anchor, clarified speaker, previous prompt as context and new delivery target", {timeout: 3500}, async t => {
@@ -55,13 +58,13 @@ test("a real clarification uses the original anchor, clarified speaker, previous
     }
     found.push(x.question); return {found:true,language:"tr",answer:"Tatil için ayrıldım.",evidence:[{message:1,quote:"Tatil için ayrıldım."}]}
   }),verifyAnswer: x=>Effect.succeed(!!x.previousReply && x.evidence.length===1 && x.evidence[0]!.speaker==="Ayşe Demir" && !!x.dialogue)}
-  await Effect.runPromise(runBot(driver,provider),{signal:t.signal})
+  await Effect.runPromise(fx.run(driver,provider),{signal:t.signal})
   assert.deepEqual(replies,["ask","follow","another-peer","pronoun"]); assert.equal(found.length,3); assert.equal(reads.length,4); assert.ok(reads.every(r=>r===ask))
 })
 
 test("bounded semantic hook handles an arbitrary native reaction and rejects unsupported identity claims", {timeout: 5000}, async t => {
   for (const unsupported of [false, true]) {
-    const root = { ...ask, text:"/ask 3 Who sent the most messages?" }, done = latch(), sent:string[] = [], operations:string[] = [], inputs:string[] = []
+    const root = { ...ask, text:fx.ask("3", "Who sent the most messages?") }, done = latch(), sent:string[] = [], operations:string[] = [], inputs:string[] = []
     let push:(m:ChatMessage)=>void = () => {}
     const provider = makeModelProvider(() => Effect.die("default five-operation hook must not run"), { generateFollowUpText: request => Effect.sync(() => {
       operations.push(request.operation); inputs.push(request.input)
@@ -92,7 +95,7 @@ test("bounded semantic hook handles an arbitrary native reaction and rejects uns
         else done.resolve()
       })
     }
-    await Effect.runPromise(runBot(driver, provider), { signal:AbortSignal.timeout(3500) })
+    await Effect.runPromise(fx.run(driver, { ...provider, windowReasoner: chooseReport }), { signal:AbortSignal.timeout(3500) })
     assert.deepEqual(operations, ["planFollowUp", "verifyFollowUp"])
     assert.ok(inputs.every(input => input.length <= 60_000), "planner/verifier JSON stays within maxTranscriptChars")
     assert.ok(inputs.every(input => !/speakerKey|source-a|source-b|source-c|native-report|chatId|threadId/.test(input)))
@@ -110,12 +113,12 @@ test("quoting bot notices, non-grounded replies or another member never starts a
     {name:"unconfirmed",service:{answer:()=>Effect.succeed({...miss,found:true,answer:"a guess"})}},
     {name:"not found with a suggested new command",service:{answer:()=>Effect.succeed(miss)}},
     {name:"smaller window required",service:{answer:()=>Effect.die("oversized record")},budget:20},
-    {name:"empty ranking",command:"/ask 2 Who sent the most messages?",messages:[]},
-    {name:"help",command:"/help"}, {name:"usage",command:"/ask 0 why?"}, {name:"summary",command:"/summarize 2"},
-    {name:"standalone answer",command:"/ask -1 5*5=?",service:{answerGeneral:()=>Effect.succeed({status:"answered",answer:"25"})}}
+    {name:"empty ranking",command:fx.ask("2", "Who sent the most messages?"),messages:[]},
+    {name:"help",command:"@Gokai"}, {name:"usage",command:fx.ask("0", "why?")}, {name:"summary",command:fx.summary("2")},
+    {name:"standalone answer",command:fx.chat("5*5=?"),service:{answerGeneral:()=>Effect.succeed({status:"answered",answer:"25"})}}
   ]
   for (const {name,command,service,messages,budget} of cases) {
-    const root = {...ask, text:command ?? "/ask 2 What happened?"}, done = latch(), sent:string[]=[]
+    const root = {...ask, text:command ?? fx.ask("2", "What happened?")}, done = latch(), sent:string[]=[]
     let push:(m:ChatMessage)=>void = ()=>{}, tracked:((chat:string,thread:string,id:string)=>boolean)|undefined, extraReads=0
     const driver:ChatDriver = {
       run:(emit,lookup)=>Effect.promise(async()=>{push=emit;tracked=lookup;emit(root);await done.promise}),
@@ -127,17 +130,17 @@ test("quoting bot notices, non-grounded replies or another member never starts a
         push(quote("native-reply-to-notice"));push(quote("native-reply-to-member",{replyToId:row.id}));done.resolve()
       })
     }
-    await Effect.runPromise(runBot(driver,{...base,...service},{maxTranscriptChars:budget}),{signal:t.signal})
+    await Effect.runPromise(fx.run(driver,{...base,...service},{maxTranscriptChars:budget}),{signal:t.signal})
     assert.deepEqual(sent,[root.id],name);assert.equal(extraReads,0,name)
   }
 })
 
 test("a request to narrow the evidence *is* a follow-up question even without a question mark", async () => {
-  const root = {...ask,text:"/ask 8 What happened?"}, messages = Array.from({length:8},(_,i)=>({...ask,id:String(i),timestamp:i,text:"x".repeat(130)}))
+  const root = {...ask,text:fx.ask("8", "What happened?")}, messages = Array.from({length:8},(_,i)=>({...ask,id:String(i),timestamp:i,text:"x".repeat(130)}))
   let eligible=false, reply=""
   const driver:ChatDriver = {run:emit=>Effect.sync(()=>emit(root)),history:()=>Effect.succeed({complete:true,messages}),
     reply:(_,text,register)=>Effect.sync(()=>{reply=text; eligible=!!register;register?.("narrow")})}
-  await Effect.runPromise(runBot(driver,{summarize:()=>Effect.die("unexpected"),answer:()=>Effect.die("too many candidates"),
+  await Effect.runPromise(fx.run(driver,{summarize:()=>Effect.die("unexpected"),answer:()=>Effect.die("too many candidates"),
     selectEvidence:x=>Effect.succeed({refused:false,messages:x.messages.map((_,i)=>i+1)})},{maxTranscriptChars:600}))
   assert.match(reply,/Ask about a more specific/);assert.equal(eligible,true)
 })
@@ -162,10 +165,10 @@ test("a synchronous native reply queued before a failed send is revoked; explici
     reply: (req, _, register) => Effect.gen(function*(){
       replies.push(req.id)
       if(req !== ask) return
-      register!("outbound");push(quote("before-failure"));push(quote("help",{text:"/help"}));done.resolve()
+      register!("outbound");push(quote("before-failure"));push(quote("help",{text:"@Gokai"}));done.resolve()
       return yield* Effect.fail(new Error("synthetic acknowledgement failure"))
     })
   }
-  await Effect.runPromise(runBot(driver,{summarize:()=>Effect.die("unused"),answer:()=>Effect.succeed({found:true,language:"en",answer:"It was Friday.",evidence:[{message:1,quote:"It was Friday."}]})}),{signal:t.signal})
+  await Effect.runPromise(fx.run(driver,{summarize:()=>Effect.die("unused"),answer:()=>Effect.succeed({found:true,language:"en",answer:"It was Friday.",evidence:[{message:1,quote:"It was Friday."}]})}),{signal:t.signal})
   assert.deepEqual(reads,[ask]);assert.deepEqual(replies,["ask","help"])
 })

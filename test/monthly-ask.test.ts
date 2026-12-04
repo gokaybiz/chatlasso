@@ -1,15 +1,18 @@
+import { intentFixture } from "./intent-fixtures.js"
 import { test } from "node:test"
 import assert from "node:assert/strict"
 import { Effect } from "effect"
-import { runBot, type AnswerVerification, type ChatDriver, type ChatMessage, type ExampleAnswerInput } from "../src/core/bot.js"
+import { type AnswerVerification, type ChatDriver, type ChatMessage, type ExampleAnswerInput } from "../src/core/bot.js"
 import { makeModelProvider } from "../src/core/model.js"
 import type { TranscriptRecord } from "../src/core/questions.js"
+
+const fx = intentFixture()
 
 const end = Date.UTC(2026, 2, 31, 12), since = Date.UTC(2026, 1, 28, 12), count = 600, budget = 8_000
 const msg = (id: string, timestamp: number, speaker: string, text: string, extra?: Partial<ChatMessage>): ChatMessage => ({
   chatId: "club", threadId: "rehearsal", id, timestamp, speaker, text, fromSelf: false, isDirect: false, historical: true, mentionsSelf: false, ...extra
 })
-const root = msg("root", end, "Mina", "/ask 1 month Gruptaki bütün şakaların kesin bir sıralamasını verir misin?", { historical: false })
+const root = msg("root", end, "Mina", fx.ask("1 month", "Gruptaki bütün şakaların kesin bir sıralamasını verir misin?"), { historical: false })
 const relax = msg("relax", end + 86_400_000, "Mina", "Kesin sıralama şart değil. Gördüklerinden birkaç örnek yeter.", { historical: false, replyToId: "sent-root" })
 const revisit = msg("revisit", end + 86_401_000, "Mina", "O konuşmada hangi sözü kim söyledi?", { historical: false, replyToId: "sent-relax" })
 const originals = Array.from({ length: count }, (_, i) => i % 2 === 0
@@ -79,7 +82,7 @@ test("a native reply accepting examples keeps the month, then a citation-only fo
         answer: null, focus: null, top: null, topics: null } })
     })
   })
-  await Effect.runPromise(runBot(driver, provider, { defaultLanguage: "tr", mood: "playful", maxTranscriptChars: budget }), { signal: t.signal })
+  await Effect.runPromise(fx.run(driver, provider, { defaultLanguage: "tr", mood: "playful", maxTranscriptChars: budget }), { signal: t.signal })
   assert.deepEqual(reads, ["root", "root", "root"]); assert.deepEqual(scans, [count, count, 0]); assert.equal(finalCalls, 3)
   assert.deepEqual(reviews.map(r => r.exampleScope), [{ scanned: count, candidates: count }, undefined])
   assert.doesNotMatch(sent[0]!, /bulamadım|metronom|\/ask 2 months/)

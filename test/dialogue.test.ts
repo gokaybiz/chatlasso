@@ -1,11 +1,14 @@
+import { intentFixture, chooseReport } from "./intent-fixtures.js"
 import { test } from "node:test"
 import assert from "node:assert/strict"
 import { Effect } from "effect"
-import { runBot, type ChatDriver, type ChatMessage, type DialogueContext, type SummaryProvider } from "../src/core/bot.js"
+import { type ChatDriver, type ChatMessage, type DialogueContext, type SummaryProvider } from "../src/core/bot.js"
 import { makeChatDriver } from "../src/core/driver.js"
 import { makeModelProvider } from "../src/core/model.js"
 import type { TranscriptRecord } from "../src/core/questions.js"
 import { replyText } from "../src/core/reply-text.js"
+
+const fx = intentFixture()
 
 const member = (id: string, text: string, key: string | null, timestamp = 2000): ChatMessage => ({
   chatId: "club", threadId: "practice", id, text, speaker: "Robin", speakerKey: key, timestamp, historical: false,
@@ -33,7 +36,7 @@ async function play(root: ChatMessage, turns: readonly ChatMessage[], rows: (rea
       if (sent.size === 1 + turns.length) finish()
     }) }
   })
-  await Effect.runPromise(runBot(driver, provider, { maxTranscriptChars: budget }), { signal: AbortSignal.timeout(6000) })
+  await Effect.runPromise(fx.run(driver, provider, { maxTranscriptChars: budget }), { signal: AbortSignal.timeout(6000) })
   return { sent, anchors }
 }
 
@@ -42,7 +45,7 @@ test("branch dialogue reaches selection, answering and verification; ‘that’ 
   const firstPerson = "What did I say about the tram?", unsupported = "Did I promise to pay for everyone?", budget = 4700
   const orange = "The orange rehearsal is on Tuesday.", violet = "The violet rehearsal is on Thursday."
   const own = "I can take the tram on Friday.", theirs = "I will take the tram on Monday."
-  const root = member("root", "/ask 90 " + q, photo, 1000)
+  const root = member("root", fx.ask("90", q), photo, 1000)
   const rows = Array.from({ length: 90 }, (_, i) => member("original:" + i, `The cupboard next to the rehearsal room has spare sheet music and a folding chair. ${i}`, null, i + 1))
   rows[2] = { ...rows[2]!, text: orange }; rows[70] = { ...rows[70]!, text: violet, speaker: "Jules" }
   rows[48] = { ...rows[48]!, text: own, speakerKey: actor }; rows[50] = { ...rows[50]!, text: theirs, speakerKey: photo }
@@ -92,7 +95,7 @@ test("branch dialogue reaches selection, answering and verification; ‘that’ 
 })
 
 test("first-person continuations use sender attribution, never copied display names as identity proof", async () => {
-  const root = { ...member("root", "/ask 2 What did Robin say?", photo, 1000), senderHash:"1111aaaa" }
+  const root = { ...member("root", fx.ask("2", "What did Robin say?"), photo, 1000), senderHash:"1111aaaa" }
   const rows = [ { ...member("a", "I am taking the bus to the new building.", actor, 1), speaker:"Robin Hill", senderHash:"2222bbbb" },
     { ...member("b", "I will be walking to the rehearsal tomorrow.", photo, 2), speaker:"Robin Moss", senderHash:"1111aaaa" } ]
   const turns = [{ ...follow("known", "I meant me", actor, "root"), senderHash:"2222bbbb" }, { ...follow("unknown", "Me", null, "root"), speaker:"Robin Hill" }]
@@ -111,7 +114,7 @@ test("first-person continuations use sender attribution, never copied display na
   assert.match(sent.get("known")!.text, /taking the bus/)
   assert.notEqual(sent.get("unknown")!.text, sent.get("root")!.text); assert.doesNotMatch(sent.get("unknown")!.text, /Robin Hill.*Robin Moss/)
 
-  const named = { ...root, text:"/ask 2 What did Robin Hill say?" }
+  const named = { ...root, text:fx.ask("2", "What did Robin Hill say?") }
   const stranger = { ...follow("stranger", "Me?", null, named.id), speaker:"Robin Hill" }
   const second = await play(named, [stranger], () => rows, { summarize:noSummary, answer: input => Effect.sync(() => {
     if (input.dialogue) return { found:false, language:"en", answer:"", evidence:[] }
@@ -121,7 +124,7 @@ test("first-person continuations use sender attribution, never copied display na
 })
 
 test("an unresolved name choice does not veto an unrelated new question in the same window", async () => {
-  const root = member("root", "/ask 2 What did Robin say?", actor, 1000)
+  const root = member("root", fx.ask("2", "What did Robin say?"), actor, 1000)
   const rows = [{ ...member("a", "The piano lesson starts at six in the evening.", photo, 1), speaker:"Robin Hill" },
     { ...member("b", "I have a copy of the sheet music with me.", actor, 2), speaker:"Robin Moss" }]
   const turn = follow("change", "When does the piano lesson start?", actor, "root")
@@ -133,7 +136,7 @@ test("an unresolved name choice does not veto an unrelated new question in the s
 })
 
 test("an answer reference needs all of its actual cited originals, not text matches or stale positions", async () => {
-  const root = member("root", "/ask 6 What was decided?", actor, 1000), turn = follow("ref", "Who said that?", photo, root.id)
+  const root = member("root", fx.ask("6", "What was decided?"), actor, 1000), turn = follow("ref", "Who said that?", photo, root.id)
   const a = member("a", "We chose the library.", actor, 10), b = member("b", "I booked the room.", photo, 11)
   for (const change of [{ id: "copy" }, { text: "I cancelled the room." }, { speakerKey: actor }, { timestamp: 15 }, { threadId: "elsewhere" }, { replyToId: "other" }]) {
     let answers = 0, verifies = 0
@@ -156,7 +159,7 @@ test("an answer reference needs all of its actual cited originals, not text matc
 })
 
 test("reuse after a context-only turn binds nearest prior citations or fails closed without scanning", async () => {
-  const root = member("root", "/ask 6 What was decided?", actor, 1000)
+  const root = member("root", fx.ask("6", "What was decided?"), actor, 1000)
   const a = member("a", "We chose the library.", photo, 10), b = member("b", "I booked the room.", photo, 11)
   const turns = [follow("context", "🪶", actor, "root"), follow("reuse", "📎", actor, "context")]
   for (const mutate of [false, true]) {
@@ -188,14 +191,14 @@ test("reuse after a context-only turn binds nearest prior citations or fails clo
 })
 
 test("semantic context replies are checked against displayed report facts; copied names do not prove identity", async () => {
-  const root = member("root", "/ask 72h Katılımcıların yüzdesel aktiflik oranları nedir?", actor, 1000)
+  const root = member("root", fx.ask("72h", "Katılımcıların yüzdesel aktiflik oranları nedir?"), actor, 1000)
   const rows = Array.from({ length: 60 }, (_, i) => ({
     ...member(String(i), `Synthetic meeting note ${i}.`, i < 30 ? photo : i < 50 ? actor : "key:unnamed", i + 1),
     speaker: i < 30 ? "Ada" : i < 50 ? "rana_OS" : "Participant [aabbccdd]", speakerName: i < 30 ? "Ada" : i < 50 ? "rana_OS" : null
   }))
   const turns = [follow("self", "🌀", actor, "root"), follow("who", "another novel phrase", photo, "root"),
     { ...follow("copied-label", "same arbitrary comment", null, "root"), speaker: "rana_OS" }]
-  const provider: SummaryProvider = { summarize:noSummary, planFollowUp: input => Effect.succeed({ kind:"context", answer:"This displayed report contains computed participation counts." }),
+  const provider: SummaryProvider = { windowReasoner: chooseReport, summarize:noSummary, planFollowUp: input => Effect.succeed({ kind:"context", answer:"This displayed report contains computed participation counts." }),
     verifyFollowUp: input => Effect.succeed(input.dialogue.currentRequester !== "rana_OS") }
   const { sent, anchors } = await play(root, turns, () => rows, provider)
   assert.deepEqual(anchors, ["root"], "supported report context does not trigger a transcript scan")
@@ -205,29 +208,29 @@ test("semantic context replies are checked against displayed report facts; copie
 })
 
 test("malformed plugin plans fail safely and a truthy non-boolean verifier cannot certify context", async () => {
-  const root = member("root", "/ask 3 Who sent the most messages?", actor, 1000)
+  const root = member("root", fx.ask("3", "Who sent the most messages?"), actor, 1000)
   const rows = [{ ...member("source", "Synthetic report evidence.", actor, 1), speakerName:"Reader" }]
   const malformed = await play(root, [follow("bad-plan", "🪐", photo, "root")], () => rows, {
-    summarize:noSummary, planFollowUp:() => Effect.succeed({ kind:"context", answer:42 } as never),
+    windowReasoner: chooseReport, summarize:noSummary, planFollowUp:() => Effect.succeed({ kind:"context", answer:42 } as never),
     answer:() => Effect.succeed({ found:false, language:"en", answer:"", evidence:[] })
   })
   assert.doesNotMatch(malformed.sent.get("bad-plan")!.text, /42|context/)
 
   const truthy = await play(root, [follow("bad-verdict", "🪐", photo, "root")], () => rows, {
-    summarize:noSummary, planFollowUp:() => Effect.succeed({ kind:"context", answer:"An unchecked assertion." }),
+    windowReasoner: chooseReport, summarize:noSummary, planFollowUp:() => Effect.succeed({ kind:"context", answer:"An unchecked assertion." }),
     verifyFollowUp:() => Effect.succeed("yes" as never)
   })
   assert.doesNotMatch(truthy.sent.get("bad-verdict")!.text, /unchecked assertion/)
 })
 
 test("a semantic refinement can focus displayed context, while a new fact returns to the original scoped search", async () => {
-  const root = member("root", "/ask 3 Who sent the most messages?", actor, 1000)
+  const root = member("root", fx.ask("3", "Who sent the most messages?"), actor, 1000)
   const rows = [member("a", "The venue has a piano.", photo, 1), member("b", "I booked Studio North.", actor, 2), member("c", "There is a bus every hour.", photo, 3)]
     .map(m => ({ ...m, speaker: "Participant", speakerName: null }))
   const turns = [follow("which", "arbitrary clarification", actor, "root"), follow("two", "second", actor, "which"),
     follow("venue", "new factual claim", photo, "two")]
   let verified = false
-  const provider: SummaryProvider = { summarize:noSummary,
+  const provider: SummaryProvider = { windowReasoner: chooseReport, summarize:noSummary,
     planFollowUp: input => Effect.succeed(input.latestUtterance === "new factual claim"
       ? { kind:"search", question:"What did the second unnamed participant say about the venue?" }
       : { kind:"context", answer:"This refers to displayed row two.", focus:2 }),
@@ -244,7 +247,7 @@ test("a semantic refinement can focus displayed context, while a new fact return
 })
 
 test("identical comments on sibling replies keep their own requester, row focus and computed share; a refinement recounts the root window", async () => {
-  const root = member("root", "/ask 6 Who sent the most messages?", actor, 1000)
+  const root = member("root", fx.ask("6", "Who sent the most messages?"), actor, 1000)
   const rows = [photo, photo, photo, actor, actor, "third"].map((key, i) => ({
     ...member(String(i), "Gösteri için perşembe günü birlikte prova yapacağız.", key, i + 1), speakerName: key === "third" ? null : "Robin"
   }))
@@ -252,7 +255,7 @@ test("identical comments on sibling replies keep their own requester, row focus 
   const turns = [follow("a", reaction, actor, "root"), follow("b", reaction, photo, "root"),
     follow("aa", sibling, null, "a"), follow("bb", sibling, null, "b"), follow("fewer", "上の二人だけでいい。", photo, "bb")]
   const readRows = new Set<number>()
-  const { sent, anchors } = await play(root, turns, () => rows, { summarize: noSummary,
+  const { sent, anchors } = await play(root, turns, () => rows, { windowReasoner: chooseReport, summarize: noSummary,
     planFollowUp: (input, language) => Effect.sync(() => {
       assert.equal(language?.language, "tr"); const report = input.dialogue.activity!
       if (input.dialogue.turns.length === 3) return { kind:"activity" as const, top:2, topics:false }
@@ -273,11 +276,11 @@ test("identical comments on sibling replies keep their own requester, row focus 
 })
 
 test("context-only public turns remove the exact requester, author and report hashes before the next model input", async () => {
-  const root = { ...member("root","/ask 6 Who sent the most messages?",actor,1000), senderHash:"1234abcd" }
+  const root = { ...member("root",fx.ask("6", "Who sent the most messages?"),actor,1000), senderHash:"1234abcd" }
   const r = { ...member("row","Synthetic choir rehearsal.",photo,1), senderHash:"cdef1234" }
   const turn = { ...follow("one","🪺",actor,"root"), senderHash:"5678abcd" }
   const followup = { ...follow("two","🕊️",actor,"one"), senderHash:"8899bcde" }
-  const { sent, anchors } = await play(root,[turn,followup],()=>[r],{summarize:noSummary,
+  const { sent, anchors } = await play(root,[turn,followup],()=>[r],{windowReasoner: chooseReport, summarize:noSummary,
     planFollowUp:input=>Effect.sync(()=>{
       if(input.dialogue.turns.length === 2) assert.doesNotMatch(input.dialogue.turns[1]!.reply,/1234abcd|cdef1234|5678abcd/i)
       assert.equal(input.dialogue.activity?.rows[0]?.senderHash, "cdef1234"); assert.equal(input.dialogue.turns[0]?.authorSenderHash,"1234abcd")
@@ -287,7 +290,7 @@ test("context-only public turns remove the exact requester, author and report ha
 })
 
 test("a terse reply to an ordinary grounded answer inherits the group language and cannot exceed its verification budget", async () => {
-  const root = member("root", "/ask 1 When do they meet?", actor, 1000)
+  const root = member("root", fx.ask("1", "When do they meet?"), actor, 1000)
   const source = member("source", "Yarın sabah kütüphanede görüşülecek.", photo, 1)
   const turn = follow("reaction", "🪁", photo, "root"), budget = 550
   let plans = 0, verifies = 0
@@ -303,7 +306,7 @@ test("a terse reply to an ordinary grounded answer inherits the group language a
 })
 
 test("a bounded branch retains the latest question even when it consumes the whole question limit", async () => {
-  const root = member("root", "/ask 1 Why did we choose this room?", actor, 1000), source = member("original", "It has a piano.", photo, 10)
+  const root = member("root", fx.ask("1", "Why did we choose this room?"), actor, 1000), source = member("original", "It has a piano.", photo, 10)
   const latest = "X".repeat(1976) + " Please explain the end."; assert.equal(latest.length, 2000)
   const turns = Array.from({ length: 6 }, (_, i) => follow(String(i), i === 5 ? latest : `Round ${i} ` + "detail ".repeat(90), actor, i ? String(i - 1) : "root"))
   let checked = false

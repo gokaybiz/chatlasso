@@ -1,6 +1,14 @@
 import { Effect } from "effect"
 import { runBot, type BotOptions, type ChatDriver, type SummaryProvider } from "../src/core/bot.js"
+import type { WindowReasoner } from "../src/core/window-reasoning.js"
 import type { IntentPlan } from "../src/core/intent.js"
+
+/** A scripted window planner can choose a local report when offered, otherwise search passages. */
+export const chooseReport: WindowReasoner = {
+  plan: frame => Effect.succeed(frame.groupReport ? "groupReport" : "passages"),
+  write: () => Effect.die("unexpected report synthesis"),
+  check: () => Effect.die("unexpected report synthesis check")
+}
 
 /** Test data, not a router: the case supplies the operation separately from its natural-language input. */
 export function intentFixture(botName = "Gokai") {

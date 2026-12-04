@@ -1,16 +1,19 @@
+import { intentFixture } from "./intent-fixtures.js"
 import { test } from "node:test"
 import assert from "node:assert/strict"
 import { Effect } from "effect"
-import { runBot, type ChatMessage, type SummaryProvider } from "../src/core/bot.js"
+import { type ChatMessage, type SummaryProvider } from "../src/core/bot.js"
 import { makeModelProvider } from "../src/core/model.js"
 import { answerQuestion, type TranscriptRecord } from "../src/core/questions.js"
 import { batchStarts, evidenceRecords, questionWireInput } from "../src/core/question-context.js"
+
+const fx = intentFixture()
 
 const row = (n: number, text: string, extra?: Partial<ChatMessage>): ChatMessage => ({ chatId: "club", threadId: "book", id: `native-${n}`,
   timestamp: n + 1, speaker: "Reader", text, fromSelf: false, isDirect: false, mentionsSelf: false, historical: true, ...extra })
 const ask = async (rows: ChatMessage[], command: string, provider: SummaryProvider) => {
   const replies: string[] = []
-  await Effect.runPromise(runBot({ run: emit => Effect.sync(() => emit(row(1000, command, { historical: false }))),
+  await Effect.runPromise(fx.run({ run: emit => Effect.sync(() => emit(row(1000, command, { historical: false }))),
     history: () => Effect.succeed({ messages: rows, complete: true }), reply: (_, text) => Effect.sync(() => { replies.push(text) }) }, provider))
   assert.equal(replies.length, 1); return replies[0]!
 }
@@ -22,7 +25,7 @@ test("a late third-party account reaches the answer even if selection only finds
   const answer = "According to the librarian, the new venue was too far for Meral to walk."
   for (const selectEvent of [false, true]) {
     let scanned = 0, batches = 0, verified = 0
-    const result = await ask(rows, "/ask 900 Why did Meral switch clubs?", makeModelProvider(op => Effect.sync(() => {
+    const result = await ask(rows, fx.ask("900", "Why did Meral switch clubs?"), makeModelProvider(op => Effect.sync(() => {
       const d = JSON.parse(op.input)
       assert.equal(d.participantHints, undefined); assert.equal(op.input.includes("native-"), false)
       assert.ok(op.input.length <= 60_000, "wire input budget including local labels")
@@ -50,7 +53,7 @@ test("reply metadata cannot pull excluded originals into a count window", async 
     row(3, "a DM", { isDirect: true }), row(4, "bot response", { fromSelf: true }), row(5, "/help")]
   const references = [...[0, 1, 2, 3, 4, 5, 12, 14].map((target, i) => row(6 + i, `reply ${i}`, { replyToId: `native-${target}` })), row(14, "later")]
   let calls = 0
-  await ask([...excluded, ...references], `/ask ${references.length} What happened?`, {
+  await ask([...excluded, ...references], fx.ask(String(references.length), "What happened?"), {
     summarize: () => Effect.die("unexpected"), answer: input => Effect.sync(() => {
       calls++; assert.deepEqual(input.messages.map(m => m.text), references.map(r => r.text))
       assert.equal(input.messages.some(m => m.replyToPosition !== undefined || m.sourcePosition !== undefined), false)

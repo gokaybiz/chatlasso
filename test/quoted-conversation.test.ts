@@ -1,14 +1,17 @@
+import { intentFixture } from "./intent-fixtures.js"
 import { test } from "node:test"
 import assert from "node:assert/strict"
 import { Effect } from "effect"
-import { runBot, type ChatDriver, type ChatMessage, type SummaryProvider } from "../src/core/bot.js"
+import { type ChatDriver, type ChatMessage, type SummaryProvider } from "../src/core/bot.js"
+
+const fx = intentFixture()
 
 const message = (id: string, text: string, replyToId?: string): ChatMessage => ({ chatId: "room", threadId: "thread", id, replyToId,
   timestamp: Date.UTC(2025, 0, 1) + Number(id), speaker: "Private Person", speakerKey: "private-account-id", senderHash: "5ea1babe",
   text, fromSelf: false, isDirect: false, mentionsSelf: false, historical: false })
 
-test("verified standalone quotes chain through /ask -1 and positive-window contextual revisions without private identity", async () => {
-  const requests = [message("1", "/ask -1 Plan a picnic"), message("2", "/ask -1 Make it cheaper", "bot-1"), message("3", "/ask 5 Make this version rainproof", "bot-2")]
+test("verified standalone quotes chain through natural chat and scoped contextual revisions without private identity", async () => {
+  const requests = [message("1", fx.chat("Plan a picnic")), message("2", fx.chat("Make it cheaper"), "bot-1"), message("3", fx.ask("5", "Make this version rainproof"), "bot-2")]
   const inputs: unknown[] = [], verifications: unknown[] = [], replies: string[] = []
   let history = 0, sent = 0
   const provider: SummaryProvider = {
@@ -25,7 +28,7 @@ test("verified standalone quotes chain through /ask -1 and positive-window conte
     history: () => Effect.sync(() => { history++; return { complete: true, messages: [] } }),
     reply: (_request, text, delivered) => Effect.sync(() => { replies.push(text); delivered?.(`bot-${++sent}`) })
   }
-  await Effect.runPromise(runBot(driver, provider))
+  await Effect.runPromise(fx.run(driver, provider))
   assert.deepEqual(replies, ["Picnic plan: bring sandwiches.", "Revision 1: Make it cheaper", "Revision 2: Make this version rainproof"])
   assert.equal(history, 0)
   assert.equal(inputs.length, 2)
@@ -41,7 +44,7 @@ test("verified standalone quotes chain through /ask -1 and positive-window conte
 
 test("switching from a draft to a factual question searches the new window and binds ‘I’ only to actual originals", async () => {
   const fact = "I suggested the garden venue.", decoy = "I suggested the river venue.", q = "Which venue did I suggest?"
-  const root = message("1", "/ask -1 Plan a picnic"), current = message("2", "/ask 5 " + q, "bot-1")
+  const root = message("1", fx.chat("Plan a picnic")), current = message("2", fx.ask("5", q), "bot-1")
   let historyAnchor = "", historyLimit = 0, emit!: (m: ChatMessage) => void, finish!: () => void
   const replies: string[] = [], done = new Promise<void>(r => { finish = r })
   const provider: SummaryProvider = {
@@ -71,13 +74,13 @@ test("switching from a draft to a factual question searches the new window and b
       if (req === root) emit(current); else finish()
     })
   }
-  await Effect.runPromise(runBot(driver, provider))
+  await Effect.runPromise(fx.run(driver, provider))
   assert.equal(historyAnchor, "2"); assert.equal(historyLimit, 5)
   assert.equal(replies.length, 2); assert.match(replies[1]!, /You suggested the garden venue/); assert.doesNotMatch(replies[1]!, /river|invented/)
 })
 
 test("a failed semantic verifier does not publish an unverified standalone revision", async () => {
-  const requests = [message("1", "/ask -1 Plan a picnic"), message("2", "/ask -1 Make it cheaper", "bot-1")]
+  const requests = [message("1", fx.chat("Plan a picnic")), message("2", fx.chat("Make it cheaper"), "bot-1")]
   const replies: string[] = []
   let sent = 0
   const provider: SummaryProvider = {
@@ -87,14 +90,14 @@ test("a failed semantic verifier does not publish an unverified standalone revis
   }
   const driver: ChatDriver = { run: emit => Effect.gen(function* () { for (const request of requests) { emit(request); yield* Effect.sleep("30 millis") } }), history: () => Effect.die("unexpected archive read"),
     reply: (_request, text, delivered) => Effect.sync(() => { replies.push(text); delivered?.(`bot-${++sent}`) }) }
-  await Effect.runPromise(runBot(driver, provider))
+  await Effect.runPromise(fx.run(driver, provider))
   assert.equal(replies[0], "Picnic plan.")
   assert.notEqual(replies[1], "unverified revision")
 })
 
-test("after a quoted search, the next plain reply uses its new grounded window; -1 cleanly detaches from it", async () => {
-  const cmds = ["/ask -1 Draw a boat", "/ask 5 What venue did the group pick?", "Which original says so?",
-    "Gokai, /ask 2 Where are we meeting now?", "Repeat the evidence", "/ask -1 Create a fresh painting", "Gokai, /ask -1 Revise the painting"]
+test("after a quoted search, the next plain reply uses its new grounded window; a fresh addressed chat does not inherit it", async () => {
+  const cmds = [fx.chat("Draw a boat"), fx.ask("5", "What venue did the group pick?"), "Which original says so?",
+    fx.ask("2", "Where are we meeting now?"), "Repeat the evidence", fx.chat("Create a fresh painting"), fx.chat("Revise the painting")]
   const roomFact = "The group booked Birch Studio.", searches: [string,number][] = [], deliveries: string[] = [], fresh: string[] = []
   let push!: (r: ChatMessage) => void, finish!: () => void
   const done = new Promise<void>(r => { finish = r })
@@ -103,7 +106,7 @@ test("after a quoted search, the next plain reply uses its new grounded window; 
     history: (anchor,q) => Effect.sync(() => { searches.push([anchor.id,q.limit]); return {complete:true,messages:[message("0",roomFact)]} }),
     reply: (req,text,register) => Effect.sync(() => {
       const i = deliveries.length; deliveries.push(text); const id="bot-"+req.id; register?.(id)
-      if (i+1<cmds.length) push(message(String(11+i),cmds[i+1]!,id)); else finish()
+      if (i+1<cmds.length) push(message(String(11+i),cmds[i+1]!,i === 4 ? undefined : id)); else finish()
     })
   }
   const provider: SummaryProvider = { summarize: () => Effect.die("not a summary"),
@@ -125,7 +128,7 @@ test("after a quoted search, the next plain reply uses its new grounded window; 
     answer: () => Effect.succeed({found:true,language:"en",answer:roomFact,evidence:[{message:1,quote:roomFact}]}),
     verifyAnswer: () => Effect.succeed(true)
   }
-  await Effect.runPromise(runBot(driver,provider,{botName:"Gokai"}))
+  await Effect.runPromise(fx.run(driver,provider,{botName:"Gokai"}))
   assert.deepEqual(searches,[["11",5],["11",5],["13",2],["13",2]])
   assert.deepEqual(fresh,["Draw a boat","Create a fresh painting"])
   assert.equal(deliveries.length,7);assert.match(deliveries[6]!,/silver frame/)

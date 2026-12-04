@@ -1,3 +1,4 @@
+import { intentFixture } from "./intent-fixtures.js"
 import { test } from "node:test"
 import assert from "node:assert/strict"
 import { mkdtemp, writeFile, readFile, access, chmod, rm, watch } from "node:fs/promises"
@@ -7,8 +8,10 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { Effect } from "effect"
 import { makeCodexProvider } from "../src/adapters/llms/codex.js"
-import { runBot, type ChatDriver, type ChatMessage } from "../src/core/bot.js"
+import { type ChatDriver, type ChatMessage } from "../src/core/bot.js"
 import type { SummaryReport } from "../src/core/report.js"
+
+const fx = intentFixture()
 
 const bundledCatalog = { models: [
   { slug: "gpt-6-luna", model: "preserved-model", default_service_tier: "priority", context_window: 272000,
@@ -23,7 +26,7 @@ const fixturePrelude = (version = "codex-cli 0.169.0", catalog: unknown = bundle
 const fakeCli = async (result: string, version?: string, catalog?: unknown) => {
   const dir = await mkdtemp(join(tmpdir(), "fake-codex-"))
   const script = join(dir, "codex")
-  await writeFile(script, `#!/usr/bin/env node\n${fixturePrelude(version, catalog)};const i=a.indexOf('--output-last-message');if(i<0)process.exit(4);fs.writeFileSync(${JSON.stringify(join(dir, "args.json"))},JSON.stringify(a.slice(2)));const c=a.find(x=>x.startsWith('model_catalog_json='));fs.copyFileSync(JSON.parse(c.slice('model_catalog_json='.length)),${JSON.stringify(join(dir, "catalog.json"))});let input='';process.stdin.setEncoding('utf8');process.stdin.on('data',x=>input+=x);process.stdin.on('end',()=>{fs.writeFileSync(${JSON.stringify(join(dir, "input"))},input);fs.writeFileSync(a[i+1],${JSON.stringify(result)});process.stdout.write('diagnostic chatter\\n')})\n`)
+  await writeFile(script, `#!/usr/bin/env node\n${fixturePrelude(version, catalog)};const i=a.indexOf('--output-last-message');if(i<0)process.exit(4);fs.writeFileSync(${JSON.stringify(join(dir, "args.json"))},JSON.stringify(a.slice(2)));const c=a.find(x=>x.startsWith('model_catalog_json='));fs.copyFileSync(JSON.parse(c.slice('model_catalog_json='.length)),${JSON.stringify(join(dir, "catalog.json"))});let input='';process.stdin.setEncoding('utf8');process.stdin.on('data',x=>input+=x);process.stdin.on('end',()=>{fs.writeFileSync(${JSON.stringify(join(dir, "input"))},input);fs.writeFileSync(a[i+1],JSON.parse(fs.readFileSync(a[a.indexOf('--output-schema')+1])).properties.kind ? '{"kind":"summary","window":null,"text":null}' : ${JSON.stringify(result)});process.stdout.write('diagnostic chatter\\n')})\n`)
   await chmod(script, 0o700)
   return { dir, script }
 }
@@ -148,7 +151,7 @@ test("offline feed-to-Codex-to-quoted-reply path completes with structured JSON"
   const value = { participants: [{ speaker: "Alice", contributions: ["shared plan"] }], events: ["plan shared"], discussions: [{ topic: "plan", points: ["ship Friday"], agreement: "agreed", disagreementOrUncertainty: "none" }] }
   const fixture = await fakeCli(JSON.stringify(value))
   let reply = ""
-  const command: ChatMessage = { chatId: "chat", threadId: "chat", id: "command-1", timestamp: 10_000, speaker: "Alice", text: "/summarize 1", fromSelf: false, isDirect: false, mentionsSelf: false, historical: false }
+  const command: ChatMessage = { chatId: "chat", threadId: "chat", id: "command-1", timestamp: 10_000, speaker: "Alice", text: fx.summary("1"), fromSelf: false, isDirect: false, mentionsSelf: false, historical: false }
   const history: ChatMessage = { ...command, id: "message-1", timestamp: 1_000, text: "We should ship Friday" }
   const driver: ChatDriver = {
     run: (emit) => Effect.sync(() => emit(command)),
@@ -157,7 +160,7 @@ test("offline feed-to-Codex-to-quoted-reply path completes with structured JSON"
     formatSummary: (report: SummaryReport) => JSON.stringify(report)
   }
   try {
-    await Effect.runPromise(runBot(driver, makeCodexProvider({ executable: fixture.script })))
+    await Effect.runPromise(fx.run(driver, makeCodexProvider({ executable: fixture.script })))
     assert.ok(reply.startsWith("command-1:"))
     const output = JSON.parse(reply.slice("command-1:".length)) as { summary: { participants: Array<{ speaker: string; contributions: string[] }>; events: string[] } }
     assert.equal(output.summary.participants[0]?.speaker, "Alice")
@@ -169,7 +172,7 @@ test("offline feed-to-Codex-to-quoted-reply path completes with structured JSON"
 test("a local driver module runs through the CLI without any WhatsApp configuration", async () => {
   const fixture = await fakeCli(JSON.stringify({ participants: [], events: ["plugin test"], discussions: [] }))
   try {
-    const env = { PATH: process.env.PATH, HOME: fixture.dir, CHAT_DRIVER_MODULE: "./examples/feed.ts", CODEX_BIN: fixture.script }
+    const env = { PATH: process.env.PATH, HOME: fixture.dir, AI_BOT_NAME: "Gokai", CHAT_DRIVER_MODULE: "./examples/feed.ts", CODEX_BIN: fixture.script }
     const { stdout, stderr } = await promisify(execFile)(process.execPath, ["--import", "tsx", "src/index.ts"], { env, timeout: 10_000 })
     assert.match(stdout, /engineering\/release#3/); assert.match(stdout, /plugin test/)
     assert.doesNotMatch(stderr, /SQLite|WhatsApp/)

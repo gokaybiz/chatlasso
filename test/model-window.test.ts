@@ -1,9 +1,12 @@
+import { intentFixture } from "./intent-fixtures.js"
 import { test } from "node:test"
 import assert from "node:assert/strict"
 import { Effect } from "effect"
 import { makeModelProvider } from "../src/core/model.js"
-import { runBot, type ChatMessage, type SummaryProvider } from "../src/core/bot.js"
+import { type ChatMessage, type SummaryProvider } from "../src/core/bot.js"
 import type { WindowFrame, WindowPacket } from "../src/core/window-reasoning.js"
+
+const fx = intentFixture()
 
 const from = Date.UTC(2025, 5, 2, 14), until = from + 7 * 86_400_000, iso = (ms: number) => new Date(ms).toISOString()
 const scope = { window: { kind: "time" as const, amount: 1, unit: "weeks" as const }, start: iso(from), end: iso(until), available: 3, complete: false }
@@ -66,7 +69,7 @@ test("the model can answer a pattern question or create a new personalized resul
     writingPackets.set(question,packet); proposals.push(question)
     return JSON.stringify({status:"ok",text:fixture.a})
   })})
-  await Effect.runPromise(runBot({ run: emit => Effect.sync(() => cases.forEach((f,i)=>emit(make("cmd"+i,until,"Reader","/ask 1 week " + f.q)))),
+  await Effect.runPromise(fx.run({ run: emit => Effect.sync(() => cases.forEach((f,i)=>emit(make("cmd"+i,until,"Reader",fx.ask("1 week", f.q))))),
     history: (anchor,query) => Effect.sync(() => { assert.equal(query.since,from);assert.equal(query.limit,20_001);assert.equal(anchor.timestamp,until)
       return { complete:false, messages:[...rows, make("old",from-1,name,"OUTSIDE WINDOW"),make("future",until+1,name,"OUTSIDE WINDOW")] } }),
     reply: (_,text) => Effect.sync(()=>{sent.push(text)}) },provider,{botName:"Gokai",mood:"playful"}))
@@ -91,17 +94,17 @@ test("an offered leaderboard cannot intercept a different free-form task; a mode
     return '{"status":"ok","text":"I found two messages from Ada among these three."}'
   })})
   const rows = [row("1","We are making the weekend rehearsal schedule.",1,"Ada"),row("2","The hall is open on Saturday.",2,"Lee"),row("3","I will bring the sheet music.",3,"Ada")]
-  await Effect.runPromise(runBot({run:send=>Effect.sync(()=>[person,group].forEach((q,i)=>send(row("req"+i,"/ask 3 "+q,10+i,"Reader")))),
+  await Effect.runPromise(fx.run({run:send=>Effect.sync(()=>[person,group].forEach((q,i)=>send(row("req"+i,fx.ask("3", q),10+i,"Reader")))),
     history:()=>Effect.succeed({messages:rows,complete:true}),reply:(_,text)=>Effect.sync(()=>{sent.push(text)})},p))
   assert.deepEqual(frames,[person,group]);assert.deepEqual(written,[person]);assert.equal(sent[0],"I found two messages from Ada among these three.")
   assert.match(sent[1]!,/1\. Ada: 2/);assert.match(sent[1]!,/2\. Lee: 1/)
   let legacyReply = ""
-  await Effect.runPromise(runBot({run:send=>Effect.sync(()=>send(row("old","/ask 3 "+person,10,"Reader"))),
+  await Effect.runPromise(fx.run({run:send=>Effect.sync(()=>send(row("old",fx.ask("3", person),10,"Reader"))),
     history:()=>Effect.succeed({messages:rows,complete:true}),reply:(_,text)=>Effect.sync(()=>{legacyReply=text})},
     {summarize:unused,answer:()=>Effect.succeed({found:true,language:"en",answer:"A checked response from the legacy answerer.",
       evidence:[{message:1,quote:rows[0]!.text}]}),verifyAnswer:()=>Effect.succeed(true)}))
   assert.match(legacyReply,/^A checked response from the legacy answerer/);assert.doesNotMatch(legacyReply,/Participation/)
-  await Effect.runPromise(runBot({run:send=>Effect.sync(()=>send(row("minimal","/ask 3 "+person,10,"Reader"))),
+  await Effect.runPromise(fx.run({run:send=>Effect.sync(()=>send(row("minimal",fx.ask("3", person),10,"Reader"))),
     history:()=>Effect.succeed({messages:rows,complete:true}),reply:(_,text)=>Effect.sync(()=>{legacyReply=text})},{summarize:unused}))
   assert.match(legacyReply,/not supported/);assert.doesNotMatch(legacyReply,/Participation/)
 })
@@ -110,9 +113,9 @@ test("a native search keeps its capped time window; a new explicit scope uses th
   const row = (id: string, timestamp: number, text: string, replyToId?: string): ChatMessage => ({
     id, timestamp, text, replyToId, speaker:"Reader", chatId:"fixture", threadId:"fixture", fromSelf:false, isDirect:false, mentionsSelf:false, historical:false
   })
-  const commands = [row("a",until,"/ask 1 week What has changed?"), row("b",until+1_000,"What about later developments?","out-a"),
-    row("c",until+2_000,"/ask 2 And now?","out-b"), row("d",until+3_000,"Shorten the proposal.","out-c"),
-    row("e",until+4_000,"/ask -1 Give me a new idea."), row("f",until+5_000,"/help")]
+  const commands = [row("a",until,fx.ask("1 week", "What has changed?")), row("b",until+1_000,"What about later developments?","out-a"),
+    row("c",until+2_000,fx.ask("2", "And now?"),"out-b"), row("d",until+3_000,"Shorten the proposal.","out-c"),
+    row("e",until+4_000,fx.chat("Give me a new idea.")), row("f",until+5_000,"@Gokai")]
   const facts = [row("1",from,"The project began with a sketch."),row("2",from+1,"The group discussed the draft."),
     row("3",until-1,"The group revised the plan."),row("4",until+1_000,"The new plan is ready.")]
   const scopes: WindowFrame["scope"][] = [], shown: string[][] = [], anchors: string[] = [], delivered: string[] = []
@@ -125,7 +128,7 @@ test("a native search keeps its capped time window; a new explicit scope uses th
       write: packet=>Effect.sync(()=>{shown.push(packet.messages!.map(r=>r.text));return {status:"ok" as const,text:"An evidence-based project update."}}),
       check:()=>Effect.sync(()=>{calls++;return true})
     }}
-  await Effect.runPromise(runBot({run:send=>Effect.promise(async()=>{emit=send;send(commands[0]!);await done}),
+  await Effect.runPromise(fx.run({run:send=>Effect.promise(async()=>{emit=send;send(commands[0]!);await done}),
     history:(anchor,query)=>Effect.sync(()=>{anchors.push(anchor.id);assert.equal(query.since,anchor.id==="a"?from:undefined);return {complete:true,messages:facts}}),
     reply:(req,text,register)=>Effect.sync(()=>{delivered.push(text);register?.("out-"+req.id);const next=commands[delivered.length];if(next)emit(next);else finish()})
   },provider,{maxMonthMessages:2}))

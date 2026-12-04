@@ -1,10 +1,13 @@
+import { intentFixture } from "./intent-fixtures.js"
 import { test } from "node:test"
 import assert from "node:assert/strict"
 import { Effect } from "effect"
-import { runBot, type ChatMessage, type SummaryProvider } from "../src/core/bot.js"
+import { type ChatMessage, type SummaryProvider } from "../src/core/bot.js"
 import { answerQuestion, type AnswerVerification, type TranscriptRecord } from "../src/core/questions.js"
 import { fitDialogue } from "../src/core/dialogue.js"
 import { makeModelProvider } from "../src/core/model.js"
+
+const fx = intentFixture()
 
 const plan = "I plan to visit the library.", overclaim = "Dara visited the library."
 const q = "What did Dara do today?", end = Date.UTC(2025, 1, 2, 0, 3), windowEnd = new Date(end).toISOString()
@@ -17,7 +20,7 @@ const proposal = (message: number, quote: string) => ({found:true, language:"en"
 // Exercise the real history filter, batching, local index insertion, selected slice and support-check boundary.
 test("count and rolling-day /ask: search 600, show three, verify sourcePosition 451, and publish only the supported plan", async () => {
   for (const window of ["600", "1 day"]) {
-    const root = { ...msg("request", end, "Reader", `/ask ${window} ${q}`), historical:false, speakerKey:"reader-private", senderHash:"FEDC9876" }
+    const root = { ...msg("request", end, "Reader", fx.ask(window, q)), historical:false, speakerKey:"reader-private", senderHash:"FEDC9876" }
     let scanned = 0, batches = 0, answered = 0, reviewed = 0, repairs = 0, checks = 0, sent = ""
     const narrower = "Dara said she planned a library visit; the visit itself is unconfirmed."
     const cutoff = end - 86_400_000, hash = "abcde456"
@@ -51,7 +54,7 @@ test("count and rolling-day /ask: search 600, show three, verify sourcePosition 
       if (req.operation === "writeWindow") { repairs++; return JSON.stringify({status:"ok",text:narrower}) }
       checks++; assert.equal(data.proposal,narrower); return '{"supported":true}'
     })})
-    await Effect.runPromise(runBot({ run: emit=>Effect.sync(()=>emit(root)), history:(anchor,query)=>Effect.sync(()=>{
+    await Effect.runPromise(fx.run({ run: emit=>Effect.sync(()=>emit(root)), history:(anchor,query)=>Effect.sync(()=>{
       assert.equal(anchor,root); assert.equal(query.since, window === "600" ? undefined : cutoff)
       return { complete:true, messages:[msg("too-old",cutoff-1,"Peer","Outside this window"),...rows,msg("future",end+1,"Dara","Outside this window")] }
     }), reply:(_,s,register)=>Effect.sync(()=>{assert.ok(register);sent=s}) },provider,{maxTranscriptChars:9000}))
@@ -117,11 +120,11 @@ test("review selects exactly the cited whole originals; malformed or irrelevant 
 test("the same originals and relative question on different dates get distinct anchored inputs; compaction keeps the cutoff", async () => {
   const original = msg("same", end-1,"Peer","We rehearsed the new arrangement together."), inputs: unknown[] = []
   for (const t of [end, end+86_400_000]) {
-    const root = {...msg("root",t,"Reader",`/ask 20 ${q}`),historical:false}
+    const root = {...msg("root",t,"Reader",fx.ask("20", q)),historical:false}
     const provider: SummaryProvider = {summarize:()=>Effect.die("unused"),answer:input=>Effect.sync(()=>{
       inputs.push(input); return {found:false,language:"en",answer:"",evidence:[]}
     })}
-    await Effect.runPromise(runBot({run:emit=>Effect.sync(()=>emit(root)),history:()=>Effect.succeed({complete:true,messages:[original]}),reply:()=>Effect.void},provider))
+    await Effect.runPromise(fx.run({run:emit=>Effect.sync(()=>emit(root)),history:()=>Effect.succeed({complete:true,messages:[original]}),reply:()=>Effect.void},provider))
   }
   const expected = {question:q,messages:[{speaker:original.speaker,text:original.text,time:new Date(original.timestamp).toISOString()}]}
   assert.deepEqual(inputs,[{...expected,windowEnd},{...expected,windowEnd:new Date(end+86_400_000).toISOString()}])
@@ -136,10 +139,10 @@ test("malformed structured review stays a recoverable provider failure, not an o
   const check:AnswerVerification = {question:q,answer:overclaim,evidence:[{...record(plan),quote:"plan"}]}
   await assert.rejects(Effect.runPromise(provider.reviewAnswer!(check)), /review slots/)
   const outgoing:string[] = []
-  await Effect.runPromise(runBot({run:emit=>Effect.sync(()=>{
-    for (const [i,text] of [`/ask 1 ${q}`,"/help"].entries()) emit({...msg(String(i), end+i, "Reader",text), historical:false})
+  await Effect.runPromise(fx.run({run:emit=>Effect.sync(()=>{
+    for (const [i,text] of [fx.ask("1", q),"@Gokai"].entries()) emit({...msg(String(i), end+i, "Reader",text), historical:false})
   }), history:()=>Effect.succeed({messages:[msg("src",end-1,"Dara",plan)],complete:true}),
   reply:(_,s)=>Effect.sync(()=>{outgoing.push(s)})},provider))
-  assert.match(outgoing[0]!,/couldn't check/); assert.match(outgoing[1]!,/\/summarize/)
+  assert.match(outgoing[0]!,/couldn't check/); assert.match(outgoing[1]!,/@Gokai/)
   assert.equal(makeModelProvider(()=>Effect.die("legacy")).reviewAnswer, undefined)
 })

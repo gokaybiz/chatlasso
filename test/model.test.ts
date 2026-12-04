@@ -1,8 +1,11 @@
+import { intentFixture } from "./intent-fixtures.js"
 import { test } from "node:test"
 import assert from "node:assert/strict"
 import { Effect } from "effect"
-import { runBot, type ChatMessage } from "../src/core/bot.js"
+import { type ChatMessage } from "../src/core/bot.js"
 import { makeModelProvider, type ModelRequest } from "../src/core/model.js"
+
+const fx = intentFixture()
 
 const summary = { participants: [], events: [], discussions: [] }
 test("one neutral text hook serves all operations with separated inputs and strict structured validation", async () => {
@@ -68,7 +71,7 @@ test("discussion search uses the same operations with opt-in strict outputs, nev
 })
 
 test("600 originals get one catch-up brief: model maps and merge share one output target, not one per batch", async () => {
-  const request: ChatMessage = { chatId: "club", threadId: "club", id: "request", timestamp: 700, text: "/summarize 600",
+  const request: ChatMessage = { chatId: "club", threadId: "club", id: "request", timestamp: 700, text: fx.summary("600"),
     historical: false, fromSelf: false, isDirect: false, mentionsSelf: false, speaker: "Reader" }
   const rows = Array.from({ length: 600 }, (_, i) => ({ ...request, id: String(i), timestamp: i + 1,
     text: `Library note ${i}. The catalog is being updated and the current newsletter lists the weekend opening times.` }))
@@ -85,7 +88,7 @@ test("600 originals get one catch-up brief: model maps and merge share one outpu
     assert.equal(r.operation, "merge"); assert.match(r.instructions, /do not concatenate batches/)
     return JSON.stringify({ ...summary, events: finalEvents })
   }))
-  await Effect.runPromise(runBot({ run: emit => Effect.sync(() => emit(request)), history: () => Effect.succeed({ complete: true, messages: rows }),
+  await Effect.runPromise(fx.run({ run: emit => Effect.sync(() => emit(request)), history: () => Effect.succeed({ complete: true, messages: rows }),
     reply: (_, text) => Effect.sync(() => { replies.push(text) }) }, provider))
   assert.deepEqual(seen, rows.map(m => m.text)); assert.ok(ops.filter(op => op === "summarize").length > 1, "batched input")
   assert.equal(ops.filter(op => op === "merge").length, 1)

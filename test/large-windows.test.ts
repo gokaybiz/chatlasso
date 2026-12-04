@@ -1,7 +1,10 @@
+import { intentFixture } from "./intent-fixtures.js"
 import { test } from "node:test"
 import assert from "node:assert/strict"
 import { Effect } from "effect"
-import { runBot, type ChatDriver, type ChatMessage, type SummaryProvider } from "../src/core/bot.js"
+import { type ChatDriver, type ChatMessage, type SummaryProvider } from "../src/core/bot.js"
+
+const fx = intentFixture()
 
 const top = 20_000
 const command = (text: string, timestamp = 10_000_000): ChatMessage => ({ chatId: "fixture", threadId: "fixture", id: "command", timestamp,
@@ -18,7 +21,7 @@ const run = async (request: ChatMessage, messages: ChatMessage[], provider: Summ
     reply: (_request, text) => Effect.sync(() => { replies.push(text) }),
     formatSummary: report => JSON.stringify({ window: { included: report.included }, coverage: report.coverage, truncated: report.truncated, summary: report.summary })
   }
-  await Effect.runPromise(runBot(driver, provider, options))
+  await Effect.runPromise(fx.run(driver, provider, options))
   return { replies, queries }
 }
 
@@ -38,7 +41,7 @@ test("20,000-message summary maps all originals in order, even when it needs mor
       return { participants: [], events: summaries.flatMap(summary => summary.events), discussions: [] }
     })
   }
-  const result = await run(command("/summarize 20000"), messages, provider)
+  const result = await run(command(fx.summary("20000")), messages, provider)
   assert.deepEqual(result.queries, [top]); assert.equal(result.replies.length, 1); assert.equal(mapped, top)
   assert.ok(calls > 48 && calls <= 320, `expected a bounded large job, got ${calls} calls`)
   assert.equal(JSON.parse(result.replies[0]!).summary.events.reduce((sum: number, count: string) => sum + Number(count), 0), top)
@@ -59,15 +62,15 @@ test("20,001 count requests do no work; count and time asks search only the newe
       evidence: [{ message: input.messages.findIndex(m => m.text === decision) + 1, quote: decision }] }),
     verifyAnswer: check => Effect.sync(() => { verified++; return check.evidence[0]?.text === decision })
   }
-  for (const request of [command("/ask 20001 why?"), command("/summarize 20001")]) {
+  for (const request of [command(fx.ask("20001", "why?")), command(fx.summary("20001"))]) {
     const invalid = await run(request, rows, provider)
     assert.deepEqual(invalid.queries, [])
-    assert.match(invalid.replies[0]!, /Usage:/)
+    assert.match(invalid.replies[0]!, /which|hangi/i)
   }
   assert.equal(batches, 0); assert.equal(verified, 0)
   for (const window of ["20000", "2 days"]) {
     scanned = 0; batches = 0; verified = 0
-    const answer = await run(command(`/ask ${window} What was the late decision?`), rows, provider)
+    const answer = await run(command(fx.ask(window, "What was the late decision?")), rows, provider)
     assert.deepEqual(answer.queries, [window === "20000" ? top : top + 1])
     assert.equal(scanned, top); assert.ok(batches > 1, "scanned all batches"); assert.equal(verified, 1)
     assert.equal(answer.replies.length, 1); assert.match(answer.replies[0]!, /late decision was Friday/)
@@ -94,7 +97,7 @@ test("dense rolling summaries disclose the cap and never expose the older overfl
     }),
     merge: summaries => Effect.succeed({ participants: [], events: summaries.flatMap(summary => summary.events), discussions: [] })
   }
-  const result = await run(command("/summarize 2 days", end), messages, provider)
+  const result = await run(command(fx.summary("2 days"), end), messages, provider)
   assert.deepEqual(result.queries, [top + 1]); assert.equal(modelRows, top)
   const report = JSON.parse(result.replies[0]!)
   assert.equal(report.window.included, top)

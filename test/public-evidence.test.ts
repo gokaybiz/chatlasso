@@ -1,12 +1,15 @@
+import { intentFixture } from "./intent-fixtures.js"
 import { test } from "node:test"
 import assert from "node:assert/strict"
 import { Effect } from "effect"
 import { activityReport } from "../src/core/activity.js"
-import { runBot, type ChatDriver, type ChatMessage } from "../src/core/bot.js"
+import { type ChatDriver, type ChatMessage } from "../src/core/bot.js"
 import { makeModelProvider } from "../src/core/model.js"
 import { answerQuestion, type TranscriptRecord } from "../src/core/questions.js"
 import { omitInventedOrdinals } from "../src/core/source-markers.js"
 import { groundedNotice } from "../src/core/question-notices.js"
+
+const fx = intentFixture()
 
 const message = (id: number, speaker: string, text: string): ChatMessage => ({ chatId:"club", threadId:"club", id:String(id), timestamp:id,
   speaker, text, fromSelf:false, isDirect:false, mentionsSelf:false, historical:true })
@@ -52,13 +55,13 @@ test("grounded answer prose drops numeric source markers before verification, no
 test("a genuine miss names the question and actual coverage in the context language without trusting provider prose", async () => {
   const subject = "Asya bugün neler anlattı?", q = subject + " Kesin olması gerekmiyor."
   const rows = Array.from({length:600}, (_,i) => message(i+1, "Peer", "Bugün hava serin olacak; piknik için yağmurluk getirin."))
-  const root = {...message(700, "Requester", "/ask 600 " + q), historical:false}
+  const root = {...message(700, "Requester", fx.ask("600", q)), historical:false}
   let text = ""
-  await Effect.runPromise(runBot({run:e=>Effect.sync(()=>e(root)),history:()=>Effect.succeed({messages:rows,complete:true}),
+  await Effect.runPromise(fx.run({run:e=>Effect.sync(()=>e(root)),history:()=>Effect.succeed({messages:rows,complete:true}),
     reply:(_,s,register)=>Effect.sync(()=>{assert.equal(register,undefined);text=s})},{summarize:()=>Effect.die("unexpected"),
     selectEvidence:()=>Effect.succeed({refused:false,messages:[]}), answer:()=>Effect.succeed({found:false,language:"fr",answer:"invented claim",evidence:[]})}))
   assert.match(text,/İncelediğim 600 mesajda “Asya bugün neler anlattı\?” sorusunun yanıtını bulamadım\./)
-  assert.doesNotMatch(text,/Olası bir yanıt|invented claim/); assert.ok(text.endsWith("/ask 1200 " + q))
+  assert.doesNotMatch(text,/Olası bir yanıt|invented claim|\/ask/); assert.match(text, /Daha fazla mesajla tekrar deneyin: 1200$/)
   assert.match(groundedNotice("missing","Que disait Alice ?",4,"fr"),/Je n’ai pas trouvé de réponse.*4 💬/)
   assert.match(groundedNotice("unverified","何を話した？",3,"ja"),/確認できませんでした。.*3 💬/)
 })
@@ -66,7 +69,7 @@ test("a genuine miss names the question and actual coverage in the context langu
 test("a 600-message question about a person's day can report a plan without claiming completion; invalid quotes and unsupported claims are separate failures", async () => {
   const wanted = "Akşam sergiye gitmeyi planlıyorum.", question = "Deniz bugün neler yaptı? Olası bir yanıt da olur."
   const rows = Array.from({length:600}, (_,i) => message(i + 1, i === 421 ? "Deniz" : "Ece", i === 421 ? wanted : `Kulüp programı için görüşme sürüyor. Gündem notu ${i}.`))
-  const root = {...message(700, "Okur", `/ask 600 ${question}`), historical:false}
+  const root = {...message(700, "Okur", fx.ask("600", question)), historical:false}
   for (const mode of ["supported", "unsupported", "bad quote"] as const) {
     let n=0, selects=0, answers=0, verifies=0, outgoing=""
     const provider=makeModelProvider(op => Effect.sync(() => {
@@ -81,7 +84,7 @@ test("a 600-message question about a person's day can report a plan without clai
     }))
     const driver:ChatDriver={run:emit=>Effect.sync(()=>emit(root)),history:(r,q)=>Effect.sync(()=>{assert.equal(r,root);n=q.limit;return {messages:rows,complete:true}}),
       reply:(_,s)=>Effect.sync(()=>{outgoing=s})}
-    await Effect.runPromise(runBot(driver,provider,{maxTranscriptChars:9000}))
+    await Effect.runPromise(fx.run(driver,provider,{maxTranscriptChars:9000}))
     assert.equal(n,600);assert.equal(selects,600);assert.equal(answers,1);assert.equal(verifies,mode === "bad quote" ? 0 : 1)
     if(mode === "supported"){assert.match(outgoing,/planladığını yazdı/);assert.match(outgoing,/“Akşam sergiye gitmeyi planlıyorum\.” — Deniz/)}
     else { assert.match(outgoing,/600 mesajdan “Deniz bugün neler yaptı\?” sorusuna doğrulanabilir bir yanıt çıkaramadım/)
