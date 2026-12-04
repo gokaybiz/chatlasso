@@ -1,8 +1,8 @@
 import { test } from "node:test"
 import assert from "node:assert/strict"
 import { Effect } from "effect"
-import { runBot, type ChatMessage, type SummaryProvider } from "../src/core.js"
-import { makeModelProvider } from "../src/model.js"
+import { runBot, type ChatMessage, type SummaryProvider } from "../src/core/bot.js"
+import { makeModelProvider } from "../src/core/model.js"
 import { answerQuestion, type TranscriptRecord } from "../src/core/questions.js"
 import { batchStarts, evidenceRecords, questionWireInput } from "../src/core/question-context.js"
 

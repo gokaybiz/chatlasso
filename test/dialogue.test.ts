@@ -1,9 +1,9 @@
 import { test } from "node:test"
 import assert from "node:assert/strict"
 import { Effect } from "effect"
-import { runBot, type ChatDriver, type ChatMessage, type DialogueContext, type SummaryProvider } from "../src/core.js"
-import { makeChatDriver } from "../src/driver.js"
-import { makeModelProvider } from "../src/model.js"
+import { runBot, type ChatDriver, type ChatMessage, type DialogueContext, type SummaryProvider } from "../src/core/bot.js"
+import { makeChatDriver } from "../src/core/driver.js"
+import { makeModelProvider } from "../src/core/model.js"
 import type { TranscriptRecord } from "../src/core/questions.js"
 import { replyText } from "../src/core/reply-text.js"
 

@@ -5,7 +5,7 @@ import { mkdtemp, mkdir, writeFile, rm, access } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { Effect } from "effect"
-import { makeCodexProvider } from "../src/codex.js"
+import { makeCodexProvider } from "../src/adapters/llms/codex.js"
 
 const names = ["exec_command", "shell", "read_file", "apply_patch", "functions.exec", "spawn_agent", "get_goal", "request_user_input"]
 const answer = { status: "answered", answer: "Fixture only." }

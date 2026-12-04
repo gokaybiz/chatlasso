@@ -1,8 +1,8 @@
 import { test } from "node:test"
 import assert from "node:assert/strict"
 import { Effect } from "effect"
-import { runBot, type BotOptions, type ChatDriver, type ChatMessage, type LanguageContext } from "../src/core.js"
-import { makeModelProvider } from "../src/model.js"
+import { runBot, type BotOptions, type ChatDriver, type ChatMessage, type LanguageContext } from "../src/core/bot.js"
+import { makeModelProvider } from "../src/core/model.js"
 import { readPersona } from "../src/core/persona.js"
 
 const summary = { events: [], discussions: [], participants: [] }

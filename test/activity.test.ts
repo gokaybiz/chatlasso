@@ -3,9 +3,9 @@ import assert from "node:assert/strict"
 import { Effect } from "effect"
 import { activityIntent, activityReport, activityResult } from "../src/core/activity.js"
 import { parseWindow } from "../src/core/windows.js"
-import { makeModelProvider, type ModelRequest } from "../src/model.js"
+import { makeModelProvider, type ModelRequest } from "../src/core/model.js"
 import type { TopicInput } from "../src/core/activity-topics.js"
-import { runBot, type ChatDriver, type ChatMessage, type SummaryProvider, type HistoryQuery } from "../src/core.js"
+import { runBot, type ChatDriver, type ChatMessage, type SummaryProvider, type HistoryQuery } from "../src/core/bot.js"
 
 const question = "Katılımcıların yüzdesel olarak aktiflik oranları nedir? Top list yapalım. Ve hangi katılımcı hangi konuya dahil olma eğiliminde bunu inceleyelim."
 const row = (id: number, speaker: string, text: string): ChatMessage => ({

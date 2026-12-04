@@ -1,15 +1,16 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
 import { Effect } from "effect"
-import { runBot, type AnswerVerification, type ChatMessage } from "../src/core.js"
-import { makeModelProvider } from "../src/model.js"
+import { runBot, type AnswerVerification, type ChatMessage } from "../src/core/bot.js"
+import { makeModelProvider } from "../src/core/model.js"
+import { addressed, withIntentPlans } from "./intent-fixtures.js"
 
 const end = Date.UTC(2026, 11, 3, 7, 8), since = end - 4 * 86_400_000
 const question = "hiç İmamoğlunun yeni diploması ile ilgili konuşuldu mu? Konuşuldu ise üyeler ne düşünüyor?"
 const mention = "İmamoğlu’nun yeni diplomasıyla ilgili haberi gördüm."
 const opinion = "Diploma haberinde kaynağın belirtilmesi bence önemli."
 const root: ChatMessage = { chatId:"club", threadId:"room", id:"ask", timestamp:end, speaker:"Okur",
-  text:"/ask 4 days " + question, fromSelf:false, mentionsSelf:false, isDirect:false, historical:false }
+  text:addressed(question), fromSelf:false, mentionsSelf:true, isDirect:false, historical:false }
 const rows = Array.from({length:1476}, (_, i) => ({...root, id:String(i), timestamp:since + i, speaker:"Üye",
   text:`Pazar günkü piknik için yağmurluk getirmeyi unutmayın. Hava serin olacak. Not ${i+1}.` }))
 
@@ -45,10 +46,10 @@ test("four-day discussion search: silence, a mention without a view, and an attr
     await Effect.runPromise(runBot({ run:emit => Effect.sync(() => emit(root)), history:(anchor,query) => Effect.sync(() => {
       assert.equal(anchor,root); assert.equal(query.since,since)
       return { complete:false, messages:[...originals, root, {...rows[0]!, id:"early", timestamp:since-1, text:mention},
-        {...rows[0]!, id:"other", threadId:"elsewhere", text:opinion}, {...rows[0]!, id:"command", text:"/ask 10 " + question}] }
+        {...rows[0]!, id:"other", threadId:"elsewhere", text:opinion}] }
     }), reply:(request,text,register) => Effect.sync(() => {
       assert.equal(request,root); assert.equal(Boolean(register), mode !== "absent"); sent = text; deliveries++
-    }) }, provider))
+    }) }, withIntentPlans(provider, { [question]: { kind:"ask", window:"4 days", text:null } }), { botName:"Gokai" }))
     assert.equal(deliveries, 1); assert.ok(ops.filter(op => op === "selectEvidence").length > 1)
     assert.deepEqual(seen,originals.map(m => m.text))
     if (mode === "absent") {

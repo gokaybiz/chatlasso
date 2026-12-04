@@ -1,7 +1,7 @@
 import { test } from "node:test"
 import assert from "node:assert/strict"
 import { Effect } from "effect"
-import { makeModelProvider } from "../src/model.js"
+import { makeModelProvider } from "../src/core/model.js"
 
 test("standalone draft revisions use the existing bounded planner and independent check, not the fresh standalone input", async () => {
   const turns = [{ author: "User", utterance: "Make a kite.", reply: "A blue paper kite with a short tail." }]

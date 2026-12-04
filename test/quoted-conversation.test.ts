@@ -1,7 +1,7 @@
 import { test } from "node:test"
 import assert from "node:assert/strict"
 import { Effect } from "effect"
-import { runBot, type ChatDriver, type ChatMessage, type SummaryProvider } from "../src/core.js"
+import { runBot, type ChatDriver, type ChatMessage, type SummaryProvider } from "../src/core/bot.js"
 
 const message = (id: string, text: string, replyToId?: string): ChatMessage => ({ chatId: "room", threadId: "thread", id, replyToId,
   timestamp: Date.UTC(2025, 0, 1) + Number(id), speaker: "Private Person", speakerKey: "private-account-id", senderHash: "5ea1babe",

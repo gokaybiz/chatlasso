@@ -1,14 +1,15 @@
 import { test } from "node:test"
 import assert from "node:assert/strict"
 import { Effect } from "effect"
-import { runBot, type ChatDriver, type ChatMessage, type GeneralAnswer, type SummaryProvider } from "../src/core.js"
+import { runBot, type ChatDriver, type ChatMessage, type GeneralAnswer, type SummaryProvider } from "../src/core/bot.js"
+import { addressed, withIntentPlans } from "./intent-fixtures.js"
 import { replyText } from "../src/core/reply-text.js"
-import { makeModelProvider, type ModelRequest } from "../src/model.js"
+import { makeModelProvider, type ModelRequest } from "../src/core/model.js"
 import { questionLanguage } from "../src/core/language.js"
 
 const command = (text: string, id = "request"): ChatMessage => ({ chatId: "fixture-room", threadId: "fixture-room", id, timestamp: Date.UTC(2025, 0, 1),
-  speaker: "Fixture", text, fromSelf: false, isDirect: false, mentionsSelf: false, historical: false })
-const run = async (texts: string[], provider: SummaryProvider) => {
+  speaker: "Fixture", text: addressed(text), fromSelf: false, isDirect: false, mentionsSelf: true, historical: false })
+const run = async (texts: string[], provider: SummaryProvider, plans: Readonly<Record<string, import("../src/core/intent.js").IntentPlan>>) => {
   const replies: string[] = [], calls: string[] = []
   const requests = texts.map((text, i) => command(text, String(i)))
   const driver: ChatDriver = {
@@ -16,48 +17,45 @@ const run = async (texts: string[], provider: SummaryProvider) => {
     history: () => Effect.sync(() => { calls.push("history"); throw new Error("must not read history") }),
     reply: (_request, text) => Effect.sync(() => { replies.push(text) })
   }
-  await Effect.runPromise(runBot(driver, provider))
+  await Effect.runPromise(runBot(driver, withIntentPlans(provider, plans), { botName: "Gokai" }))
   return { replies, calls }
 }
 
 test("/ask -1 is standalone, bounded, and bypasses history even when history would fail", async () => {
-  const questions: string[] = [], languages: string[] = []
+  const received: string[] = [], languages: string[] = []
   const provider: SummaryProvider = { summarize: () => Effect.die("unexpected"), answerGeneral: (question, language) => Effect.sync(() => {
-    questions.push(question); languages.push(language!.language)
+    received.push(question); languages.push(language!.language)
     return question === "5*5=?" ? { status: "answered", answer: "  25  " } : { status: "unknown", answer: "" }
   }) }
   const boundary = "1".repeat(2_000)
-  const { replies, calls } = await run(["/ask -1 5*5=?", "/ASK -1  trump nerenin baskani? ", "/ask -1 isvec'te kim iktidar?", `/ask -1 ${boundary}`], provider)
-  assert.deepEqual(questions, ["5*5=?", "trump nerenin baskani?", "isvec'te kim iktidar?", boundary])
+  const questions = ["5*5=?", "trump nerenin baskani?", "isvec'te kim iktidar?", boundary]
+  const { replies, calls } = await run(questions, provider, Object.fromEntries(questions.map(q => [q, { kind: "chat", window: null, text: null }])) )
+  assert.deepEqual(received, ["5*5=?", "trump nerenin baskani?", "isvec'te kim iktidar?", boundary])
   assert.deepEqual(languages, ["en", "tr", "tr", "en"])
   assert.deepEqual(replies, ["25", replyText("tr").generalUnknown, replyText("tr").generalUnknown, replyText("en").generalUnknown])
   assert.deepEqual(calls, [])
 })
 
-test("only the exact sentinel opts in; positive windows, admission, native mentions and dedup keep their routing", async () => {
+test("addressed natural questions are planned; unaddressed and unpinged messages remain ineligible", async () => {
   const seen: string[] = []
-  const invalid = ["/ask -1", "/ask -1   ", "/ask -1days foo", "/ask -10 foo", "/ask -01 foo", "/ask -1 " + "x".repeat(2_001), "/summarize -1 foo"]
-  const mentioned = { ...command("@bot /ask -1 A?  B?", "mention"), mentionsSelf: true, commandText: "/ask -1\tA?  B?" }
-  const rows = invalid.map((text, i) => command(text, String(i))).concat([
-    command("/ask 1 What happened?", "positive"),
-    { ...command("/ask -1 ignored", "dm"), isDirect: true },
-    { ...command("/ask -1 ignored", "historical"), historical: true },
-    { ...command("/ask -1 ignored", "self"), fromSelf: true },
-    { ...command("@bot /ask -1 ignored", "unverified"), commandText: "/ask -1 ignored" },
-    mentioned, { ...mentioned }
-  ])
+  const question = "Can you explain A?  B?"
+  const rows = [command(question, "addressed"),
+    { ...command("Can you explain this?", "unaddressed"), text: "Can you explain this?", mentionsSelf: false },
+    { ...command("Can you explain this?", "dm"), isDirect: true },
+    { ...command("Can you explain this?", "historical"), historical: true },
+    { ...command("Can you explain this?", "self"), fromSelf: true }
+  ]
   let generalCalls = 0
   const provider: SummaryProvider = { summarize: () => Effect.die("unexpected"), answer: () => Effect.succeed({ found: false, language: "en", answer: "", evidence: [] }), answerGeneral: q => Effect.sync(() => { generalCalls++; seen.push(q); return { status: "unknown", answer: "do not leak" } }) }
   const replies: string[] = []
   let historyCalls = 0
   const driver: ChatDriver = { run: emit => Effect.sync(() => rows.forEach(emit)), history: () => Effect.sync(() => { historyCalls++; return { complete: true, messages: [] } }), reply: (_, text) => Effect.sync(() => { replies.push(text) }) }
-  await Effect.runPromise(runBot(driver, provider))
+  await Effect.runPromise(runBot(driver, withIntentPlans(provider, { [question]: { kind: "chat", window: null, text: null } }), { botName: "Gokai" }))
   assert.equal(generalCalls, 1)
-  assert.deepEqual(seen, ["A?  B?"])
-  assert.equal(historyCalls, 1, "positive-window /ask stays grounded")
-  assert.equal(replies.length, invalid.length + 2)
-  assert.ok(replies.slice(0, invalid.length).every(text => text.startsWith("Usage:")))
-  assert.ok(replies.some(text => /don't know/.test(text)))
+  assert.deepEqual(seen, [question])
+  assert.equal(historyCalls, 0)
+  assert.equal(replies.length, 1)
+  assert.ok(/don't know/.test(replies[0]!))
 })
 
 test("standalone refusal, uncertainty, invalid output, failure and unsupported providers never leak diagnostics or read history", async () => {
@@ -72,7 +70,7 @@ test("standalone refusal, uncertainty, invalid output, failure and unsupported p
     [returns({ status: "answered", answer: "  " }), ui.generalFailed], [returns({ status: "answered", answer: "a".repeat(2_001) }), ui.generalFailed]
   ]
   for (const [provider, expected] of cases) {
-    const { replies, calls } = await run(["/ask -1 5*5=?"], provider)
+    const { replies, calls } = await run(["5*5=?"], provider, { "5*5=?": { kind: "chat", window: null, text: null } })
     assert.deepEqual(replies, [expected]); assert.deepEqual(calls, [])
   }
 })

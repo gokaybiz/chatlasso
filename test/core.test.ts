@@ -1,7 +1,7 @@
 import { test } from "node:test"
 import assert from "node:assert/strict"
 import { Effect } from "effect"
-import { MAX_MESSAGES, runBot, type ChatDriver, type ChatMessage, type HistoryQuery, type HistoryPage, type BotOptions, type SummaryProvider } from "../src/core.js"
+import { MAX_MESSAGES, runBot, type ChatDriver, type ChatMessage, type HistoryQuery, type HistoryPage, type BotOptions, type SummaryProvider } from "../src/core/bot.js"
 import type { SummaryReport } from "../src/core/report.js"
 import { selectLanguage } from "../src/core/language.js"
 import { renderSummary } from "../src/core/report.js"

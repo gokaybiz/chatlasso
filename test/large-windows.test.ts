@@ -1,7 +1,7 @@
 import { test } from "node:test"
 import assert from "node:assert/strict"
 import { Effect } from "effect"
-import { runBot, type ChatDriver, type ChatMessage, type SummaryProvider } from "../src/core.js"
+import { runBot, type ChatDriver, type ChatMessage, type SummaryProvider } from "../src/core/bot.js"
 
 const top = 20_000
 const command = (text: string, timestamp = 10_000_000): ChatMessage => ({ chatId: "fixture", threadId: "fixture", id: "command", timestamp,

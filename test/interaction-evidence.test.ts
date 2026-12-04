@@ -1,8 +1,9 @@
 import { test } from "node:test"
 import assert from "node:assert/strict"
 import { Effect } from "effect"
-import { runBot, type ChatDriver, type ChatMessage } from "../src/core.js"
-import { makeModelProvider } from "../src/model.js"
+import { runBot, type ChatDriver, type ChatMessage } from "../src/core/bot.js"
+import { addressed, withIntentPlans } from "./intent-fixtures.js"
+import { makeModelProvider } from "../src/core/model.js"
 
 // Deterministic transport: exercise what each model stage actually sees and what the reader receives.
 // This tests routing, instructions and review enforcement, not a hosted model's accuracy.
@@ -19,8 +20,8 @@ test("review withholds a wake-up inference, an unrelated complaint and a diagnos
   const banter = "heyy, tell me a garden pun!", punchline = "Lettuce turnip the beet."
   const driver: ChatDriver = {
     run: send => Effect.sync(() => {
-      cases.forEach(({ q }, i) => send(make(String(i), "/ask 2 " + q, 1_000 + i)))
-      send(make("hi", "Gokai, " + banter, 2_000))
+      cases.forEach(({ q }, i) => send(make(String(i), addressed(q), 1_000 + i)))
+      send(make("hi", addressed(banter), 2_000))
     }),
     history: (anchor, query) => Effect.sync(() => {
       searched.push(anchor.id); assert.equal(query.limit, 2)
@@ -48,7 +49,8 @@ test("review withholds a wake-up inference, an unrelated complaint and a diagnos
       return JSON.stringify({ status:"answered", answer:punchline })
     })
   })
-  await Effect.runPromise(runBot(driver, provider, { botName:"Gokai", mood:"playful" }))
+  const plans = Object.fromEntries([...cases.map(({ q }) => [q, { kind: "ask" as const, window: "2", text: null }]), [banter, { kind: "chat" as const, window: null, text: null }]])
+  await Effect.runPromise(runBot(driver, withIntentPlans(provider, plans), { botName:"Gokai", mood:"playful" }))
   assert.deepEqual(reviewed, cases.map(c => c.q)); assert.deepEqual(searched, ["0", "1", "2", "3"])
   assert.equal(delivered.length, 5)
   for (const [i, f] of cases.entries()) {

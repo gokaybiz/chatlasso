@@ -2,7 +2,7 @@ import { test } from "node:test"
 import assert from "node:assert/strict"
 import { Effect } from "effect"
 import { asksBotIdentity, assertsBotIdentity } from "../src/core/bot-disclosure.js"
-import { runBot, type ChatDriver } from "../src/core.js"
+import { runBot, type ChatDriver } from "../src/core/bot.js"
 
 test("bot identity questions are not requests about the group's product or AI discussions", () => {
   for (const q of ["What is your model?", "Which language model are you?", "What is Gokai’s underlying model?",

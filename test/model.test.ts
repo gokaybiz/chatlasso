@@ -1,8 +1,8 @@
 import { test } from "node:test"
 import assert from "node:assert/strict"
 import { Effect } from "effect"
-import { runBot, type ChatMessage } from "../src/core.js"
-import { makeModelProvider, type ModelRequest } from "../src/model.js"
+import { runBot, type ChatMessage } from "../src/core/bot.js"
+import { makeModelProvider, type ModelRequest } from "../src/core/model.js"
 
 const summary = { participants: [], events: [], discussions: [] }
 test("one neutral text hook serves all operations with separated inputs and strict structured validation", async () => {

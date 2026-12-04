@@ -6,8 +6,8 @@ import { promisify } from "node:util"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { Effect } from "effect"
-import { makeCodexProvider } from "../src/codex.js"
-import { runBot, type ChatDriver, type ChatMessage } from "../src/core.js"
+import { makeCodexProvider } from "../src/adapters/llms/codex.js"
+import { runBot, type ChatDriver, type ChatMessage } from "../src/core/bot.js"
 import type { SummaryReport } from "../src/core/report.js"
 
 const bundledCatalog = { models: [

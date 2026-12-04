@@ -1,10 +1,10 @@
 import { test } from "node:test"
 import assert from "node:assert/strict"
 import { Effect } from "effect"
-import { runBot, type ChatMessage, type SummaryProvider } from "../src/core.js"
+import { runBot, type ChatMessage, type SummaryProvider } from "../src/core/bot.js"
 import { answerQuestion, type AnswerVerification, type TranscriptRecord } from "../src/core/questions.js"
 import { fitDialogue } from "../src/core/dialogue.js"
-import { makeModelProvider } from "../src/model.js"
+import { makeModelProvider } from "../src/core/model.js"
 
 const plan = "I plan to visit the library.", overclaim = "Dara visited the library."
 const q = "What did Dara do today?", end = Date.UTC(2025, 1, 2, 0, 3), windowEnd = new Date(end).toISOString()
