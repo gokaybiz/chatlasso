@@ -20,12 +20,11 @@ Use Node.js 24+ and install from a Git checkout:
 
 ```sh
 npm ci
-npm run demo           # finite feed → fixture provider → reply to the request
-npm run demo:mentions  # simulated IRC channel: summary, save, recall
-npm run check          # typecheck, tests and build
+npm run demo   # finite feed → fixture provider → reply to the request
+npm run check  # typecheck, tests and build
 ```
 
-Neither demo connects to a service. The IRC demo deletes its temporary note store when it finishes.
+The demo uses an in-memory feed and a deterministic model fixture. It needs no account or network connection.
 
 To use the library in another ESM project, run `npm install <git-url>#<commit>` with the URL of your checkout and a pinned revision. npm’s `prepare` script builds the entry points and TypeScript declarations. A source build needs development dependencies; you can prune them afterward.
 
@@ -54,20 +53,20 @@ raw event → platform parser → UnifiedData → routeMessage → validated int
 - [Message contract](src/core/message.ts): a `PlatformParser<RawResponse>` is a pure function yielding `UnifiedData | undefined`. Pass the original body in `text`. An adapter may also supply `textWithoutSelfMention` after authenticating a native mention; it cannot use that field to invent a public address. Native SDK objects, credentials and quote receipts stay in the adapter. A channel with no threads uses its channel ID as its thread.
 - [Router](src/core/routing.ts): `routeMessage(message, publicName, target?)` decides help, independently addressed request, confirmed-branch candidate or silence. It doesn’t import a driver, SDK, database, model or environment configuration. [runBot](src/core/bot.ts) binds any candidate to the actual room/thread/native reply and rechecks delivery before doing work.
 - [Intent contract](src/core/intent.ts): one structured model call sees only `{ utterance }`. A strict proposal selects chat, summary, history question, remember, recall, forget, help, clarify or refuse. The host checks the fields before touching history or notes. Unknown operations, malformed windows and out-of-range note slots do not grant any other operation.
-- [Composition](src/index.ts): messaging and model providers are selected independently. The bundled [WhatsApp adapter](src/adapters/msgplatforms/whatsapp/) binds the linked identity and replay status to `makeWhatsAppParser`, then projects each Baileys message; the [IRC-shaped adapter](src/adapters/msgplatforms/irc.ts) takes listener and sender functions from its caller. Neither gets to choose what an utterance means.
+- [Composition](src/index.ts): messaging and model providers are selected independently. [WhatsApp](src/adapters/msgplatforms/whatsapp/) is the only bundled messaging platform. It binds the linked identity and replay status to `makeWhatsAppParser`, then projects each Baileys message. A new platform supplies its own parser and I/O functions, not its own routing policy.
 
 ### Write a platform or model plugin
 
 Use `makeChatDriver` from `chat-summarizer/core/driver`. Give it an explicit allowlist, `subscribe`, a pure `normalize(raw)` projection and a pair of history/delivery functions. The helper supplies channel defaults, validates events and binds effectful operations to the admitted native request. Choose `history: {kind:"platform", read}` for a scoped history API, `{kind:"observed"}` for bounded in-memory history or `{kind:"none"}`. Choose native reply or text delivery independently. Report the actual outgoing native ID to support continuations. For notes, project an authenticated platform/account namespace and author; omit the capability if your client cannot establish that identity. Never use a nickname.
 
-[examples/threaded-driver.ts](examples/threaded-driver.ts) shows scoped platform reads and native delivery; [examples/mention-irc.ts](examples/mention-irc.ts) pairs another parser with an offline model. A custom low-level `ChatDriver` can be passed directly to `runBot(driver, provider, {botName})`. It is responsible for filtering unlisted groups and DMs **before** storing or emitting them.
+[examples/feed.ts](examples/feed.ts) shows the whole contract on three synthetic events: parse, read observed history and reply to the original event. A custom low-level `ChatDriver` can be passed directly to `runBot(driver, provider, {botName})`. It is responsible for filtering unlisted groups and DMs **before** storing or emitting them.
 
 For a model plugin, import `makeModelProvider` from `chat-summarizer/core/model`. Its `generateText` function handles structured summary, merge, selection, answer and verification requests. Use `generateIntentText` to implement `planIntent` and `pickMemories`; the latter returns 1-based slots, not generated note text. Additional model hooks cover standalone chat, checked follow-ups, synthesis of large windows and topic descriptions. Only functions invoked by the host perform effects; generated text is never executed. The [Codex adapter](src/adapters/llms/codex.ts) validates the CLI release, bundled model and tool-free profile before forwarding input and has no unrestricted retry. Plugins run with the operator’s privileges: only load code you trust.
 
 From the checkout, try independent plugins with no accounts:
 
 ```sh
-AI_BOT_NAME=Gokai CHAT_DRIVER_MODULE=./examples/threaded-driver.ts \
+AI_BOT_NAME=Gokai CHAT_DRIVER_MODULE=./examples/feed.ts \
   CHAT_PROVIDER_MODULE=./examples/fixture-model.ts node --import tsx src/index.ts
 ```
 

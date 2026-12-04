@@ -1,31 +1,28 @@
-// A finite, in-memory chat driver. No platform SDK or Codex login needed for the demo.
-import { Effect } from "effect"
+// A finite, protocol-free feed. All three raw events and the model are fixtures.
 import { pathToFileURL } from "node:url"
-import { runBot, type ChatDriver, type ChatMessage } from "../src/core/bot.js"
-import fixture from "./fixture-provider.js"
+import { Effect } from "effect"
+import { runBot } from "../src/core/bot.js"
+import { makeChatDriver } from "../src/core/driver.js"
 
-const record = (id: string, speaker: string, text: string, second: number): ChatMessage => ({
-  chatId: "engineering", threadId: "release", id, speaker, text,
-  timestamp: Date.UTC(2025, 2, 31, 12, 0, second),
-  isDirect: false, fromSelf: false, historical: false, mentionsSelf: false
-})
-const messages: ChatMessage[] = [
-  record("1", "Lea", "Can we ship Friday?", 1),
-  record("2", "Sam", "Friday works if the tests pass.", 2),
-  record("3", "Lea", "@Gokai catch me up on the release", 3)
+const events = [
+  { id: "1", author: "Lea", body: "Can we ship Friday?", second: 1 },
+  { id: "2", author: "Sam", body: "Friday works if the tests pass.", second: 2 },
+  { id: "3", author: "Lea", body: "@Gokai catch me up on the release", second: 3 }
 ]
-// Real drivers must filter against the operator's group list before storing or emitting any message.
-const allowedGroups = new Set(["engineering"])
-const driver: ChatDriver = {
-  run: (emit) => Effect.sync(() => messages.filter(m => !m.isDirect && allowedGroups.has(m.chatId)).forEach(emit)),
-  history: (request, { limit, since = -Infinity }) => Effect.succeed({ complete: true, messages: messages.filter(m =>
-    m.chatId === request.chatId && m.threadId === request.threadId && !m.fromSelf &&
-    m.timestamp >= since && m.timestamp < request.timestamp
-  ).slice(-limit) }),
-  reply: (request, text) => Effect.sync(() => console.log(`reply to ${request.chatId}/${request.threadId}#${request.id}:\n${text}`))
-}
+const driver = makeChatDriver<(typeof events)[number]>({
+  allowedChats: ["engineering"],
+  subscribe: emit => Effect.sync(() => events.forEach(emit)),
+  normalize: event => ({
+    chatId: "engineering", threadId: "release", id: event.id, text: event.body, speaker: event.author,
+    timestamp: Date.UTC(2025, 2, 31, 12, 0, event.second), isDirect: false, fromSelf: false, historical: false
+  }),
+  history: { kind: "observed" },
+  delivery: { kind: "native", reply: (event, text, request) =>
+    Effect.sync(() => console.log(`reply to ${request.chatId}/${request.threadId}#${event.id}:\n${text}`)) }
+})
 export default driver
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  const { default: fixture } = await import("./fixture-model.js")
   await Effect.runPromise(runBot(driver, fixture, { botName: "Gokai" }))
 }

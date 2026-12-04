@@ -15,13 +15,11 @@
     "./core/model": "./dist/core/model.js",
     "./adapters/llms/codex": "./dist/adapters/llms/codex.js",
     "./adapters/msgplatforms/whatsapp": "./dist/adapters/msgplatforms/whatsapp/index.js",
-    "./adapters/msgplatforms/irc": "./dist/adapters/msgplatforms/irc.js",
     "./adapters/storage/sqlite-memory": "./dist/adapters/storage/sqlite-memory.js"
   },
   "scripts": {
     "dev": "node --env-file-if-exists=.env --watch --import tsx src/index.ts",
     "demo": "tsx examples/feed.ts",
-    "demo:mentions": "tsx examples/mention-irc.ts",
     "replay:capture": "tsx scripts/replay-capture.ts",
     "prebuild": "node -e \"require('node:fs').rmSync('dist', { recursive: true, force: true })\"",
     "build": "tsc -p tsconfig.json",

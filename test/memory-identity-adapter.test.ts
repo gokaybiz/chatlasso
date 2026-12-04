@@ -4,35 +4,36 @@ import { Effect } from "effect"
 import { makeChatDriver } from "../src/core/driver.js"
 import type { ChatMessage } from "../src/core/bot.js"
 
-type Native = { id: string; author: string; historical?: boolean }
-const project = (native: Native) => ({ chatId: "group", threadId: "group", id: native.id, timestamp: 1,
-  speaker: native.author, text: "hello", fromSelf: false as const, isDirect: false as const,
-  historical: native.historical ?? false })
+type Native = { id: string; display: string; account?: string; historical?: boolean }
+const project = (native: Native) => ({ chatId: "group", id: native.id, timestamp: 1,
+  speaker: native.display, text: "hello", fromSelf: false, isDirect: false, historical: native.historical ?? false })
 
-test("portable memory identity remains bound to the exact live native receipt", async () => {
-  const events: Native[] = [{ id: "one", author: "Alex" }, { id: "two", author: "Alex" }, { id: "old", author: "Alex", historical: true }]
+test("portable note ownership is authenticated metadata bound to the exact live receipt, not the display name", async () => {
+  const events: Native[] = [
+    { id: "one", display: "Alex", account: "account-a" },
+    { id: "two", display: "Renamed", account: "account-a" },
+    { id: "three", display: "Alex", account: "account-b" },
+    { id: "guest", display: "Alex" },
+    { id: "old", display: "Alex", account: "account-a", historical: true }
+  ]
   const driver = makeChatDriver<Native>({ allowedChats: ["group"],
     subscribe: emit => Effect.sync(() => events.forEach(emit)), normalize: project,
     history: { kind: "none" }, delivery: { kind: "text", send: () => Effect.void },
-    memoryIdentity: native => ({ namespace: "scope", author: native.author + ":" + native.id }) })
-  const emitted: ChatMessage[] = []
-  await Effect.runPromise(driver.run(message => emitted.push(message)))
-  assert.deepEqual(driver.memoryIdentity?.(emitted[0]!), { namespace: "scope", author: "Alex:one" })
-  assert.deepEqual(driver.memoryIdentity?.(emitted[1]!), { namespace: "scope", author: "Alex:two" })
-  assert.equal(driver.memoryIdentity?.(emitted[2]!), undefined, "historical receipts are not trusted")
-  assert.equal(driver.memoryIdentity?.({ ...emitted[0]! }), undefined, "cloned labels do not copy the WeakMap receipt")
-
-  const mutable: Native = { id: "stale", author: "Alex" }
-  const staleDriver = makeChatDriver<Native>({ allowedChats: ["group"], subscribe: emit => Effect.sync(() => emit(mutable)),
-    normalize: project, history: { kind: "none" }, delivery: { kind: "text", send: () => Effect.void },
-    memoryIdentity: native => ({ namespace: "scope", author: native.author }) })
+    memoryIdentity: e => e.account ? { namespace: "fixture-account", author: e.account } : undefined })
   const received: ChatMessage[] = []
-  await Effect.runPromise(staleDriver.run(message => received.push(message)))
-  mutable.author = "Someone else"
-  assert.equal(staleDriver.memoryIdentity?.(received[0]!), undefined, "changed native author invalidates the receipt")
-  mutable.author = "Alex"
-  mutable.id = "foreign"
-  assert.equal(staleDriver.memoryIdentity?.(received[0]!), undefined, "changed native target invalidates the receipt")
+  await Effect.runPromise(driver.run(m => received.push(m)))
+  assert.equal(received.length, events.length)
+  const identity = driver.memoryIdentity!
+  const owner = { namespace: "fixture-account", author: "account-a" }
+  assert.deepEqual(received.map(identity), [owner, owner, { ...owner, author: "account-b" }, undefined, undefined])
+  assert.equal(identity({ ...received[0]! }), undefined, "a clone is not a receipt")
+
+  const first = events[0]!
+  first.account = "account-b"
+  assert.equal(identity(received[0]!), undefined, "changed native author invalidates the receipt")
+  first.account = "account-a"
+  first.id = "foreign"
+  assert.equal(identity(received[0]!), undefined, "changed native target invalidates the receipt")
 })
 
 test("portable drivers omit memory identity unless an authenticator is configured", () => {

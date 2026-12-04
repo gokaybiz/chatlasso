@@ -1,10 +1,14 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
 import { makeWhatsAppParser } from "../src/adapters/msgplatforms/whatsapp/index.js"
-import { parseIrcMessage } from "../src/adapters/msgplatforms/irc.js"
+import { platformParser } from "../src/core/message.js"
 import { routeMessage } from "../src/core/routing.js"
 
-test("WhatsApp and IRC envelopes reach the same routing decision", () => {
+test("routing depends on normalized data, not the native event format", () => {
+  const parseFixture = platformParser(({ body, replayed }: { body: string; replayed: boolean }) => ({
+    chatId: "test-room", id: "m", timestamp: 1000, speaker: "Reader", text: body,
+    historical: replayed, fromSelf: false, isDirect: false
+  }))
   const cases: ReadonlyArray<readonly [string, ("addressed" | "help")?, string?]> = [
     ["@gOkAi where did we agree to meet?", "addressed", "where did we agree to meet?"],
     ["@Gokai", "help"],
@@ -21,10 +25,10 @@ test("WhatsApp and IRC envelopes reach the same routing decision", () => {
       // but it must neither authorize the unaddressed cases nor change the text sent to planning.
       const wa = parse({ key: { remoteJid: "12345@g.us", id: "m", fromMe: false, participant: "2222@s.whatsapp.net" },
         messageTimestamp: 1, message: { extendedTextMessage: { text: "@1111 " + body, contextInfo: { mentionedJid: ["1111@s.whatsapp.net"] } } } })
-      const irc = parseIrcMessage({ line: ":Pat!client@fixture PRIVMSG #example :" + body, id: "m", timestamp: 1000, historical, fromSelf: false })
-      assert.ok(wa && irc)
+      const synthetic = parseFixture({ body, replayed: historical })
+      assert.ok(wa && synthetic)
       const route = routeMessage(wa, "Gokai")
-      assert.deepEqual(route, routeMessage(irc, "Gokai"))
+      assert.deepEqual(route, routeMessage(synthetic, "Gokai"))
       assert.equal(route?.kind, historical ? undefined : kind)
       if (route?.kind === "addressed") assert.equal(route.utterance, utterance)
     }
