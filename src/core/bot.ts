@@ -6,15 +6,16 @@ import { omitInventedOrdinals } from "./source-markers.js"
 import { appendStandaloneTurn, appendTurn, prepareFollowUpInput, prepareQuestion, sourceRefs, type SourceRef } from "./dialogue.js"
 import type { TopicInput, TopicReport } from "./activity-topics.js"
 export type { TopicInput, TopicReport } from "./activity-topics.js"
-import { AskReplies, type AskOrigin, type AskReplyTarget } from "./ask-replies.js"
+import { AskReplies, type AskOrigin, type ReplyTarget } from "./ask-replies.js"
 import { assertsBotIdentity } from "./bot-disclosure.js"
 import { summarizeRecords } from "./summary-batches.js"
-import { largerWindow, MAX_MESSAGES, timeSince, type MessageWindow } from "./windows.js"
+import { inHistoryBounds, largerWindow, MAX_MESSAGES, timeSince, type MessageWindow } from "./windows.js"
 import { isControlText, messageBody, type ChatMessage } from "./message.js"
 import { publicUtterance, routeMessage, type Route } from "./routing.js"
 export type { UnifiedData, ChatMessage, PlatformParser } from "./message.js"
 import { addressedText } from "./bot-name.js"
-import { addressedAction } from "./mentions.js"
+import { addressedAction, fillSummaryScope } from "./mentions.js"
+import type { SummaryDecision, SummarySlot, SummaryWindow } from "./summary-scope.js"
 import { mentionText } from "./mention-text.js"
 import { readPersona, type BotPersona } from "./persona.js"
 export type { BotMood, BotPersona } from "./persona.js"
@@ -27,6 +28,7 @@ import type { MemoryIdentity, MemoryQuery, MemoryStore } from "./memory.js"
 export type { WindowReasoner, WindowScope, WindowFrame, WindowPacket, WindowDraft, WindowRoute } from "./window-reasoning.js"
 export type { LanguageContext, ReplyLanguage } from "./language.js"
 export type { IntentPlan } from "./intent.js"
+export type { SummarySlot } from "./summary-scope.js"
 export type { MemoryIdentity, MemoryQuery, MemoryScope, MemoryStore } from "./memory.js"
 import { renderSummary, type SummaryReport } from "./report.js"
 import { botReply, MAX_ANSWER_CHARS, replyText, type BotReply } from "./reply-text.js"
@@ -101,8 +103,8 @@ export interface SummaryProvider {
   reviewAnswer?(check: AnswerVerification, language?: LanguageContext): Effect.Effect<AnswerReviewDecision, Error>
   /** Optional standalone informational answer; receives no chat transcript or identifiers. */
   answerGeneral?(question: string, language?: LanguageContext): Effect.Effect<GeneralAnswer, Error>
-  /** Required by an active runBot instance. Receives the addressed utterance, not history, notes or routing IDs. */
-  planIntent?(utterance: string, language?: LanguageContext): Effect.Effect<IntentPlan, Error>
+  /** A fresh request carries only the utterance. A native scope reply may also name the missing summary argument. */
+  planIntent?(utterance: string, language?: LanguageContext, missingSummaryArgument?: SummarySlot["missing"]): Effect.Effect<IntentPlan, Error>
   /** Propose 1-based slots. The host resolves them only against the exact presented notes. */
   pickMemories?(input: MemoryQuery, language?: LanguageContext): Effect.Effect<readonly number[], Error>
 }
@@ -115,15 +117,15 @@ export interface BotOptions extends BotPersona {
   readonly maxTranscriptChars?: number
 }
 
-type Task = { kind: "summary"; window: MessageWindow } | { kind: "ask"; window: MessageWindow; question: string } | { kind: "general"; question: string }
+type Task = { kind: "summary"; window: SummaryWindow; root: ChatMessage; language: string } | { kind: "ask"; window: MessageWindow; question: string } | { kind: "general"; question: string }
 interface Job {
-  message: ChatMessage; task: Task; followup?: AskReplyTarget
+  message: ChatMessage; task: Task; followup?: AskOrigin
   /** Inherit the confirmed parent's cutoff unless a different scope was requested. */
   inheritWindow?: boolean
   /** A chat intent may edit a quoted grounded draft but never authorizes reading its archive. */
   dialogueOnly?: true
 }
-interface Incoming { readonly message: ChatMessage; readonly route: Route<AskReplyTarget> }
+interface Incoming { readonly message: ChatMessage; readonly route: Route<ReplyTarget> }
 function referenceFor(job: Job): AskOrigin | undefined {
   const prior = job.followup
   if (!prior || prior.kind === "standalone" || job.inheritWindow) return prior
@@ -137,7 +139,7 @@ interface ReportReply extends BotReply { readonly standalone?: true; readonly so
 const report = Effect.fn("ChatSummarizer.report")(function*(
   driver: ChatDriver, provider: SummaryProvider, { message, task, dialogueOnly }: Job, followup: AskOrigin | undefined, max: number, monthMax: number, maxChars: number, fallback: string, privateTags: Set<string>, persona: BotPersona & { readonly botName: string }
 ): Effect.fn.Return<ReportReply, Error> {
-  const anchorMessage = followup?.kind === "grounded" ? followup.root : message
+  const anchorMessage = task.kind === "summary" ? task.root : followup?.kind === "grounded" ? followup.root : message
   if (task.kind === "general" && followup?.kind !== "standalone") {
     const ui = replyText(fallback)
     if (!provider.answerGeneral) return botReply(ui.generalUnsupported)
@@ -180,22 +182,27 @@ const report = Effect.fn("ChatSummarizer.report")(function*(
   const activity = task.kind !== "ask" ? undefined : plan?.kind === "activity"
     ? { topics: plan.topics, top: plan.top }
     : followup ? undefined : activityIntent(task.question)
-  const since = selectedWindow.kind === "time" ? timeSince(anchor.value, selectedWindow) : undefined
+  const since = selectedWindow.kind === "dates" ? selectedWindow.since : selectedWindow.kind === "time" ? timeSince(anchor.value, selectedWindow) : undefined
+  // When the range includes the request day, the native receipt (with its sequence tie-breaker) is the tighter cutoff.
+  const until = selectedWindow.kind === "dates" && selectedWindow.until <= before ? selectedWindow.until : undefined
   if (selectedWindow.kind === "time" && since === undefined) return botReply(mentionText(fallback).clarify)
   if (task.kind === "ask" && !provider.answer && !provider.windowReasoner && plan?.kind !== "activity") return botReply(replyText(fallback).unsupported)
   // One extra eligible row distinguishes an exactly-full time range from an oversized one.
   const limit = selectedWindow.kind === "count" ? selectedWindow.count : monthMax + 1
-  const page = yield* driver.history(anchorMessage, { limit, since })
+  const page = yield* driver.history(anchorMessage, { limit, since, ...(until === undefined ? {} : { until }) })
   const unique = new Map<string, ChatMessage>()
+  let complete = page.complete
   for (const item of page.messages) {
+    if (!inHistoryBounds(item, anchorMessage, since, until)) {
+      if (selectedWindow.kind === "dates") complete = false // a nonconforming reader may have applied its limit to other days
+      continue
+    }
     const body = messageBody(item)
     if (isControlText(body) || publicUtterance(persona.botName, item) !== undefined || item.isDirect || item.chatId !== anchorMessage.chatId || item.threadId !== anchorMessage.threadId || item.id === anchorMessage.id ||
-        item.fromSelf || item.selfOrigin === "bot" || !item.text.trim() || Option.isNone(DateTime.make(item.timestamp)) ||
-        item.timestamp > before || (item.timestamp === before && !(item.sequence !== undefined &&
-          anchorMessage.sequence !== undefined && item.sequence < anchorMessage.sequence)) || (since !== undefined && item.timestamp < since)) continue
+        item.fromSelf || item.selfOrigin === "bot" || !item.text.trim() || Option.isNone(DateTime.make(item.timestamp))) continue
     unique.set(item.id, item)
   }
-  const eligibleLimit = selectedWindow.kind === "time" ? monthMax : limit
+  const eligibleLimit = selectedWindow.kind === "count" ? limit : monthMax
   const eligible = [...unique.values()].sort((a, b) => a.timestamp - b.timestamp || (a.sequence ?? 0) - (b.sequence ?? 0)).slice(-eligibleLimit)
   for (const m of eligible) { const h = senderHashOf(m); if (h) privateTags.add(h) }
   const language = selectLanguage(eligible.map(item => item.text), fallback)
@@ -220,9 +227,9 @@ const report = Effect.fn("ChatSummarizer.report")(function*(
     const { ambiguous, prior } = prepared
     const requesterSenderHash = followup ? undefined : senderHashOf(message)
     const windowEnd = DateTime.formatIso(anchor.value)
-    const windowScope: WindowScope | undefined = reasoner ? { window: selectedWindow, end: windowEnd,
+    const windowScope: WindowScope | undefined = reasoner ? { window: task.window, end: windowEnd,
       ...(since !== undefined && { start: DateTime.formatIso(DateTime.makeUnsafe(since)) }),
-      available: records.length, complete: page.complete && !timeTruncated } : undefined
+      available: records.length, complete: complete && !timeTruncated } : undefined
     const input: AnswerInput = { ...prepared.input, windowEnd, ...(windowScope && { windowScope }), ...(requesterSenderHash && { requesterSenderHash }) }
     if (ambiguous) return { ...botReply(ui.whichPerson(ambiguous), "clarification"), language }
     const coverage = timeTruncated ? ui.limitedHistory(records.length) : ""
@@ -236,7 +243,7 @@ const report = Effect.fn("ChatSummarizer.report")(function*(
       verify: !provider.reviewAnswer && provider.verifyAnswer ? check => provider.verifyAnswer!(check, context) : undefined,
       review: provider.reviewAnswer ? check => provider.reviewAnswer!(check, context) : undefined,
       select: provider.selectEvidence ? input => provider.selectEvidence!(input, context) : undefined
-    }, input, { kind: selectedWindow.kind, max, next: timeTruncated ? undefined : largerWindow(selectedWindow, max, anchor.value) }, maxChars, language, prior).pipe(
+    }, input, { kind: task.window.kind, max, next: timeTruncated ? undefined : largerWindow(task.window, max, anchor.value) }, maxChars, language, prior).pipe(
       Effect.map(reply => ({ ...reply, language, sources: sourceRefs(reply.sourcePositions ?? [], eligible),
         text: coverage && reply.text !== ui.refused && reply.text !== ui.askFailed ? `${coverage} ${reply.text}` : reply.text })),
       Effect.catch(() => Effect.succeed(botReply(ui.askFailed)))
@@ -245,9 +252,9 @@ const report = Effect.fn("ChatSummarizer.report")(function*(
 
   const format = (summary: Summary | null) => Effect.try(() => {
     const report: SummaryReport = {
-      language, window: selectedWindow.kind === "count" ? { kind: "count", requestedCount: limit, before } : { kind: "time", before, since: since! },
-      included: eligible.length, coverage: { complete: page.complete && !timeTruncated,
-        note: timeTruncated ? ui.limitedHistory(eligible.length) : page.coverage ?? (page.complete ? "" : "Only available history was included.") },
+      language, window: selectedWindow.kind === "count" ? { kind: "count", requestedCount: limit, before } : { kind: "time", before: until ?? before, since: since! },
+      included: eligible.length, coverage: { complete: complete && !timeTruncated,
+        note: timeTruncated ? ui.limitedHistory(eligible.length) : page.coverage ?? (complete ? "" : "Only available history was included.") },
       ...(timeTruncated ? { truncated: { limit: monthMax } } : {}), summary
     }
     const result = driver.formatSummary ? driver.formatSummary(report) : renderSummary(report)
@@ -290,12 +297,13 @@ export const runBot = Effect.fn("ChatSummarizer.run")(function*(driver: ChatDriv
 
   const handleTask = (job: Job) => {
     const branch = referenceFor(job)
-    const fallback = job.followup?.language ?? (job.task.kind === "ask" || job.task.kind === "general" ? questionLanguage(job.task.question, defaultLanguage) : defaultLanguage)
+    const fallback = job.followup?.language ?? (job.task.kind === "summary" ? job.task.language : questionLanguage(job.task.question, defaultLanguage))
     // The branch can answer without a history read. Protect its exact tags until *this* send,
     // independently of other traffic, driver caches or whether this outcome registers a new turn.
     const privateTags = new Set<string>()
     const groundedActivity = job.followup?.kind === "grounded" ? job.followup.activity : undefined
-    for (const value of [senderHashOf(job.message), ...(groundedActivity?.rows.map(r => r.senderHash) ?? []),
+    for (const value of [senderHashOf(job.message), job.task.kind === "summary" ? senderHashOf(job.task.root) : undefined,
+      ...(groundedActivity?.rows.map(r => r.senderHash) ?? []),
       ...(job.followup?.turns.map(t => t.authorSenderHash) ?? [])]) {
       const hash = canonicalHash(value); if (hash) privateTags.add(hash)
     }
@@ -325,16 +333,26 @@ export const runBot = Effect.fn("ChatSummarizer.run")(function*(driver: ChatDriv
     )
   }
 
+  const summaryStep = (message: ChatMessage, root: ChatMessage, language: string, step: SummaryDecision) =>
+    step.kind === "summary" ? handleTask({ message, task: { ...step, root, language } }) :
+      replies.send(driver, message, mentionText(language).summaryScope(step.slot, botName), { kind: "summary-scope", root, language, slot: step.slot })
+
   const handle = Effect.fnUntraced(function*({ message, route }: Incoming) {
     if (route.kind === "help") return yield* replies.send(driver, message, mentionText(defaultLanguage).help(botName))
-    const { utterance } = route
+    const { utterance, target: parent } = route
+    if (parent?.kind === "summary-scope") {
+      if (!replies.confirmed(parent)) return
+      const step = yield* fillSummaryScope(provider, parent.slot, utterance, { language: parent.language, botName }, parent.root.timestamp, max, maxChars)
+      if (!replies.consumeScope(parent)) return // it may have expired during interpretation
+      return yield* summaryStep(message, parent.root, parent.language, step)
+    }
     if (route.kind === "continue") {
-      const prior = route.target
-      if (!replies.confirmed(prior)) return
+      const prior = parent
+      if (!prior || !replies.confirmed(prior)) return
       return yield* handleTask({ message, followup: prior, inheritWindow: true, task: prior.kind === "standalone"
         ? { kind: "general", question: utterance } : { kind: "ask", question: utterance, window: prior.window } })
     }
-    const language = route.target && replies.confirmed(route.target) ? route.target.language : questionLanguage(utterance, defaultLanguage)
+    const language = parent && replies.confirmed(parent) ? parent.language : questionLanguage(utterance, defaultLanguage)
     const action = yield* addressedAction({ planner: provider, memory: options.memory, identity: driver.memoryIdentity && (r => driver.memoryIdentity!(r)) },
       message, utterance, { language, botName }, max, maxChars).pipe(
       Effect.catch(() => Effect.succeed({ kind: "reply" as const, text: mentionText(language).failed })))
@@ -342,9 +360,9 @@ export const runBot = Effect.fn("ChatSummarizer.run")(function*(driver: ChatDriv
       const sender = senderHashOf(message)
       return yield* replies.send(driver, message, sender ? redactSenderHashes(action.text, h => h === sender) : action.text)
     }
-    if (action.kind === "summary") return yield* handleTask({ message, task: { kind: "summary", window: action.window } })
+    if (action.kind === "summary-needs-input" || action.kind === "summary") return yield* summaryStep(message, message, language, action)
     // Recheck after classification: an expired quote must not swallow an independently addressed request.
-    const target = route.target && replies.confirmed(route.target) ? route.target : undefined
+    const target = parent && replies.confirmed(parent) ? parent : undefined
     if (action.kind === "chat") {
       if (target?.kind === "grounded" && provider.planFollowUp && provider.verifyFollowUp) {
         return yield* handleTask({ message, task: { kind: "ask", question: utterance, window: target.window }, followup: target, inheritWindow: true, dialogueOnly: true })

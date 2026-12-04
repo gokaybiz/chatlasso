@@ -481,6 +481,42 @@ test("the native send hides participant keys in summaries, citations, clarificat
   assert.equal(bodies[3], "🤖 An old label: Alex […]. Actual commit: [defaced0].")
 })
 
+test("WhatsApp: replying to the delivered date question summarizes the chosen days, not the later scope turn", { timeout: 5000 }, async t => {
+  const { root } = await profile(t, true), { sock, ev } = fakeSocket(me), stop = new AbortController()
+  const march = (day: number) => Date.UTC(2025, 2, day) / 1000
+  const request = raw("request", march(7), "@Gokai summarize from March 1, 2025")
+  const reads: string[] = [], targets: string[] = [], prompts: string[] = [], inputs: string[][] = [], plans: string[] = []
+  sock.sendMessage = async (_, body, { quoted, messageId }) => {
+    targets.push(quoted.key.id!); prompts.push(body.text)
+    if (quoted === request) {
+      assert.deepEqual([reads.length, inputs.length], [0, 0])
+      const fill = { ...raw("scope", march(8), ""), message: { extendedTextMessage: { text: "2025-03-03", contextInfo: {
+        stanzaId: messageId, quotedMessage: { conversation: "Not trusted as the question." }
+      } } } }
+      setImmediate(() => notify(ev, [raw("ambient", march(8), "80"), fill, fill]))
+    } else setImmediate(() => stop.abort())
+  }
+  const driver = makeWhatsAppDriver({ stateDir: root, allowedChats: [room] }, { connect() {
+    setImmediate(() => {
+      ev.emit("connection.update", { connection: "open" })
+      sync(ev, [raw("first", march(1), "First day."), raw("last", march(4) - 1, "Last day."), raw("later", march(4), "Outside.")])
+      notify(ev, [request])
+    })
+    return sock
+  } })
+  await assert.rejects(Effect.runPromise(runBot({ ...driver, history: (original, q) => {
+    reads.push(original.id)
+    assert.deepEqual(q, { limit: 20_001, since: march(1) * 1000, until: march(4) * 1000 })
+    return driver.history(original, q)
+  } }, {
+    planIntent: q => Effect.sync(() => { plans.push(q); return { kind: "summary" as const, window: "2025-03-01..", text: null } }),
+    summarize: input => Effect.sync(() => { inputs.push(JSON.parse(input).map((m: { text: string }) => m.text)); return { events: ["Fixture recap."], discussions: [], participants: [] } })
+  }, { botName: "Gokai" }), { signal: AbortSignal.any([stop.signal, t.signal]) }))
+  assert.deepEqual(plans, ["summarize from March 1, 2025"]); assert.deepEqual(reads, ["request"])
+  assert.deepEqual(targets, ["request", "scope"]); assert.deepEqual(inputs, [["First day.", "Last day."]])
+  assert.match(prompts[0]!, /2025-03-01.*UTC/); assert.match(prompts[1]!, /Fixture recap/)
+})
+
 test("group username on the native live key fills only the matching anonymous history row", async t => {
   const { root } = await profile(t), store = new HistoryStore(root, me.id)
   t.after(() => store.close())

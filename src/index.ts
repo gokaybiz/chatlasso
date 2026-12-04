@@ -25,6 +25,7 @@ MOOD optionally sets the writing voice: diplomatic, friendly, playful, quirky, c
 CHAT_DEFAULT_LANGUAGE selects the fallback (e.g. tr). Chat-grounded replies use the majority language; standalone answers use the question’s language.
 The only built-in model backend is Codex CLI (gpt-6-luna, medium reasoning by default; CODEX_MODEL and CODEX_BIN override it). Its reply-only profile requires codex-cli 0.169.0 and a bundled model that supports medium reasoning; unsupported profiles fail before sending chat data. CHAT_MODEL_TRANSPORT is retained only to reject stale non-codex settings; custom model plugins are selected independently with CHAT_PROVIDER_MODULE.
 Address the handle alone for help, ask in ordinary language, or reply to a delivered answer to continue that branch.
+A chat summary needs a count, rolling duration or inclusive UTC dates. If asked which messages, use Reply on that prompt or send a new scoped @handle request.
 Counts 1-${MAX_MESSAGES}; UTC units: seconds, minutes, hours, days, weeks, months, years (compact or spaced). Time ranges search up to ${MAX_MESSAGES} eligible messages by default (CHAT_MAX_TIME_MESSAGES may lower this cap).`
 
 function isDriver(value: unknown): value is ChatDriver {

@@ -1,10 +1,19 @@
 import { DateTime } from "effect"
+import type { ChatMessage } from "./message.js"
 
 export const MAX_MESSAGES = 20_000
 const units = ["seconds", "minutes", "hours", "days", "weeks", "months", "years"] as const
 type Unit = typeof units[number]
 type TimeWindow = { readonly kind: "time"; readonly amount: number; readonly unit: Unit }
 export type MessageWindow = { readonly kind: "count"; readonly count: number } | TimeWindow
+
+type Position = Pick<ChatMessage, "timestamp" | "sequence">
+/** A calendar end is exclusive. The original request further limits every window, even at equal timestamps. */
+export function inHistoryBounds(row: Position, root: Position, since?: number, until?: number): boolean {
+  return (since === undefined || row.timestamp >= since) && (until === undefined || row.timestamp < until) &&
+    (row.timestamp < root.timestamp || (row.timestamp === root.timestamp && row.sequence !== undefined &&
+      root.sequence !== undefined && row.sequence < root.sequence))
+}
 
 /** Validate the entire scope field of a semantic plan. This never parses a user's question. */
 export function parseWindow(input: string, maxCount: number): MessageWindow | undefined {

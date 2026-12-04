@@ -47,6 +47,20 @@ test("only explicit mentions are planned; scoped summary/ask reuse history, othe
   assert.equal(sent.get("p2"),"Rain taps the roof.");assert.match(sent.get("usage")!,/@Gokai/);assert.equal(sent.has("slash"),false)
 })
 
+test("an unscoped summary asks before any archive or synthesis operation", async () => {
+  const sent: string[] = []
+  let reads = 0, summaries = 0
+  await Effect.runPromise(runBot({ run: emit => Effect.sync(() => emit(row("unscoped", "@Gokai summarize the chat"))),
+    history: () => Effect.sync(() => { reads++; return { messages: [], complete: true } }),
+    reply: (_, text) => Effect.sync(() => { sent.push(text) }) }, {
+    planIntent: () => Effect.succeed(plan("summary")),
+    summarize: () => Effect.sync(() => { summaries++; return summary })
+  }, { botName: "Gokai" }))
+  assert.deepEqual([reads, summaries], [0, 0])
+  assert.match(sent[0]!, /how many recent messages/i)
+  assert.match(sent[0]!, /UTC days/i)
+})
+
 test("active run requires both a public name and a planner before subscribing", async () => {
   const never: ChatDriver = { run: unused, history: unused, reply: unused }
   await assert.rejects(Effect.runPromise(runBot(never, { summarize: unused, planIntent: unused })), /AI_BOT_NAME/)

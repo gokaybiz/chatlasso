@@ -43,6 +43,7 @@ test("both history ports apply the exclusive calendar end before the row limit",
     await Effect.runPromise(driver.run(m => received.push(m)))
     const page = await Effect.runPromise(driver.history(received[5]!, { since: 2, until: 4, limit: 2 }))
     assert.deepEqual(page.messages.map(m => m.id), ["2", "3"])
+    assert.equal(page.complete, false, "an observed cache or a platform page crossing the requested bounds cannot certify coverage")
   }
 })
 

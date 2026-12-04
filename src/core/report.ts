@@ -10,7 +10,7 @@ export interface SummaryReport {
     { readonly kind: "time"; readonly since: number; readonly before: number }
   readonly included: number
   readonly coverage: { readonly complete: boolean; readonly note: string }
-  /** Present when older eligible rows were not searched due to the configured rolling-window cap. */
+  /** Present when older eligible rows were not searched due to the configured time-window cap. */
   readonly truncated?: { readonly limit: number }
   readonly summary: Summary | null
 }

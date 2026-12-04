@@ -1,6 +1,6 @@
 import { Effect } from "effect"
 import type { ChatDriver, ChatMessage, HistoryPage, HistoryQuery } from "./bot.js"
-import { MAX_MESSAGES } from "./windows.js"
+import { inHistoryBounds, MAX_MESSAGES } from "./windows.js"
 import { messageBody, isControlText, platformParser, type ParsedMessage } from "./message.js"
 import { canonicalHash } from "./sender-privacy.js"
 import type { MemoryIdentity } from "./memory.js"
@@ -28,19 +28,21 @@ export interface ChatDriverOptions<Native> extends Pick<ChatDriver, "setup" | "l
 
 const invalid = () => Effect.fail(new Error("Chat request was not admitted by this driver"))
 const keyOf = (m: ChatMessage) => JSON.stringify([m.chatId, m.threadId, m.id])
-const before = (a: ChatMessage, b: ChatMessage) => a.timestamp < b.timestamp ||
-  (a.timestamp === b.timestamp && a.sequence !== undefined && b.sequence !== undefined && a.sequence < b.sequence)
 
-function scopeHistory(rows: Iterable<ChatMessage>, request: ChatMessage, query: HistoryQuery, isNameAddress?: (text: string) => boolean) {
+function scopeHistory(rows: Iterable<ChatMessage>, request: ChatMessage, query: HistoryQuery, complete: boolean, isNameAddress?: (text: string) => boolean): HistoryPage {
   const unique = new Map<string, ChatMessage>()
   for (const m of rows) {
     if (typeof m.text !== "string") continue
-    if (query.until !== undefined && m.timestamp >= query.until) continue
+    if (!inHistoryBounds(m, request, query.since, query.until)) {
+      if (query.since !== undefined || query.until !== undefined) complete = false // a remote limit may have displaced in-range rows
+      continue
+    }
     const body = messageBody(m)
     if (m.isDirect === false && m.fromSelf === false && m.selfOrigin === undefined && m.chatId === request.chatId && m.threadId === request.threadId &&
-      m.id !== request.id && m.text.trim() && !isControlText(body) && !isNameAddress?.(m.text) && before(m, request) && (query.since === undefined || m.timestamp >= query.since)) unique.set(m.id, m)
+      m.id !== request.id && m.text.trim() && !isControlText(body) && !isNameAddress?.(m.text)) unique.set(m.id, m)
   }
-  return [...unique.values()].sort((a, b) => a.timestamp - b.timestamp || (a.sequence ?? 0) - (b.sequence ?? 0)).slice(-query.limit)
+  const messages = [...unique.values()].sort((a, b) => a.timestamp - b.timestamp || (a.sequence ?? 0) - (b.sequence ?? 0)).slice(-query.limit)
+  return { messages, complete }
 }
 
 /** Platform-specific authentication, raw events, and I/O remain inside the adapter. */
@@ -112,9 +114,9 @@ export function makeChatDriver<Native>(options: ChatDriverOptions<Native>): Chat
       if (!handle || !Number.isSafeInteger(query.limit) || query.limit < 1) return invalid()
       const { native, isNameAddress } = handle
       if (history.kind === "none") return Effect.succeed({ messages: [], complete: false })
-      if (history.kind === "observed") return Effect.succeed({ messages: scopeHistory(observed.values(), request, query, isNameAddress), complete: false })
+      if (history.kind === "observed") return Effect.succeed(scopeHistory(observed.values(), request, query, false, isNameAddress))
       if (!sameNativeTarget(native, request)) return invalid()
-      return history.read(native, request, query, isNameAddress).pipe(Effect.map(page => ({ ...page, messages: scopeHistory(page.messages, request, query, isNameAddress) })))
+      return history.read(native, request, query, isNameAddress).pipe(Effect.map(page => ({ ...page, ...scopeHistory(page.messages, request, query, page.complete, isNameAddress) })))
     }),
     reply: (request, text, onNativeId) => Effect.suspend(() => {
       const handle = handles.get(request)

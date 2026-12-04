@@ -1,12 +1,13 @@
 import { Effect } from "effect"
 import type { ChatMessage, SummaryProvider } from "./bot.js"
-import { resolveIntent, type HistoryIntent } from "./intent.js"
+import { intentInput, resolveIntent, type AskIntent } from "./intent.js"
 import type { LanguageContext } from "./language.js"
 import { MAX_NOTE_CHARS, MAX_NOTES, selectedNotes, type MemoryIdentity, type MemoryStore } from "./memory.js"
 import { mentionText } from "./mention-text.js"
 import { replyText } from "./reply-text.js"
+import { decideSummaryScope, needsScope, numericScopeLiteral, type SummarySlot, type SummaryDecision } from "./summary-scope.js"
 
-type Action = HistoryIntent | { readonly kind: "chat" } | { readonly kind: "reply"; readonly text: string }
+type Action = AskIntent | SummaryDecision | { readonly kind: "chat" } | { readonly kind: "reply"; readonly text: string }
 const reply = (text: string): Action => ({ kind: "reply", text })
 const validKey = (s: unknown): s is string => typeof s === "string" && !!s.trim() && s.length <= 512 && !s.includes("\0")
 interface Services {
@@ -15,17 +16,28 @@ interface Services {
   readonly identity?: (request: ChatMessage) => MemoryIdentity | undefined
 }
 
+/** Even a misclassified argument can only produce a summary or another scope prompt. */
+export const fillSummaryScope = Effect.fn("ChatSummarizer.fillSummaryScope")(function*(planner: Pick<SummaryProvider, "planIntent">, slot: SummarySlot,
+  utterance: string, context: LanguageContext, anchor: number, max: number, maxChars: number): Effect.fn.Return<SummaryDecision> {
+  const literal = decideSummaryScope(utterance, max, anchor, slot)
+  if (literal) return literal
+  if (numericScopeLiteral(utterance) || !planner.planIntent || JSON.stringify(intentInput(utterance, slot.missing)).length > maxChars) return needsScope(slot)
+  const raw = yield* planner.planIntent(utterance, context, slot.missing).pipe(Effect.catch(() => Effect.succeed(undefined)))
+  const result = resolveIntent(raw, utterance, max, anchor, slot)
+  return result?.kind === "summary" || result?.kind === "summary-needs-input" ? result : needsScope(slot)
+})
+
 /** No history or delivery capability here. Only a checked intent can reach a scoped memory function. */
 export const addressedAction = Effect.fn("ChatSummarizer.addressedAction")(function*(services: Services, message: ChatMessage,
   utterance: string, context: LanguageContext, max: number, maxChars: number): Effect.fn.Return<Action, Error> {
   const ui = mentionText(context.language), { planner, memory } = services
-  if (!planner.planIntent || JSON.stringify({ utterance }).length > maxChars) return reply(ui.failed)
+  if (!planner.planIntent || JSON.stringify(intentInput(utterance)).length > maxChars) return reply(ui.failed)
   const raw = yield* planner.planIntent(utterance, context)
-  const intent = resolveIntent(raw, utterance, max)
+  const intent = resolveIntent(raw, utterance, max, message.timestamp)
   if (!intent) return reply(ui.clarify)
   switch (intent.kind) {
     case "chat": return { kind: "chat" }
-    case "ask": case "summary": return intent
+    case "ask": case "summary": case "summary-needs-input": return intent
     case "help": return reply(ui.help(context.botName!))
     case "clarify": return reply(ui.clarify)
     case "refuse": return reply(replyText(context.language).generalRefused)

@@ -1,6 +1,7 @@
-import { Schema } from "effect"
+import { Option, Schema } from "effect"
 import { MAX_NOTE_CHARS } from "./memory.js"
 import { MAX_UTTERANCE_CHARS } from "./message.js"
+import { decideSummaryScope, type SummaryDecision, type SummarySlot } from "./summary-scope.js"
 import { parseWindow, type MessageWindow } from "./windows.js"
 
 export const IntentPlanSchema = Schema.Struct({
@@ -9,28 +10,32 @@ export const IntentPlanSchema = Schema.Struct({
   text: Schema.NullOr(Schema.String)
 })
 export type IntentPlan = typeof IntentPlanSchema.Type
-const decodePlan = Schema.decodeUnknownSync(IntentPlanSchema, { onExcessProperty: "error" })
+const decodePlan = Schema.decodeUnknownOption(IntentPlanSchema, { onExcessProperty: "error" })
+export const intentInput = (utterance: string, missing?: SummarySlot["missing"]) =>
+  missing === undefined ? { utterance } : { utterance, missingSummaryArgument: missing }
 
-export interface HistoryIntent {
-  readonly kind: "summary" | "ask"
+export interface AskIntent {
+  readonly kind: "ask"
   readonly window: MessageWindow
   /** A defaulted window may inherit the cutoff of the delivered reply. */
   readonly explicitWindow: boolean
 }
 export type ResolvedIntent =
   | { readonly kind: "chat" | "recall" | "help" | "clarify" | "refuse" }
-  | HistoryIntent
+  | SummaryDecision | AskIntent
   | { readonly kind: "remember" | "forget"; readonly text: string }
 
 /** Validate an untrusted semantic proposal and reduce it to a closed host-side action. */
-export function resolveIntent(plan: unknown, utterance: string, max: number): ResolvedIntent | undefined {
+export function resolveIntent(plan: unknown, utterance: string, max: number, anchor: number, pending?: SummarySlot): ResolvedIntent | undefined {
   if (typeof utterance !== "string" || !utterance.trim() || utterance.length > MAX_UTTERANCE_CHARS || !Number.isSafeInteger(max) || max < 1) return
-  let decoded: IntentPlan
-  try {
-    decoded = decodePlan(plan)
-  } catch { return }
+  const proposal = decodePlan(plan)
+  if (Option.isNone(proposal)) return
+  const decoded = proposal.value
+  if (decoded.window !== null && decoded.window.length > MAX_UTTERANCE_CHARS) return
 
-  if (decoded.kind === "summary" || decoded.kind === "ask") {
+  if (decoded.kind === "summary") return decoded.text === null ? decideSummaryScope(decoded.window, max, anchor, pending) : undefined
+  if (pending) return // an argument reply can never switch operations
+  if (decoded.kind === "ask") {
     if (decoded.text !== null) return
     const window: MessageWindow | undefined = decoded.window === null
       ? { kind: "count", count: Math.min(50, max) } : parseWindow(decoded.window, max)
