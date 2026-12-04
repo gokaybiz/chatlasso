@@ -7,7 +7,7 @@ import { makeChatDriver } from "../src/core/driver.js"
 const events = [
   { id: "1", author: "Lea", body: "Can we ship Friday?", second: 1 },
   { id: "2", author: "Sam", body: "Friday works if the tests pass.", second: 2 },
-  { id: "3", author: "Lea", body: "@Gokai catch me up on the release", second: 3 }
+  { id: "3", author: "Lea", body: "@Gokai catch me up on the last two messages about the release", second: 3 }
 ]
 const driver = makeChatDriver<(typeof events)[number]>({
   allowedChats: ["engineering"],

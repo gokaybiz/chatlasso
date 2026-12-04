@@ -39,7 +39,7 @@ test("custom driver and provider are independent; stale transports fail closed b
   const cwd = await temp(t)
   const driver = fileURLToPath(new URL("../examples/feed.ts", import.meta.url))
   const provider = join(cwd, "provider.mjs")
-  await writeFile(provider, `import { Effect } from ${JSON.stringify(import.meta.resolve("effect"))}; export default { planIntent: () => Effect.succeed({kind:"summary",window:null,text:null}), summarize: () => Effect.succeed({ participants: [], discussions: [], events: ["offline plugin"] }) }`)
+  await writeFile(provider, `import { Effect } from ${JSON.stringify(import.meta.resolve("effect"))}; export default { planIntent: () => Effect.succeed({kind:"summary",window:"2",text:null}), summarize: () => Effect.succeed({ participants: [], discussions: [], events: ["offline plugin"] }) }`)
   const env = { CHAT_DRIVER_MODULE: driver, CHAT_PROVIDER_MODULE: provider, CODEX_BIN: join(cwd, "does-not-exist"), OPENAI_API_KEY: "synthetic-only" }
   const result = await cli(cwd, [], env)
   assert.match(result.stdout, /offline plugin/)
@@ -79,7 +79,7 @@ test("a legacy allow-all flag cannot activate WhatsApp, even with one listed gro
 test("CLI accepts a provider independently of its driver and never loads providers for passive commands", async t => {
   const cwd = await temp(t)
   const file = join(cwd, "provider.mjs")
-  await writeFile(file, `import { Effect } from ${JSON.stringify(import.meta.resolve("effect"))};\nexport default { planIntent: () => Effect.succeed({kind:"summary",window:null,text:null}), summarize: transcript => Effect.succeed({ participants: [], discussions: [], events: ['records=' + JSON.parse(transcript).length] }) }`)
+  await writeFile(file, `import { Effect } from ${JSON.stringify(import.meta.resolve("effect"))};\nexport default { planIntent: () => Effect.succeed({kind:"summary",window:"2",text:null}), summarize: transcript => Effect.succeed({ participants: [], discussions: [], events: ['records=' + JSON.parse(transcript).length] }) }`)
   const env = { CHAT_DRIVER_MODULE: fileURLToPath(new URL("../examples/feed.ts", import.meta.url)), CHAT_PROVIDER_MODULE: file, CODEX_BIN: "does-not-exist", CHAT_MAX_TIME_MESSAGES: "20000" }
   const { stdout, stderr } = await cli(cwd, [], env)
   assert.match(stdout, /engineering\/release#3/)

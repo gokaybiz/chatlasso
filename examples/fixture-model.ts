@@ -17,5 +17,5 @@ export default makeModelProvider(({ operation, input }) => Effect.sync(() => {
     case "verifyAnswer": return JSON.stringify({ supported: false })
   }
 }), { generateIntentText: ({ operation }) => Effect.succeed(JSON.stringify(
-  operation === "planIntent" ? { kind: "summary", window: null, text: null } : { slots: [] }
+  operation === "planIntent" ? { kind: "summary", window: "2", text: null } : { slots: [] }
 )) })
