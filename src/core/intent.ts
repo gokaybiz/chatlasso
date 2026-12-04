@@ -26,9 +26,8 @@ export function resolveIntent(plan: unknown, utterance: string, max: number): Re
   if (decoded.kind === "summary" || decoded.kind === "ask") {
     if (decoded.text !== null) return
     if (decoded.window === null) return { kind: decoded.kind, window: { kind: "count", count: Math.min(50, max) } }
-    const parsed = parseWindow(decoded.window, max)
-    if (!parsed || parsed.rest !== "") return
-    return { kind: decoded.kind, window: parsed.window }
+    const window = parseWindow(decoded.window, max)
+    return window && { kind: decoded.kind, window }
   }
   if (decoded.kind === "remember" || decoded.kind === "forget") {
     const text = decoded.text

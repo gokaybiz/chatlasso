@@ -6,18 +6,16 @@ type Unit = typeof units[number]
 type TimeWindow = { readonly kind: "time"; readonly amount: number; readonly unit: Unit }
 export type MessageWindow = { readonly kind: "count"; readonly count: number } | TimeWindow
 
-/** Consume only the window prefix; the rest of a question retains its original spelling and whitespace. */
-export function parseWindow(input: string, maxCount: number): { window: MessageWindow; rest: string } | undefined {
-  const match = /^(\d+)([a-z]*)(?=\s|$)/i.exec(input)
+/** Validate the entire scope field of a semantic plan. This never parses a user's question. */
+export function parseWindow(input: string, maxCount: number): MessageWindow | undefined {
+  const match = /^(\d+)(?:\s*([a-z]+))?$/i.exec(input.trimEnd())
   if (!match) return
   const amount = Number(match[1])
   if (!Number.isSafeInteger(amount) || amount <= 0) return
-  const rest = input.slice(match[0].length).trimStart()
-  const suffix = match[2]!
-  const candidate = (suffix || /^\S+/.exec(rest)?.[0] || "").toLowerCase()
-  const unit = suffix.toLowerCase() === "h" ? "hours" : units.find(u => candidate === u || candidate === u.slice(0, -1))
-  if (unit) return { window: { kind: "time", amount, unit }, rest: suffix ? rest : rest.slice(candidate.length).trimStart() }
-  if (!suffix && amount <= Math.min(maxCount, MAX_MESSAGES)) return { window: { kind: "count", count: amount }, rest }
+  const suffix = match[2]?.toLowerCase()
+  if (!suffix) return amount <= Math.min(maxCount, MAX_MESSAGES) ? { kind: "count", count: amount } : undefined
+  const unit = suffix === "h" ? "hours" : units.find(u => suffix === u || suffix === u.slice(0, -1))
+  if (unit) return { kind: "time", amount, unit }
 }
 
 /** Calendar arithmetic on the message's UTC instant, never on a worker's current clock. */

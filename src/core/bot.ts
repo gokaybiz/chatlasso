@@ -116,7 +116,7 @@ export interface BotOptions extends BotPersona {
 type Task = { kind: "summary"; window: MessageWindow } | { kind: "ask"; window: MessageWindow; question: string } | { kind: "general"; question: string }
 interface Job {
   message: ChatMessage; task: Task; followup?: AskReplyTarget
-  /** Only a plain reply inherits its parent's requested window. */
+  /** Inherit the confirmed parent's cutoff unless a different scope was requested. */
   inheritWindow?: boolean
   /** A chat intent may edit a quoted grounded draft but never authorizes reading its archive. */
   dialogueOnly?: true
@@ -136,7 +136,6 @@ const report = Effect.fn("ChatSummarizer.report")(function*(
   driver: ChatDriver, provider: SummaryProvider, { message, task, dialogueOnly }: Job, followup: AskOrigin | undefined, max: number, monthMax: number, maxChars: number, fallback: string, privateTags: Set<string>, persona: BotPersona & { readonly botName: string }
 ): Effect.fn.Return<ReportReply, Error> {
   const anchorMessage = followup && followup.kind !== "standalone" ? followup.root : message
-  const usage = () => botReply(mentionText(fallback).help(persona.botName))
   if (task.kind === "general" && followup?.kind !== "standalone") {
     const ui = replyText(fallback)
     if (!provider.answerGeneral) return botReply(ui.generalUnsupported)
@@ -175,12 +174,12 @@ const report = Effect.fn("ChatSummarizer.report")(function*(
   if (task.kind === "general" || dialogueOnly) return botReply(replyText(fallback).unconfirmed)
   const selectedWindow = task.window, before = anchorMessage.timestamp
   const anchor = DateTime.make(before)
-  if (Option.isNone(anchor)) return usage()
+  if (Option.isNone(anchor)) return botReply(mentionText(fallback).clarify)
   const activity = task.kind !== "ask" ? undefined : plan?.kind === "activity"
     ? { topics: plan.topics, top: plan.top }
     : followup ? undefined : activityIntent(task.question)
   const since = selectedWindow.kind === "time" ? timeSince(anchor.value, selectedWindow) : undefined
-  if (selectedWindow.kind === "time" && since === undefined) return usage()
+  if (selectedWindow.kind === "time" && since === undefined) return botReply(mentionText(fallback).clarify)
   if (task.kind === "ask" && !provider.answer && !provider.windowReasoner && plan?.kind !== "activity") return botReply(replyText(fallback).unsupported)
   // One extra eligible row distinguishes an exactly-full time range from an oversized one.
   const limit = selectedWindow.kind === "count" ? selectedWindow.count : monthMax + 1

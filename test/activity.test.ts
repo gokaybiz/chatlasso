@@ -22,9 +22,9 @@ test("activity intent distinguishes rankings from opinions, other percentages an
     "En iyi kim konusuyor? Bir örnek ver."]) assert.equal(activityIntent(q), undefined, q)
   assert.equal(activityIntent("Kim hangi konularda konuştu?")?.topics, true)
   assert.equal(activityIntent("rank participants by message count, top 8\nFollow-up: ilk 3")?.top, 3)
-  assert.equal(parseWindow("72h soru?", 10)?.window.kind, "time")
-  assert.deepEqual(parseWindow("72h soru?", 10), parseWindow("72 hours soru?", 10))
-  assert.equal(parseWindow("72hrsX soru?", 20_000), undefined)
+  assert.deepEqual(parseWindow("72h", 10), { kind: "time", amount: 72, unit: "hours" })
+  assert.deepEqual(parseWindow("72h", 10), parseWindow("72 hours", 10))
+  for (const invalid of ["72hrsX", "72h soru?", "72 hours and counting", "3 monthly plans?"]) assert.equal(parseWindow(invalid, 20_000), undefined)
 })
 
 test("top N and Other use the full denominator, not insertion order; identical names stay distinct", () => {
