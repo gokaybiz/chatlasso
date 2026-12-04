@@ -8,9 +8,10 @@ import { makeModelProvider, type ModelRequest } from "../src/core/model.js"
 const plan = (kind: string, window: string | null = null, text: string | null = null) => ({ kind, window, text })
 
 test("intent plans are closed, bounded semantic proposals reduced to deterministic host actions", () => {
-  assert.deepEqual(resolveIntent(plan("summary", "1 week"), "last week", 20_000), { kind: "summary", window: { kind: "time", amount: 1, unit: "weeks" } })
-  assert.deepEqual(resolveIntent(plan("ask", null), "what happened?", 200), { kind: "ask", window: { kind: "count", count: 50 } })
-  assert.deepEqual(resolveIntent(plan("ask", "12"), "12", 100), { kind: "ask", window: { kind: "count", count: 12 } })
+  assert.deepEqual(resolveIntent(plan("summary", "1 week"), "last week", 20_000), { kind: "summary", window: { kind: "time", amount: 1, unit: "weeks" }, explicitWindow: true })
+  assert.deepEqual(resolveIntent(plan("ask", null), "what happened?", 200), { kind: "ask", window: { kind: "count", count: 50 }, explicitWindow: false })
+  assert.deepEqual(resolveIntent(plan("ask", "50"), "the last 50", 200), { kind: "ask", window: { kind: "count", count: 50 }, explicitWindow: true })
+  assert.deepEqual(resolveIntent(plan("ask", "12"), "12", 100), { kind: "ask", window: { kind: "count", count: 12 }, explicitWindow: true })
   assert.deepEqual(resolveIntent(plan("remember", null, "launch is Friday"), "Remember: launch is Friday", 100), { kind: "remember", text: "launch is Friday" })
   for (const invalid of [
     { ...plan("summary", "1 week"), unexpected: true }, plan("ask", "/ask 99"), plan("ask", "999999999999999999999"),

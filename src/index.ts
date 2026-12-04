@@ -43,11 +43,13 @@ async function selectDriver(mode: "setup" | "start" | "list", botName?: string):
     if (!isDriver(driver)) throw new Error("CHAT_DRIVER_MODULE must default-export a ChatDriver with run, history and reply methods.")
     return driver
   }
-  const allowAllChats = process.env.WHATSAPP_ALLOW_ALL === "1"
+  if (mode === "start" && process.env.WHATSAPP_ALLOW_ALL === "1") {
+    throw new Error("WHATSAPP_ALLOW_ALL is no longer supported. Configure exact group IDs in WHATSAPP_ALLOWED_CHATS.")
+  }
   const allowedChats = (process.env.WHATSAPP_ALLOWED_CHATS ?? "").split(",").map(x => x.trim()).filter(Boolean)
   if (mode !== "start" && !process.stdout.isTTY) throw new Error("Run setup or chat discovery in a private interactive terminal, not a redirected log.")
   const { makeWhatsAppDriver } = await import("./adapters/msgplatforms/whatsapp/index.js")
-  return makeWhatsAppDriver({ botName, allowAllChats, allowedChats, stateDir: process.env.CHAT_SUMMARIZER_STATE_DIR,
+  return makeWhatsAppDriver({ botName, allowedChats, stateDir: process.env.CHAT_SUMMARIZER_STATE_DIR,
     pairingPhone: process.env.WHATSAPP_PAIRING_PHONE })
 }
 

@@ -5,25 +5,25 @@ import type { StoredTurn } from "./dialogue.js"
 import type { ActivitySnapshot } from "./activity-reference.js"
 
 export type AskOrigin =
-  | { readonly kind?: "grounded"; readonly root: ChatMessage; readonly question: string; readonly window: MessageWindow; readonly language: string; readonly turns: readonly StoredTurn[]; readonly activity?: ActivitySnapshot }
+  | { readonly kind: "grounded"; readonly root: ChatMessage; readonly question: string; readonly window: MessageWindow; readonly language: string; readonly turns: readonly StoredTurn[]; readonly activity?: ActivitySnapshot }
   | { readonly kind: "standalone"; readonly language: string; readonly turns: readonly StoredTurn[] }
-type Target = AskOrigin & { readonly key: string; readonly expires: number; delivered: boolean }
+export type AskReplyTarget = AskOrigin & { readonly key: string; readonly expires: number; delivered: boolean }
 const keyOf = (chat: string, thread: string, id: string) => JSON.stringify([chat, thread, id])
 
 /** A quote is a continuation only if this run actually sent the addressed reply in that room/thread. */
 export class AskReplies {
-  private readonly targets = new Map<string, Target>()
+  private readonly targets = new Map<string, AskReplyTarget>()
   lookup(chat: string, thread: string, id: string) {
     const key = keyOf(chat, thread, id), target = this.targets.get(key)
     if (target && target.expires <= Date.now()) { this.targets.delete(key); return }
     return target
   }
-  confirmed(target: Target) {
+  confirmed(target: AskReplyTarget) {
     return target.delivered && target.expires > Date.now() && this.targets.get(target.key) === target
   }
   send(driver: ChatDriver, message: ChatMessage, text: string, origin?: AskOrigin) {
     if (!origin) return driver.reply(message, text)
-    let target: Target | undefined, open = true
+    let target: AskReplyTarget | undefined, open = true
     return driver.reply(message, text, id => {
       if (!open || target || typeof id !== "string" || !id.trim() || id.length > 256 || id === message.id) return
       const key = keyOf(message.chatId, message.threadId, id)
@@ -39,4 +39,3 @@ export class AskReplies {
     })))
   }
 }
-export type AskReplyTarget = Target

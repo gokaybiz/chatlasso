@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto"
-import type { ChatMessage } from "./bot.js"
+import { MAX_UTTERANCE_CHARS, type ChatMessage } from "./message.js"
 import type { AskOrigin } from "./ask-replies.js"
 import { share } from "./activity-reference.js"
 import { senderHashOf } from "./sender-privacy.js"
@@ -64,11 +64,11 @@ function dialogueContext(branch: AskOrigin, message: ChatMessage, latestUtteranc
       })) } }) }
 }
 /** Compatibility text for existing providers. Never cut the new question to make room for an old one. */
-function branchQuestion(root: string, previous: readonly string[], latest: string, limit: number) {
+function branchQuestion(root: string, previous: readonly string[], latest: string) {
   let question = latest
   const delimiter = "\nFollow-up: "
   for (const prior of [...previous.filter(s => s !== clip(root, UTTERANCE_CHARS)), root]) {
-    const room = limit - question.length - delimiter.length
+    const room = MAX_UTTERANCE_CHARS - question.length - delimiter.length
     if (room < 24) break
     question = clip(prior, room) + delimiter + question
   }
@@ -91,7 +91,7 @@ interface PreparedQuestion { readonly input: AnswerInput; readonly ambiguous?: r
 
 /** Project only the scoped page and the one addressed branch onto provider-safe fields. */
 export function prepareQuestion(latest: string, message: ChatMessage, records: readonly TranscriptRecord[], originals: readonly ChatMessage[],
-  limit: number, branch?: AskOrigin, plan?: FollowUpPlan): PreparedQuestion {
+  branch?: AskOrigin, plan?: FollowUpPlan): PreparedQuestion {
   const previous = branch ? [...branch.turns].reverse().map(t => t.utterance) : []
   const question = plan?.kind === "search" ? plan.question : latest
   const newScope = branch?.kind === "standalone" || branch?.root === message
@@ -118,7 +118,7 @@ export function prepareQuestion(latest: string, message: ChatMessage, records: r
   const referenceOnly = plan?.kind === "reuse"
   return {
     ambiguous: referenceOnly ? undefined : participants.ambiguous,
-    input: { question: branchQuestion(branch.question, previous, question, limit), messages, ...hints,
+    input: { question: branchQuestion(branch.question, previous, question), messages, ...hints,
       ...(last ? { previousReply: clip(last.reply, 900) } : {}), dialogue: dialogueContext(branch, message, latest) },
     prior: { positions, referenceOnly }
   }

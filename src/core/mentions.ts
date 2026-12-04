@@ -1,14 +1,12 @@
 import { Effect } from "effect"
 import type { ChatMessage, SummaryProvider } from "./bot.js"
-import { resolveIntent } from "./intent.js"
+import { resolveIntent, type HistoryIntent } from "./intent.js"
 import type { LanguageContext } from "./language.js"
 import { MAX_NOTE_CHARS, MAX_NOTES, selectedNotes, type MemoryIdentity, type MemoryStore } from "./memory.js"
 import { mentionText } from "./mention-text.js"
 import { replyText } from "./reply-text.js"
-import type { MessageWindow } from "./windows.js"
 
-type Action = { readonly kind: "chat" } | { readonly kind: "summary" | "ask"; readonly window: MessageWindow; readonly explicitWindow: boolean }
-  | { readonly kind: "reply"; readonly text: string }
+type Action = HistoryIntent | { readonly kind: "chat" } | { readonly kind: "reply"; readonly text: string }
 const reply = (text: string): Action => ({ kind: "reply", text })
 const validKey = (s: unknown): s is string => typeof s === "string" && !!s.trim() && s.length <= 512 && !s.includes("\0")
 interface Services {
@@ -27,7 +25,7 @@ export const addressedAction = Effect.fn("ChatSummarizer.addressedAction")(funct
   if (!intent) return reply(ui.clarify)
   switch (intent.kind) {
     case "chat": return { kind: "chat" }
-    case "ask": case "summary": return { ...intent, explicitWindow: raw.window !== null }
+    case "ask": case "summary": return intent
     case "help": return reply(ui.help(context.botName!))
     case "clarify": return reply(ui.clarify)
     case "refuse": return reply(replyText(context.language).generalRefused)

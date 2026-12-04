@@ -1,9 +1,9 @@
 import { Effect, Schema } from "effect"
 import type { ParticipantHint } from "./participants.js"
 import { batchStarts, evidenceRecords } from "./question-context.js"
-import { isControlText } from "./message.js"
+import { isControlText, MAX_UTTERANCE_CHARS } from "./message.js"
 import { evidenceSample } from "./evidence-sample.js"
-import { botReply, replyText, type BotReply } from "./reply-text.js"
+import { botReply, MAX_ANSWER_CHARS, replyText, type BotReply } from "./reply-text.js"
 import { fitDialogue } from "./dialogue.js"
 import { groundedNotice } from "./question-notices.js"
 import { omitInventedOrdinals, omitSourceMarkers } from "./source-markers.js"
@@ -50,14 +50,12 @@ export interface FollowUpInput {
   readonly dialogue: DialogueContext
   readonly priorVerifiedSourcesAvailable: boolean
 }
-export { MAX_UTTERANCE_CHARS as MAX_QUESTION_CHARS } from "./message.js"
-import { MAX_UTTERANCE_CHARS as MAX_QUESTION_CHARS } from "./message.js"
 const nonblankText = (limit: number) => Schema.String.check(Schema.isMaxLength(limit), Schema.isPattern(/\S/u))
 const reportRank = Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 10 }))
 const FollowUpPlanSchema = Schema.Union([
   Schema.Struct({ kind: Schema.Literals(["context", "clarify"]), answer: nonblankText(1_000), focus: Schema.optionalKey(reportRank) }),
   Schema.Struct({ kind: Schema.Literal("reuse") }),
-  Schema.Struct({ kind: Schema.Literal("search"), question: nonblankText(MAX_QUESTION_CHARS) }),
+  Schema.Struct({ kind: Schema.Literal("search"), question: nonblankText(MAX_UTTERANCE_CHARS) }),
   Schema.Struct({ kind: Schema.Literal("activity"), top: reportRank, topics: Schema.Boolean })
 ])
 export type FollowUpPlan = typeof FollowUpPlanSchema.Type
@@ -152,7 +150,7 @@ function citationSlot(n: number, quote: string, shown: readonly TranscriptRecord
 }
 
 function citedSources(answer: Answer, records: readonly TranscriptRecord[], repairWindow?: readonly TranscriptRecord[]) {
-  if (!answer.found || !answer.answer.trim() || answer.answer.length > 2000 || !answer.evidence.length || answer.evidence.length > 3) return
+  if (!answer.found || !answer.answer.trim() || answer.answer.length > MAX_ANSWER_CHARS || !answer.evidence.length || answer.evidence.length > 3) return
   const sources: (TranscriptRecord & { quote: string })[] = [], positions: number[] = []
   for (const { message, quote } of answer.evidence) {
     if (!Number.isSafeInteger(message) || message < 1 || !quote.trim() || quote.length > 300) return

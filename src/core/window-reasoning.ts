@@ -4,6 +4,7 @@ import type { DialogueContext, TranscriptRecord } from "./questions.js"
 import type { ParticipantHint } from "./participants.js"
 import type { ActivityIntent } from "./activity-reference.js"
 import type { LanguageContext } from "./language.js"
+import { MAX_ANSWER_CHARS } from "./reply-text.js"
 import { omitInventedOrdinals, omitSourceMarkers } from "./source-markers.js"
 
 export interface WindowScope {
@@ -42,7 +43,7 @@ export interface WindowReasoner {
 }
 const decodeDraft = Schema.decodeUnknownEffect(WindowDraftSchema, { onExcessProperty: "error" })
 export const decodeWindowRoute = Schema.decodeUnknownEffect(WindowRouteSchema)
-const reserve = (max: number) => Math.min(2_024, Math.floor(max / 4))
+const reserve = (max: number) => Math.min(MAX_ANSWER_CHARS + 24, Math.floor(max / 4))
 type Outcome = { readonly kind: "answer"; readonly text: string } | { readonly kind: "refused" | "tooLarge" }
   | { readonly kind: "unverified"; readonly inspected: number }
 
@@ -77,7 +78,7 @@ export const writeChecked = Effect.fnUntraced(function*(reasoner: WindowReasoner
     if (proposed) return yield* Effect.fail(new Error("Unexpected text for a declined context response"))
     return draft.status === "refused" ? { kind: "refused" } : unverified()
   }
-  if (!proposed || proposed.length > 2_000) return yield* Effect.fail(new Error("Invalid grounded context response"))
+  if (!proposed || proposed.length > MAX_ANSWER_CHARS) return yield* Effect.fail(new Error("Invalid grounded context response"))
   // Notes are internal. For a reader-facing reply, check the text after removing private citation decorations.
   const text = packet.stage === "observe" ? proposed : omitSourceMarkers(omitInventedOrdinals(proposed, originals),
     n => n >= 1 && n <= originals.length || originals.some(r => r.sourcePosition === n || r.replyToPosition === n),

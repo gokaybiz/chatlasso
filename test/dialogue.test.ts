@@ -198,7 +198,7 @@ test("semantic context replies are checked against displayed report facts; copie
   }))
   const turns = [follow("self", "🌀", actor, "root"), follow("who", "another novel phrase", photo, "root"),
     { ...follow("copied-label", "same arbitrary comment", null, "root"), speaker: "rana_OS" }]
-  const provider: SummaryProvider = { windowReasoner: chooseReport, summarize:noSummary, planFollowUp: input => Effect.succeed({ kind:"context", answer:"This displayed report contains computed participation counts." }),
+  const provider: SummaryProvider = { windowReasoner: chooseReport, summarize:noSummary, planFollowUp: () => Effect.succeed({ kind:"context", answer:"This displayed report contains computed participation counts." }),
     verifyFollowUp: input => Effect.succeed(input.dialogue.currentRequester !== "rana_OS") }
   const { sent, anchors } = await play(root, turns, () => rows, provider)
   assert.deepEqual(anchors, ["root"], "supported report context does not trigger a transcript scan")
@@ -236,7 +236,9 @@ test("a semantic refinement can focus displayed context, while a new fact return
       : { kind:"context", answer:"This refers to displayed row two.", focus:2 }),
     verifyFollowUp: input => Effect.succeed(input.dialogue.activity?.rows.some(r => r.rank === 2) === true),
     answer: input => Effect.sync(() => {
-      const report = input.dialogue?.activity; assert.equal(report?.focus, 2); assert.equal(report.total, 3)
+      assert.equal(input.dialogue?.latestUtterance, "new factual claim")
+      assert.match(input.question, /What did the second unnamed participant say about the venue\?$/)
+      const report = input.dialogue.activity; assert.equal(report?.focus, 2); assert.equal(report.total, 3)
       assert.doesNotMatch(JSON.stringify(input), /key:actor|key:photographer/)
       const index = input.messages.findIndex(m => m.activityRank === report.focus); assert.equal(input.messages[index]?.text, rows[1]!.text)
       return { found:true, language:"en", answer:"They booked Studio North.", evidence:[{message:index + 1, quote:rows[1]!.text}] }

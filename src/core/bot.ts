@@ -18,7 +18,7 @@ import { addressedAction } from "./mentions.js"
 import { mentionText } from "./mention-text.js"
 import { readPersona, type BotPersona } from "./persona.js"
 export type { BotMood, BotPersona } from "./persona.js"
-import { answerQuestion, decodeFollowUpPlan, GeneralAnswerSchema, MAX_QUESTION_CHARS, type Answer, type AnswerInput, type AnswerReviewDecision, type AnswerVerification, type EvidenceSelection, type ExampleAnswerInput, type FollowUpInput, type FollowUpPlan, type FollowUpVerification, type GeneralAnswer } from "./questions.js"
+import { answerQuestion, decodeFollowUpPlan, GeneralAnswerSchema, type Answer, type AnswerInput, type AnswerReviewDecision, type AnswerVerification, type EvidenceSelection, type ExampleAnswerInput, type FollowUpInput, type FollowUpPlan, type FollowUpVerification, type GeneralAnswer } from "./questions.js"
 import { languageCode, questionLanguage, selectLanguage, type LanguageContext } from "./language.js"
 export type { ParticipantHint } from "./participants.js"
 import type { WindowReasoner, WindowScope } from "./window-reasoning.js"
@@ -29,7 +29,7 @@ export type { LanguageContext, ReplyLanguage } from "./language.js"
 export type { IntentPlan } from "./intent.js"
 export type { MemoryIdentity, MemoryQuery, MemoryScope, MemoryStore } from "./memory.js"
 import { renderSummary, type SummaryReport } from "./report.js"
-import { botReply, replyText, type BotReply } from "./reply-text.js"
+import { botReply, MAX_ANSWER_CHARS, replyText, type BotReply } from "./reply-text.js"
 export type { SummaryReport } from "./report.js"
 export { AnswerReviewSchema, AnswerSchema, GeneralAnswerSchema, type AnswerReviewDecision, type Answer, type AnswerInput, type AnswerVerification, type DialogueContext, type DialogueTurn, type EvidenceSelection, type ExampleAnswerInput, type ExampleScope, type FollowUpInput, type FollowUpPlan, type FollowUpVerification, type GeneralAnswer } from "./questions.js"
 export { MAX_MESSAGES } from "./windows.js"
@@ -135,7 +135,7 @@ interface ReportReply extends BotReply { readonly standalone?: true; readonly so
 const report = Effect.fn("ChatSummarizer.report")(function*(
   driver: ChatDriver, provider: SummaryProvider, { message, task, dialogueOnly }: Job, followup: AskOrigin | undefined, max: number, monthMax: number, maxChars: number, fallback: string, privateTags: Set<string>, persona: BotPersona & { readonly botName: string }
 ): Effect.fn.Return<ReportReply, Error> {
-  const anchorMessage = followup && followup.kind !== "standalone" ? followup.root : message
+  const anchorMessage = followup?.kind === "grounded" ? followup.root : message
   if (task.kind === "general" && followup?.kind !== "standalone") {
     const ui = replyText(fallback)
     if (!provider.answerGeneral) return botReply(ui.generalUnsupported)
@@ -144,11 +144,11 @@ const report = Effect.fn("ChatSummarizer.report")(function*(
     if (decoded.status === "unknown") return botReply(ui.generalUnknown)
     if (decoded.status === "refused") return botReply(ui.generalRefused)
     const answer = decoded.answer.trim()
-    if (!answer || answer.length > MAX_QUESTION_CHARS) return botReply(ui.generalFailed)
+    if (!answer || answer.length > MAX_ANSWER_CHARS) return botReply(ui.generalFailed)
     return { ...botReply(answer, provider.planFollowUp && provider.verifyFollowUp ? "answer" : null), standalone: true, language: fallback }
   }
-  const identity = persona.botName ? { botName: persona.botName } : {}
-  const snapshot = followup && followup.kind !== "standalone" ? followup.activity : undefined
+  const identity = { botName: persona.botName }
+  const snapshot = followup?.kind === "grounded" ? followup.activity : undefined
   let plan: FollowUpPlan | undefined
   if ((task.kind === "ask" || task.kind === "general") && followup && provider.planFollowUp) {
     const input = prepareFollowUpInput(followup, message, task.question, maxChars)
@@ -214,7 +214,7 @@ const report = Effect.fn("ChatSummarizer.report")(function*(
     return { time: DateTime.formatIso(DateTime.makeUnsafe(m.timestamp)), speaker: m.speaker, text: m.text, ...(senderHash && { senderHash }) }
   })
   if (task.kind === "ask") {
-    const prepared = prepareQuestion(task.question, message, records, eligible, MAX_QUESTION_CHARS, followup, plan)
+    const prepared = prepareQuestion(task.question, message, records, eligible, followup, plan)
     const { ambiguous, prior } = prepared
     const requesterSenderHash = followup ? undefined : senderHashOf(message)
     const windowEnd = DateTime.formatIso(anchor.value)
@@ -292,7 +292,7 @@ export const runBot = Effect.fn("ChatSummarizer.run")(function*(driver: ChatDriv
     // The branch can answer without a history read. Protect its exact tags until *this* send,
     // independently of other traffic, driver caches or whether this outcome registers a new turn.
     const privateTags = new Set<string>()
-    const groundedActivity = job.followup && job.followup.kind !== "standalone" ? job.followup.activity : undefined
+    const groundedActivity = job.followup?.kind === "grounded" ? job.followup.activity : undefined
     for (const value of [senderHashOf(job.message), ...(groundedActivity?.rows.map(r => r.senderHash) ?? []),
       ...(job.followup?.turns.map(t => t.authorSenderHash) ?? [])]) {
       const hash = canonicalHash(value); if (hash) privateTags.add(hash)
@@ -314,7 +314,7 @@ export const runBot = Effect.fn("ChatSummarizer.run")(function*(driver: ChatDriv
             turns: appendStandaloneTurn(prior, job.task.question, text) })
         }
         if (job.task.kind !== "ask") return replies.send(driver, job.message, text)
-        const origin = branch && branch.kind !== "standalone" ? branch : undefined
+        const origin = branch?.kind === "grounded" ? branch : undefined
         return replies.send(driver, job.message, text, { kind: "grounded", root: origin?.root ?? job.message,
           window: job.task.window, question: origin?.question ?? job.task.question, language,
           turns: appendTurn(branch?.turns ?? [], job.message, job.task.question, text, reply.sources ?? []),
@@ -344,12 +344,12 @@ export const runBot = Effect.fn("ChatSummarizer.run")(function*(driver: ChatDriv
     // Recheck after classification: an expired quote must not swallow an independently addressed request.
     const target = route.target && replies.confirmed(route.target) ? route.target : undefined
     if (action.kind === "chat") {
-      if (target && target.kind !== "standalone" && provider.planFollowUp && provider.verifyFollowUp) {
+      if (target?.kind === "grounded" && provider.planFollowUp && provider.verifyFollowUp) {
         return yield* handleTask({ message, task: { kind: "ask", question: utterance, window: target.window }, followup: target, inheritWindow: true, dialogueOnly: true })
       }
       return yield* handleTask({ message, task: { kind: "general", question: utterance }, followup: target?.kind === "standalone" ? target : undefined })
     }
-    const inherit = !action.explicitWindow && target && target.kind !== "standalone" ? target : undefined
+    const inherit = !action.explicitWindow && target?.kind === "grounded" ? target : undefined
     return yield* handleTask({ message, task: { kind: "ask", window: inherit?.window ?? action.window, question: utterance }, followup: target, inheritWindow: !!inherit })
   })
   const work = Stream.runForEach(Stream.fromQueue(jobs), queued =>

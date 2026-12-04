@@ -62,7 +62,7 @@ test("a real clarification uses the original anchor, clarified speaker, previous
   assert.deepEqual(replies,["ask","follow","another-peer","pronoun"]); assert.equal(found.length,3); assert.equal(reads.length,4); assert.ok(reads.every(r=>r===ask))
 })
 
-test("bounded semantic hook handles an arbitrary native reaction and rejects unsupported identity claims", {timeout: 5000}, async t => {
+test("bounded semantic hook handles an arbitrary native reaction and rejects unsupported identity claims", {timeout: 5000}, async () => {
   for (const unsupported of [false, true]) {
     const root = { ...ask, text:fx.ask("3", "Who sent the most messages?") }, done = latch(), sent:string[] = [], operations:string[] = [], inputs:string[] = []
     let push:(m:ChatMessage)=>void = () => {}
@@ -150,7 +150,7 @@ test("a remembered branch expires with its native target and is never inherited 
   const active = new AskReplies(), fresh = new AskReplies()
   const driver: ChatDriver = { run:() => Effect.void, history:() => Effect.die("unused"),
     reply:(_, __, register) => Effect.sync(() => register!("outbound")) }
-  await Effect.runPromise(active.send(driver, ask, "answer", {root:ask, question:"Q", window:{kind:"count",count:2}, language:"tr", turns:[]}))
+  await Effect.runPromise(active.send(driver, ask, "answer", {kind:"grounded", root:ask, question:"Q", window:{kind:"count",count:2}, language:"tr", turns:[]}))
   const target = active.lookup("room", "room", "outbound")!
   assert.ok(active.confirmed(target)); assert.equal(fresh.lookup("room", "room", "outbound"), undefined)
   t.mock.timers.tick(30 * 60_000); assert.equal(active.confirmed(target), false); assert.equal(active.lookup("room", "room", "outbound"), undefined)
