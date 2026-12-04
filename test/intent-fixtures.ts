@@ -1,6 +1,27 @@
 import { Effect } from "effect"
-import type { SummaryProvider } from "../src/core/bot.js"
+import { runBot, type BotOptions, type ChatDriver, type SummaryProvider } from "../src/core/bot.js"
 import type { IntentPlan } from "../src/core/intent.js"
+
+/** Test data, not a router: the case supplies the operation separately from its natural-language input. */
+export function intentFixture(botName = "Gokai") {
+  const plans = new Map<string, IntentPlan>()
+  function request(utterance: string, plan: IntentPlan) {
+    plans.set(utterance, plan)
+    return `@${botName} ${utterance}`
+  }
+  return {
+    ask: (window: string | null, utterance: string) => request(utterance, {kind:"ask",window,text:null}),
+    summary: (window: string | null) => request(window === null ? "Catch me up." : `Summarize the last ${window}.`, {kind:"summary",window,text:null}),
+    chat: (utterance: string) => request(utterance, {kind:"chat",window:null,text:null}),
+    run(driver: ChatDriver, provider: SummaryProvider, options: BotOptions = {}) {
+      return runBot(driver, { ...provider, planIntent: q => {
+        const plan = plans.get(q)
+        if (!plan) throw new Error("Missing typed intent fixture: " + q)
+        return Effect.succeed(plan)
+      } }, { botName, ...options })
+    }
+  }
+}
 
 /** Bind addressed natural-language utterances to explicit, deterministic semantic plans. */
 export const addressed = (text: string): string => `@Gokai ${text}`
