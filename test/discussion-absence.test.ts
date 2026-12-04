@@ -18,8 +18,8 @@ test("only a clean explicit full-window miss gets a scoped negative in the chat 
   assert.match((await run({answer}, one, "fr")).text, /aucune mention de ce sujet.*1 💬/)
   for (const result of [miss, {...absent, answer:"Never discussed anywhere."}, {...absent, discussionAbsent:false}]) {
     const reply = await run({answer:() => Effect.succeed(result)}, one)
-    assert.match(reply.text,/couldn't find an answer/); assert.ok(reply.text.endsWith("/ask 8 days " + question))
-    assert.doesNotMatch(reply.text,/no discussion|Never discussed/)
+    assert.match(reply.text,/couldn't find an answer/); assert.match(reply.text, /Try a longer time range: 8 days$/)
+    assert.doesNotMatch(reply.text,/no discussion|Never discussed|\/ask/)
   }
   assert.match((await run({answer:() => Effect.die("no history")}, [])).text,/0 messages/)
   assert.match((await run({answer}, rows, "en", {positions:[1],referenceOnly:true})).text,/couldn't verify/)
