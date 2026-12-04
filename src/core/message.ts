@@ -53,6 +53,3 @@ export const messageBody = (m: Pick<UnifiedData, "text" | "mentionsSelf" | "comm
 
 /** Protocol-looking input is neither an instruction nor evidence. This predicate does not interpret verbs or arguments. */
 export const isControlText = (text: string) => /^(?:@\S+\s+)*\//u.test(text.trimStart())
-
-export const matchesAddress = (body: string, original: string, test?: (s: string) => boolean) =>
-  test !== undefined && (test(original) || (original !== body && test(body)))

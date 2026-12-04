@@ -6,7 +6,7 @@ import { isJidGroup, proto } from "@whiskeysockets/baileys"
 import { Effect } from "effect"
 import { MAX_MESSAGES, runBot, type ChatMessage, type SummaryProvider } from "../src/core/bot.js"
 import { makeChatDriver } from "../src/core/driver.js"
-import { messageFrom } from "../src/adapters/msgplatforms/whatsapp/messages.js"
+import { makeWhatsAppParser } from "../src/adapters/msgplatforms/whatsapp/messages.js"
 import { addressedText } from "../src/core/bot-name.js"
 import { messageBody, isControlText } from "../src/core/message.js"
 
@@ -37,6 +37,7 @@ async function project(file: string, publicName: string) {
   let group: string | undefined, selfExcluded = 0, unreadablePeer = 0, interactions = 0
   const seen = new Set<string>()
   const rows: { time: number; interaction: boolean }[] = []
+  const parse = makeWhatsAppParser({ id: "offline@invalid" }, true)
   for (const line of lines) {
     const native = decode(line), key = native.key
     const chat = key?.remoteJid, id = key?.id
@@ -46,7 +47,7 @@ async function project(file: string, publicName: string) {
     seen.add(id)
     if (key.fromMe) { selfExcluded++; continue }
     // A cold replay has no proven outgoing IDs. Do not recover private account metadata or use quote previews.
-    const msg = messageFrom({ ...native, key }, { id: "offline@invalid" }, true)
+    const msg = parse({ ...native, key })
     if (!msg) { unreadablePeer++; continue }
     const interaction = isControlText(messageBody(msg)) || addressedText(publicName, msg.text) !== undefined
     if (interaction) interactions++

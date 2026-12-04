@@ -16,11 +16,12 @@ import { addressedText } from "../src/core/bot-name.js"
 import { makeWhatsAppDriver } from "../src/adapters/msgplatforms/whatsapp/index.js"
 import { WhatsAppAttribution } from "../src/adapters/msgplatforms/whatsapp/attribution.js"
 import { activityReport } from "../src/core/activity.js"
-import { messageFrom, participantTag } from "../src/adapters/msgplatforms/whatsapp/messages.js"
+import { makeWhatsAppParser, participantTag } from "../src/adapters/msgplatforms/whatsapp/messages.js"
 import { HistoryStore, readHistory } from "../src/adapters/msgplatforms/whatsapp/history.js"
 import type { Socket } from "../src/adapters/msgplatforms/whatsapp/socket.js"
 
 const me = { id: "1111:4@s.whatsapp.net", lid: "9999:4@lid", name: "Fixture bot" }
+const parseLive = makeWhatsAppParser(me, false), parseHistorical = makeWhatsAppParser(me, true)
 const room = "123456@g.us", pn = "2222@s.whatsapp.net", lid = "9999@lid"
 const raw = (id: string, sec: number, text: string, chat = room): WAMessage => ({
   key: { remoteJid: chat, participant: pn, id, fromMe: false }, pushName: "Sample speaker",
@@ -142,17 +143,17 @@ test("WhatsApp memory identities bind an active receipt to account and full part
 
 test("the native parser preserves owner and replay provenance without routing by text", () => {
   const command: WAMessage = { ...raw("operator", 10, "/help"), key: { remoteJid: room, id: "operator", fromMe: true } }
-  const parsed = messageFrom(command, me, false)!
+  const parsed = parseLive(command)!
   assert.equal(parsed.fromSelf, true)
   assert.equal(parsed.selfOrigin, undefined) // Normalization alone cannot distinguish the owner from a bot echo.
   assert.equal(parsed.text, "/help")
-  assert.equal(messageFrom({ ...command, key: { ...command.key, id: "old" } }, me, true)?.historical, true)
+  assert.equal(parseHistorical({ ...command, key: { ...command.key, id: "old" } })?.historical, true)
   const nonCommand: WAMessage = { ...command, message: { conversation: "ordinary self text" } }
-  assert.equal(messageFrom(nonCommand, me, false)?.fromSelf, true)
+  assert.equal(parseLive(nonCommand)?.fromSelf, true)
   const ownerPing: WAMessage = { ...command, key: { ...command.key, id: "owner-ping" }, message: { conversation: "@Gokai 2+2?" } }
-  assert.equal(messageFrom(ownerPing, me, false)?.text, "@Gokai 2+2?")
-  assert.equal(messageFrom(ownerPing, me, true)?.historical, true)
-  assert.equal(messageFrom({ ...command, key: { ...command.key, remoteJid: pn } }, me, false), undefined)
+  assert.equal(parseLive(ownerPing)?.text, "@Gokai 2+2?")
+  assert.equal(parseHistorical(ownerPing)?.historical, true)
+  assert.equal(parseLive({ ...command, key: { ...command.key, remoteJid: pn } }), undefined)
 })
 
 test("reply normalization keeps only native same-room stanza IDs and never quoted payloads", () => {
@@ -162,7 +163,7 @@ test("reply normalization keeps only native same-room stanza IDs and never quote
     }).finish()
     const decoded = proto.WebMessageInfo.decode(encoded)
     assert.ok(decoded.key, "fixture decodes a WhatsApp key")
-    return messageFrom({ ...decoded, key: decoded.key }, me, false)!
+    return parseLive({ ...decoded, key: decoded.key })!
   }
   assert.equal(reply({ stanzaId: "parent" }).replyToId, "parent")
   assert.equal(reply({ stanzaId: "parent", remoteJid: room }).replyToId, "parent")
@@ -170,20 +171,20 @@ test("reply normalization keeps only native same-room stanza IDs and never quote
   assert.equal(reply({ stanzaId: "parent" }).text, "Aynen")
 })
 
-test("only native PN/LID mentions address the linked account; captions and both token positions work", () => {
-  const candidate = (text: string, mentionedJid: string[]) => messageFrom({ ...mention(),
+test("the parser strips only authenticated PN/LID mentions and handles caption text at either token position", () => {
+  const candidate = (text: string, mentionedJid: string[]) => parseLive({ ...mention(),
     message: { documentWithCaptionMessage: { message: { documentMessage: { caption:text, contextInfo:{ mentionedJid } } } } }
-  },me,false)!
-  for (const [text, ids] of [["@1111 /summarize 3",["1111@s.whatsapp.net"]], ["/summarize 3 @9999",[lid]], ["@1111 /summarize 3",[lid]]] as const) {
-    const m = candidate(text,[...ids]); assert.ok(m.mentionsSelf); assert.equal(m.commandText,"/summarize 3")
+  })!
+  for (const [text, ids] of [["@1111 recap our last three messages",["1111@s.whatsapp.net"]], ["recap our last three messages @9999",[lid]], ["@1111 recap our last three messages",[lid]]] as const) {
+    const m = candidate(text,[...ids]); assert.ok(m.mentionsSelf); assert.equal(m.commandText,"recap our last three messages")
   }
-  assert.equal(candidate("@1111 /summarize 3",["1111@lid"]).mentionsSelf,false)
+  assert.equal(candidate("@1111 recap our last three messages",["1111@lid"]).mentionsSelf,false)
   assert.equal(candidate("@9999 /help",[]).mentionsSelf,false)
-  assert.equal(candidate("@9999 /ask 3 Neden?\n  Ne zaman?", [lid]).commandText, "/ask 3 Neden?\n  Ne zaman?")
-  assert.equal(candidate("@99990 /summarize 3",[lid]).commandText,"@99990 /summarize 3")
-  assert.equal(candidate("@9999 /summarize 3",[]).mentionsSelf,false)
-  for (const chat of [pn, lid, "status@broadcast","abc@newsletter","123@broadcast"]) assert.equal(messageFrom(raw("x",10,"x",chat),me,false),undefined)
-  assert.equal(messageFrom({ ...mention(), message:{ viewOnceMessage:{ message:{ imageMessage:{caption:"private"} } } } },me,false),undefined)
+  assert.equal(candidate("@9999 Neden?\n  Ne zaman?", [lid]).commandText, "Neden?\n  Ne zaman?")
+  assert.equal(candidate("@99990 recap our last three messages",[lid]).commandText,"@99990 recap our last three messages")
+  assert.equal(candidate("@9999 recap our last three messages",[]).mentionsSelf,false)
+  for (const chat of [pn, lid, "status@broadcast","abc@newsletter","123@broadcast"]) assert.equal(parseLive(raw("x",10,"x",chat)),undefined)
+  assert.equal(parseLive({ ...mention(), message:{ viewOnceMessage:{ message:{ imageMessage:{caption:"private"} } } } }),undefined)
 })
 
 test("setup: display QR, persist creds, recreate socket after pre-open 515, exit on successful link", async t => {
@@ -406,12 +407,12 @@ test("history resolves missing push names only through a stable observed group p
   t.after(() => rm(directory, { recursive: true, force: true }))
   const store = new HistoryStore(directory, me.id)
   t.after(() => store.close())
-  const missing = messageFrom({ ...raw("old", 10, "I am leaving because of my shift."), pushName: undefined }, me, true)!
-  const named = messageFrom({ ...raw("new", 20, "Ayşe Yılmaz"), pushName: "Ayşe Yılmaz" }, me, true)!
+  const missing = parseHistorical({ ...raw("old", 10, "I am leaving because of my shift."), pushName: undefined })!
+  const named = parseHistorical({ ...raw("new", 20, "Ayşe Yılmaz"), pushName: "Ayşe Yılmaz" })!
   assert.match(missing.speaker, /^Participant \[[0-9a-f]{8}\]$/)
   assert.equal(named.speaker.replace(/^Ayşe Yılmaz/, "Participant"), missing.speaker)
-  const noIdentityA = messageFrom({ ...raw("anonymous-a", 30, "A"), key: { remoteJid: room, id: "anonymous-a", fromMe: false, participant: undefined }, pushName: undefined }, me, true)!
-  const noIdentityB = messageFrom({ ...raw("anonymous-b", 31, "B"), key: { remoteJid: room, id: "anonymous-b", fromMe: false, participant: undefined }, pushName: undefined }, me, true)!
+  const noIdentityA = parseHistorical({ ...raw("anonymous-a", 30, "A"), key: { remoteJid: room, id: "anonymous-a", fromMe: false, participant: undefined }, pushName: undefined })!
+  const noIdentityB = parseHistorical({ ...raw("anonymous-b", 31, "B"), key: { remoteJid: room, id: "anonymous-b", fromMe: false, participant: undefined }, pushName: undefined })!
   assert.notEqual(noIdentityA.speaker, noIdentityB.speaker)
   store.remember(missing); store.remember(named); store.remember(noIdentityA); store.remember(noIdentityB)
   const selected = store.select({ chatId: room, threadId: room, id: "anchor", timestamp: 100_000, speaker: "operator", text: "/ask", fromSelf: false, isDirect: false, mentionsSelf: false, historical: false }, { limit: 4 })
@@ -487,7 +488,7 @@ test("group username on the native live key fills only the matching anonymous hi
     from: room, id: "original", t: "10", participant: pn, participant_username: "rana_OS"
   } }, me.id, me.lid)
   fullMessage.message = { conversation: "Same original body." }
-  const parse = (r: WAMessage) => messageFrom(r, me, true)!
+  const parse = (r: WAMessage) => parseHistorical(r)!
   const live = parse(fullMessage), historical = parse(proto.WebMessageInfo.decode(proto.WebMessageInfo.encode(fullMessage).finish()) as WAMessage)
   assert.equal(live.speakerName, "rana_OS"); assert.equal(historical.speakerName, null)
   assert.equal(parse({ ...fullMessage, pushName: "Rana" }).speakerName, "Rana")
@@ -658,15 +659,15 @@ test("durable receipts share row order but never become transcript text or older
   const { root } = await profile(t)
   const store = new HistoryStore(root, me.id)
   t.after(() => store.close())
-  const first = messageFrom(raw("before", 100, "before receipt"), me, false)!
-  const last = messageFrom(raw("after", 100, "after receipt"), me, false)!
+  const first = parseLive(raw("before", 100, "before receipt"))!
+  const last = parseLive(raw("after", 100, "after receipt"))!
   assert.ok(store.reserveId(room, "older-bot-reply", 50_000))
   assert.ok(store.remember(first))
   const receiptSequence = store.reserveId(room, "reserved", 100_000)
   assert.ok(receiptSequence)
   assert.equal(store.reserveId(room, "reserved", 100_000), undefined)
   assert.ok(store.remember(last))
-  const request = messageFrom(raw("request", 200, "request"), me, false)!
+  const request = parseLive(raw("request", 200, "request"))!
   const rows = store.select(request, { limit: 10 })
   assert.deepEqual(rows.map(row => row.text), ["before receipt", "after receipt"])
   assert.deepEqual(rows.map(row => row.sequence), [receiptSequence! - 1, receiptSequence! + 1])
@@ -679,10 +680,10 @@ test("durable receipts share row order but never become transcript text or older
 test("configured name interactions are excluded by SQLite before count and LIMIT", async t => {
   const { root } = await profile(t), store = new HistoryStore(root, me.id, text => addressedText("Gokai", text) !== undefined)
   t.after(() => store.close())
-  const original = messageFrom(raw("original", 100, "keep this"), me, false)!
-  const ping = messageFrom(raw("ping", 200, "@Gokai do not archive"), me, false)!
+  const original = parseLive(raw("original", 100, "Gokai, do archive this ordinary speech"))!
+  const ping = parseLive(raw("ping", 200, "@Gokai do not archive"))!
   store.remember(original); store.remember(ping)
-  const request = messageFrom(raw("request", 300, "request"), me, false)!
+  const request = parseLive(raw("request", 300, "request"))!
   assert.equal(store.count(request, { limit: 1 }), 1)
   assert.deepEqual(store.select(request, { limit: 1 }).map(row => row.id), ["original"])
 })
@@ -690,8 +691,8 @@ test("configured name interactions are excluded by SQLite before count and LIMIT
 test("month pagination seeds from request, stops at lower bound; unknown response ID cannot advance the request", async t => {
   const {root}=await profile(t)
   const store=new HistoryStore(root,me.id); t.after(()=>store.close())
-  const request=messageFrom(mention(),me,false)!, {sock,ev}=fakeSocket(me)
-  ev.on("messaging-history.set",(e:{messages:WAMessage[]})=>e.messages.forEach(m=>{const n=messageFrom(m,me,true);if(n)store.remember(n)}))
+  const request=parseLive(mention())!, {sock,ev}=fakeSocket(me)
+  ev.on("messaging-history.set",(e:{messages:WAMessage[]})=>e.messages.forEach(m=>{const n=parseHistorical(m);if(n)store.remember(n)}))
   const anchors: string[]=[]
   sock.fetchMessageHistory=async(_count,key)=>{
     anchors.push(key.id!);const i=anchors.length
@@ -712,13 +713,13 @@ test("underfilled month walks the phone, not sparse cached dates or the oldest e
   const { root } = await profile(t), store = new HistoryStore(root, me.id)
   t.after(() => store.close())
   const end = 3_000_000, start = end - 30 * 86_400, rawCommand = mention("month-query", end)
-  const request = messageFrom(rawCommand, me, false)!, { sock, ev } = fakeSocket(me)
+  const request = parseLive(rawCommand)!, { sock, ev } = fakeSocket(me)
   const photo = (id: string, sec: number): WAMessage => ({
     key: { remoteJid: room, id, fromMe: true }, messageTimestamp: sec, message: { imageMessage: {} }
   })
   const cache = (ms: WAMessage[]) => {
     for (const raw of ms) if (raw.key.remoteJid === room) {
-      const m = messageFrom(raw, me, true)
+      const m = parseHistorical(raw)
       if (m && !m.fromSelf) store.remember(m)
     }
   }
@@ -752,10 +753,10 @@ test("underfilled month walks the phone, not sparse cached dates or the oldest e
 test("short native pages must traverse the recent span before an older cached island can satisfy a count", async t => {
   const { root } = await profile(t), store = new HistoryStore(root, me.id)
   t.after(() => store.close())
-  const end = 50_000, rawCommand = mention("count-query", end), request = messageFrom(rawCommand, me, false)!
+  const end = 50_000, rawCommand = mention("count-query", end), request = parseLive(rawCommand)!
   const { sock, ev } = fakeSocket(me)
-  for (let i = 0; i < 596; i++) store.remember(messageFrom(raw("island-" + i, 1_000 + i, "old island"), me, true)!)
-  ev.on("messaging-history.set", e => e.messages.forEach((m: WAMessage) => store.remember(messageFrom(m, me, true)!)))
+  for (let i = 0; i < 596; i++) store.remember(parseHistorical(raw("island-" + i, 1_000 + i, "old island"))!)
+  ev.on("messaging-history.set", e => e.messages.forEach((m: WAMessage) => store.remember(parseHistorical(m)!)))
   let offset = 0, pages = 0
   sock.fetchMessageHistory = async (count, key) => {
     assert.equal(key.id, offset === 0 ? "count-query" : "new-" + offset)
@@ -772,7 +773,7 @@ test("short native pages must traverse the recent span before an older cached is
 
 test("large traversal removes its listener on abort and stops on a repeated key", async t => {
   const { root } = await profile(t), store = new HistoryStore(root, me.id); t.after(() => store.close())
-  const rawCommand = mention("large", 50_000), request = messageFrom(rawCommand, me, false)!, { sock, ev } = fakeSocket(me)
+  const rawCommand = mention("large", 50_000), request = parseLive(rawCommand)!, { sock, ev } = fakeSocket(me)
   const stop = new AbortController()
   let sent!: () => void, calls = 0
   const called = new Promise<void>(resolve => { sent = resolve })
@@ -795,8 +796,8 @@ for (const mode of ["count", "time"] as const) test(`maximum ${mode} backfill re
   const store = new HistoryStore(root, me.id); t.after(() => store.close())
   const limit = mode === "count" ? 20_000 : 20_001 // one overflow row for a rolling window
   const commandSecond = mode === "time" ? 1_000_000 : 50_000
-  const rawCommand = mention("max-window", commandSecond), request = messageFrom(rawCommand, me, false)!, { sock, ev } = fakeSocket(me)
-  ev.on("messaging-history.set", (e: { messages: WAMessage[] }) => e.messages.forEach(m => store.remember(messageFrom(m, me, true)!)))
+  const rawCommand = mention("max-window", commandSecond), request = parseLive(rawCommand)!, { sock, ev } = fakeSocket(me)
+  ev.on("messaging-history.set", (e: { messages: WAMessage[] }) => e.messages.forEach(m => store.remember(parseHistorical(m)!)))
   const pages: number[] = []
   sock.fetchMessageHistory = async (count, _key, timestamp) => {
     pages.push(count)
@@ -815,8 +816,8 @@ for (const mode of ["count", "time"] as const) test(`maximum ${mode} backfill re
 test("month backfill follows available pages beyond the count-command budget", async t => {
   const { root } = await profile(t)
   const store = new HistoryStore(root, me.id); t.after(() => store.close())
-  const rawCommand = mention("month", 2000), request = messageFrom(rawCommand, me, false)!, { sock, ev } = fakeSocket(me)
-  ev.on("messaging-history.set", (e: { messages: WAMessage[] }) => e.messages.forEach(m => store.remember(messageFrom(m, me, true)!)))
+  const rawCommand = mention("month", 2000), request = parseLive(rawCommand)!, { sock, ev } = fakeSocket(me)
+  ev.on("messaging-history.set", (e: { messages: WAMessage[] }) => e.messages.forEach(m => store.remember(parseHistorical(m)!)))
   let pages = 0
   sock.fetchMessageHistory = async (count, _key, timestamp) => {
     const before = Number(timestamp) / 1000, id = "page-" + ++pages

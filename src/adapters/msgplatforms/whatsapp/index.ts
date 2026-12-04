@@ -9,10 +9,11 @@ import type { ChatDriver, ChatMessage } from "../../../core/bot.js"
 import type { MemoryIdentity } from "../../../core/memory.js"
 import { formatWhatsAppSummary } from "./format.js"
 import { WhatsAppAttribution } from "./attribution.js"
-import { messageBody, isControlText, matchesAddress } from "../../../core/message.js"
+import { messageBody, isControlText } from "../../../core/message.js"
 import { readPersona } from "../../../core/persona.js"
 import { HistoryStore, readHistory } from "./history.js"
-import { messageFrom } from "./messages.js"
+import { makeWhatsAppParser } from "./messages.js"
+export { makeWhatsAppParser } from "./messages.js"
 import { connect, type Socket } from "./socket.js"
 
 export interface WhatsAppOptions {
@@ -144,15 +145,16 @@ export function makeWhatsAppDriver(options: WhatsAppOptions = {}, overrides: Par
           const me = socket.user ?? state.creds.me
           if (settled || !live || !me?.id || jidNormalizedUser(me.id) !== identity) return
           try {
+            const parse = makeWhatsAppParser(me, historical || !opened)
             for (const raw of batch) {
               const chat = raw.key.remoteJid
               if (!chat || !permits(chat)) continue
               const tracked = (id: string) => isTrackedReply?.(chat, chat, id) === true
-              const message = messageFrom(raw, me, historical || !opened)
+              const message = parse(raw)
               if (!message) continue
               attribution.remember(message)
               const body = messageBody(message)
-              const addressed = matchesAddress(body, message.text, isNameAddress)
+              const addressed = isNameAddress?.(message.text)
               const continuation = message.replyToId !== undefined && tracked(message.replyToId)
               // A shared account is not a second inbox. Never archive its ordinary speech or infer bot authorship from text.
               if (message.fromSelf && !addressed && !continuation) continue

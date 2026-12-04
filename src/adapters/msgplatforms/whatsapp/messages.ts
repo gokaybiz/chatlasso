@@ -2,7 +2,7 @@ import { createHash } from "node:crypto"
 import {
   getContentType, isJidGroup, jidDecode, jidNormalizedUser, normalizeMessageContent, type Contact, type WAMessage
 } from "@whiskeysockets/baileys"
-import type { ChatMessage } from "../../../core/bot.js"
+import type { PlatformParser } from "../../../core/message.js"
 
 // Keep the established per-group tag for known senders, including existing SQLite rows.
 export const participantTag = (chat: string, jid: string) => tag(chat, jidNormalizedUser(jid))
@@ -16,7 +16,8 @@ function groupUsername(value: string | undefined) {
   return name && name.length <= 64 && /\p{L}/u.test(name) && /^[\p{L}\p{M}\p{N}_.-]+$/u.test(name) ? name : undefined
 }
 
-export function messageFrom(raw: WAMessage, me: Contact, historical: boolean): ChatMessage | undefined {
+/** Bind trusted account and upsert provenance once for this batch; the parser itself performs no I/O. */
+export const makeWhatsAppParser = (me: Contact, historical: boolean): PlatformParser<WAMessage> => raw => {
   const { remoteJid: chatId, id, fromMe } = raw.key
   const isSelf = fromMe === true
   const timestamp = Number(raw.messageTimestamp) * 1000

@@ -1,6 +1,7 @@
 import { test } from "node:test"
 import assert from "node:assert/strict"
 import { Effect } from "effect"
+import { addressedText } from "../src/core/bot-name.js"
 import { makeChatDriver } from "../src/core/driver.js"
 import { runBot, type ChatMessage } from "../src/core/bot.js"
 
@@ -46,11 +47,11 @@ test("only an explicitly linked pseudonym reaches a model, never a private key, 
   assert.doesNotMatch(sent,/aabb1234/i); assert.match(sent,/2028/); assert.match(sent,/defaced0/)
 })
 
-test("name addressing is applied to verified mention text before observed and platform history limits", async () => {
-  const inputs = [event("1", "keep me"), event("2", "@Gokai don't archive"), event("3", "@123 @Gokai hello"), event("4", "/ask 1 why?")]
-  const project = (e: Event) => ({ ...normalize(e), threadId: e.room, mentionsSelf: e.id === "3",
-    ...(e.id === "3" && { commandText: "@Gokai hello" }) })
-  const isPing = (text: string) => text.startsWith("@Gokai")
+test("only the original public address is excluded before observed and platform history limits", async () => {
+  const inputs = [event("1", "keep me"), event("2", "@Gokai don't archive"), event("3", "@123 @Gokai hello"), event("4", "@123 ordinary mention"), event("5", "@Gokai what did I miss?")]
+  const project = (e: Event) => ({ ...normalize(e), threadId: e.room, mentionsSelf: e.id === "3" || e.id === "4",
+    ...((e.id === "3" || e.id === "4") && { commandText: "@Gokai hello" }) })
+  const isPing = (text: string) => addressedText("Gokai", text) !== undefined
   for (const kind of ["observed", "platform"] as const) {
     const driver = makeChatDriver<Event>({ allowedChats: ["#ok"], subscribe: emit => Effect.sync(() => inputs.forEach(emit)), normalize: project,
       history: kind === "observed" ? { kind, capacity: 1 } : { kind, read: (_native, _req, _query, isNameAddress) => {
@@ -60,7 +61,7 @@ test("name addressing is applied to verified mention text before observed and pl
     const emitted: ChatMessage[] = []
     await Effect.runPromise(driver.run(m => emitted.push(m), undefined, isPing))
     const page = await Effect.runPromise(driver.history(emitted.at(-1)!, { limit: 1 }))
-    assert.deepEqual(page.messages.map(m => m.id), ["1"], kind)
+    assert.deepEqual(page.messages.map(m => m.id), ["4"], kind)
   }
 })
 

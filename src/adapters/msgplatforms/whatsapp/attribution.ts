@@ -9,7 +9,7 @@ const publicName = (m: ChatMessage) => m.speakerName ?? "👤"
 /** Human labels for display; a declared senderHash stays available to the model. */
 export class WhatsAppAttribution {
   // Current/old bot text can be quoted by a human. Remember only recent tags (not messages or names)
-  // for the final send guard; /help and /ask -1 must not read the archive to redact their output.
+  // for the final send guard; help and standalone chat must not read the archive to redact their output.
   private readonly tags = new Set<string>()
   remember(m: ChatMessage) {
     const tag = storedTag.exec(m.speaker)?.[1]

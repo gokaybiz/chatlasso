@@ -12,7 +12,7 @@ export function publicUtterance(name: string | undefined, message: UnifiedData) 
   const original = addressedText(name, message.text)
   if (original === undefined) return
   const body = messageBody(message)
-  return body === message.text.trim() ? original : addressedText(name, body) ?? body
+  return body === message.text.trim() || isControlText(original) ? original : addressedText(name, body) ?? body
 }
 
 /** Pure admission. The host resolves the branch by exact room/thread/native parent, then confirms delivery before work. */
@@ -22,7 +22,7 @@ export function routeMessage<Target>(message: UnifiedData, name: string, target?
   const addressed = publicUtterance(name, message)
   if (addressed === undefined && target === undefined) return
   const utterance = addressed ?? messageBody(message)
-  if (isControlText(utterance) || isControlText(messageBody(message)) || asksBotIdentity(utterance, name)) return
+  if (isControlText(utterance) || isControlText(message.text) || isControlText(messageBody(message)) || asksBotIdentity(utterance, name)) return
   if (!utterance || utterance.length > MAX_UTTERANCE_CHARS) return addressed === undefined ? undefined : { kind: "help" }
   return addressed !== undefined ? { kind: "addressed", utterance, target } : { kind: "continue", utterance, target: target! }
 }

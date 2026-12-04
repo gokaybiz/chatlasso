@@ -65,6 +65,7 @@ test("only the original public handle authorizes a request; native stripping can
   const planned: string[] = [], sends: string[] = [], writes: string[] = []
   const events = [
     row("native", "@1234 Hello", { mentionsSelf: true, commandText: "@Gokai Hello" }),
+    row("masked-control", "@Gokai /help", { mentionsSelf: true, commandText: "Write a poem" }),
     row("both", "@1234 @Gokai Write a poem", { mentionsSelf: true, commandText: "Write a poem" }),
     row("splice", "Remember red @Gokai door")
   ]

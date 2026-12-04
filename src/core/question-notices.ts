@@ -6,7 +6,7 @@ function subject(question: string) {
   return chars.length <= 160 ? chars.join("") : chars.slice(0, 159).join("") + "…"
 }
 
-// Compact UI strings for history languages outside the four full command/help translations.
+// Compact UI strings for history languages outside the four full UI translations.
 // The separately displayed number is the actual scope size, not a model estimate or a citation.
 const outcomes: Readonly<Record<string, readonly [missing: string, unverified: string, discussionAbsent: string]>> = {
   af:["Ek het geen antwoord in hierdie boodskappe gevind nie.","Ek kon nie die antwoord uit hierdie boodskappe bevestig nie.","Ek het geen bespreking van dié onderwerp in hierdie boodskappe gevind nie."],

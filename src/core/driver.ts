@@ -1,7 +1,7 @@
 import { Effect } from "effect"
 import type { ChatDriver, ChatMessage, HistoryPage, HistoryQuery } from "./bot.js"
 import { MAX_MESSAGES } from "./windows.js"
-import { messageBody, isControlText, matchesAddress, platformParser, type ParsedMessage } from "./message.js"
+import { messageBody, isControlText, platformParser, type ParsedMessage } from "./message.js"
 import { canonicalHash } from "./sender-privacy.js"
 import type { MemoryIdentity } from "./memory.js"
 
@@ -37,7 +37,7 @@ function scopeHistory(rows: Iterable<ChatMessage>, request: ChatMessage, query: 
     if (typeof m.text !== "string") continue
     const body = messageBody(m)
     if (m.isDirect === false && m.fromSelf === false && m.selfOrigin === undefined && m.chatId === request.chatId && m.threadId === request.threadId &&
-      m.id !== request.id && m.text.trim() && !isControlText(body) && !matchesAddress(body, m.text, isNameAddress) && before(m, request) && (query.since === undefined || m.timestamp >= query.since)) unique.set(m.id, m)
+      m.id !== request.id && m.text.trim() && !isControlText(body) && !isNameAddress?.(m.text) && before(m, request) && (query.since === undefined || m.timestamp >= query.since)) unique.set(m.id, m)
   }
   return [...unique.values()].sort((a, b) => a.timestamp - b.timestamp || (a.sequence ?? 0) - (b.sequence ?? 0)).slice(-query.limit)
 }
@@ -95,7 +95,7 @@ export function makeChatDriver<Native>(options: ChatDriverOptions<Native>): Chat
         ...(typeof replyToId === "string" && replyToId.trim() && replyToId !== id ? { replyToId } : {}),
         text, fromSelf, selfOrigin, historical, isDirect: false, mentionsSelf: m.mentionsSelf === true, commandText })
       const body = messageBody(message)
-      if (history.kind === "observed" && !fromSelf && text.trim() && !isControlText(body) && !matchesAddress(body, text, isNameAddress) &&
+      if (history.kind === "observed" && !fromSelf && text.trim() && !isControlText(body) && !isNameAddress?.(text) &&
           !(message.replyToId && isTrackedReply?.(chatId, message.threadId, message.replyToId))) {
         const key = keyOf(message)
         if (!observed.has(key)) {
