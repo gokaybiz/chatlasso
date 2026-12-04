@@ -75,8 +75,11 @@ export class HistoryStore {
   reserveId(chatId: string, id: string, timestamp: number) {
     return this.insertOnce(chatId, id, timestamp, "", "")
   }
-  private bounds(m: ChatMessage, { since = 0, limit }: HistoryQuery) {
-    return [m.chatId, m.timestamp, m.timestamp, m.sequence ?? 0, since, m.id, limit] as const
+  private bounds(m: ChatMessage, { since = 0, until, limit }: HistoryQuery) {
+    const before = until === undefined ? m.timestamp : Math.min(until, m.timestamp)
+    // Date ends exclude the entire boundary instant. Only the original request has a sequence tie-breaker.
+    const sequence = until !== undefined && until <= m.timestamp ? 0 : m.sequence ?? 0
+    return [m.chatId, before, before, sequence, since, m.id, limit] as const
   }
   count(m: ChatMessage, query: HistoryQuery): number {
     return Number(this.countMatching.get(...this.bounds(m, query))!.n)
@@ -230,7 +233,7 @@ export async function readHistory(store: HistoryStore, socket: Socket, request: 
     }
     anchor = next
     // An older cached island must not satisfy the count until the cursor reaches it.
-    covered = store.count(request, fromCommand ? { limit, since: Math.max(since ?? 0, anchor.timestamp) } : bounded)
+    covered = store.count(request, fromCommand ? { ...bounded, since: Math.max(since ?? 0, anchor.timestamp) } : bounded)
   }
   return result()
 }

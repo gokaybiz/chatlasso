@@ -35,6 +35,7 @@ function scopeHistory(rows: Iterable<ChatMessage>, request: ChatMessage, query: 
   const unique = new Map<string, ChatMessage>()
   for (const m of rows) {
     if (typeof m.text !== "string") continue
+    if (query.until !== undefined && m.timestamp >= query.until) continue
     const body = messageBody(m)
     if (m.isDirect === false && m.fromSelf === false && m.selfOrigin === undefined && m.chatId === request.chatId && m.threadId === request.threadId &&
       m.id !== request.id && m.text.trim() && !isControlText(body) && !isNameAddress?.(m.text) && before(m, request) && (query.since === undefined || m.timestamp >= query.since)) unique.set(m.id, m)

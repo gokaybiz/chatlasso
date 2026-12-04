@@ -709,6 +709,27 @@ test("month pagination seeds from request, stops at lower bound; unknown respons
   const other=new HistoryStore(root,"3333@s.whatsapp.net");try { assert.deepEqual(other.select(request,{limit:5}),[]) }finally {other.close()}
 })
 
+test("calendar end bounds cached results and native page counts without substituting a made-up request key", async t => {
+  const { root } = await profile(t), store = new HistoryStore(root, me.id)
+  t.after(() => store.close())
+  const req = mention("range-request", 400), message = parseLive(req)!, { sock, ev } = fakeSocket(me)
+  const query = { since: 100_000, until: 200_000, limit: 2 }
+  ev.on("messaging-history.set", e => e.messages.forEach((m: WAMessage) => store.remember(parseHistorical(m)!)))
+  for (const sec of [200, 300]) store.remember(parseHistorical(raw("cached-" + sec, sec, "too new"))!)
+  const anchors: string[] = []
+  sock.fetchMessageHistory = async (_count, key) => {
+    anchors.push(key.id!); const id = "accepted-" + anchors.length
+    if (key.id === req.key.id) sync(ev, [raw("cursor", 220, "still too new")], id)
+    else if (key.id === "cursor") sync(ev, [raw("inside", 199, "last second"), raw("first", 100, "first second")], id)
+    else assert.fail("unexpected anchor")
+    return id
+  }
+  const page = await readHistory(store, sock, message, req.key, query, new AbortController().signal, 50)
+  assert.deepEqual(anchors, ["range-request", "cursor"])
+  assert.deepEqual(page.messages.map(m => m.id), ["first", "inside"]); assert.equal(page.complete, false)
+  assert.equal(store.count(message, query), 2)
+})
+
 test("underfilled month walks the phone, not sparse cached dates or the oldest eligible text on a page", async t => {
   const { root } = await profile(t), store = new HistoryStore(root, me.id)
   t.after(() => store.close())

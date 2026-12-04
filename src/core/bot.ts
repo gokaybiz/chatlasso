@@ -46,8 +46,10 @@ export type Summary = typeof SummarySchema.Type
 export interface HistoryQuery {
   /** Newest eligible rows up to this limit, prior to the request. */
   readonly limit: number
-  /** Inclusive UTC epoch milliseconds, set for a time-window request. */
+  /** Inclusive UTC lower bound, in epoch milliseconds. */
   readonly since?: number
+  /** Exclusive UTC upper bound for calendar dates. Apply before limit, in addition to the request cutoff. */
+  readonly until?: number
 }
 export interface HistoryPage {
   readonly messages: readonly ChatMessage[]

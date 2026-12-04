@@ -30,6 +30,22 @@ test("observed text profile defaults to channel thread, scopes and bounds proces
   await assert.rejects(Effect.runPromise(driver.history({ ...emitted[2]!, chatId: "#private" }, { limit: 1 })), /not admitted/)
 })
 
+test("both history ports apply the exclusive calendar end before the row limit", async () => {
+  const events = ["1", "2", "3", "4", "5", "6"].map(id => event(id, "record " + id))
+  for (const kind of ["observed", "platform"] as const) {
+    const driver = makeChatDriver<Event>({ allowedChats: ["#ok"], normalize,
+      subscribe: emit => Effect.sync(() => events.forEach(emit)), delivery: { kind: "text", send: () => Effect.void },
+      history: kind === "observed" ? { kind } : { kind, read: (native, request, query) => {
+        assert.equal(native, events[5]); assert.equal(request.timestamp, 6); assert.equal(query.until, 4)
+        return Effect.succeed({ complete: true, messages: events.map(e => ({ ...normalize(e), threadId: e.room, mentionsSelf: false })) })
+      } } })
+    const received: ChatMessage[] = []
+    await Effect.runPromise(driver.run(m => received.push(m)))
+    const page = await Effect.runPromise(driver.history(received[5]!, { since: 2, until: 4, limit: 2 }))
+    assert.deepEqual(page.messages.map(m => m.id), ["2", "3"])
+  }
+})
+
 test("only an explicitly linked pseudonym reaches a model, never a private key, native handle, or unlinked tag", async () => {
   const events = [event("1","The hall opens tomorrow."),event("2","Bring a notebook."),event("3","Choir practice is on Friday."),
     event("4","Lunch will be served."),event("5","@Gokai recap the last four messages")]
