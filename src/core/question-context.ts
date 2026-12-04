@@ -1,21 +1,14 @@
 import { normalizedWords } from "./participants.js"
 import type { AnswerInput, TranscriptRecord } from "./questions.js"
 
-// Only a platform-verified self mention may substitute the driver's cleaned text.
-export const commandBody = (m: { text: string; mentionsSelf: boolean; commandText?: string }) =>
-  (m.mentionsSelf ? m.commandText ?? m.text : m.text).trim()
-
-/** Normalizing a native mention must not hide a public @handle from a pre-limit archive filter. */
-export const matchesAddress = (body: string, original: string, test?: (s: string) => boolean) =>
-  test !== undefined && (test(body) || (body !== original && test(original)))
-
-export const isChatCommand = (text: string) => /^(?:@\S+\s+)*\/(?:ask|summarize|help)(?:\s|$)/i.test(text.trimStart())
+import { isControlText } from "./message.js"
+export { isControlText } from "./message.js"
 
 /** Resolve native IDs only after the driver and core have scoped, sorted, and capped this window. */
 export function withReplyLinks(records: readonly TranscriptRecord[], messages: readonly { id: string; replyToId?: string }[]) {
   const linked = [...records], prior = new Map<string, number>()
   for (const [i, message] of messages.entries()) {
-    if (isChatCommand(records[i]!.text)) continue
+    if (isControlText(records[i]!.text)) continue
     const parent = message.replyToId === undefined ? undefined : prior.get(message.replyToId)
     if (parent !== undefined) {
       linked[parent] = { ...linked[parent]!, sourcePosition: parent + 1 }
@@ -55,7 +48,7 @@ function textClues(question: string, records: readonly TranscriptRecord[]) {
   for (const word of normalizedWords(question)) if (word.length >= 3 && /\p{L}/u.test(word)) terms.set(word, [])
   if (!terms.size) return []
   for (const [i, r] of records.entries()) {
-    if (isChatCommand(r.text)) continue
+    if (isControlText(r.text)) continue
     for (const word of normalizedWords(r.text)) {
       const hits = terms.get(word)
       if (hits && hits.length <= MAX_TEXT_CLUES && hits.at(-1) !== i) hits.push(i)
@@ -73,14 +66,14 @@ export function evidenceRecords(input: AnswerInput, indices: ReadonlySet<number>
   const records = input.messages, picked = new Map<number, TranscriptRecord>()
   let used = overhead
   function add(i: number) {
-    if (i < 0 || i >= records.length || picked.has(i) || isChatCommand(records[i]!.text)) return true
+    if (i < 0 || i >= records.length || picked.has(i) || isControlText(records[i]!.text)) return true
     const row = { ...records[i]!, sourcePosition: i + 1 }
     // Sorting later cannot change the total size of the local labels 1..n.
     const size = appendedSize(row, picked.size + 1)
     if (used + size > max) return false
     used += size; picked.set(i, row); return true
   }
-  const selected = new Set([...indices].filter(i => !isChatCommand(records[i]!.text)))
+  const selected = new Set([...indices].filter(i => !isControlText(records[i]!.text)))
   for (const i of selected) if (!add(i)) return
   function linkNeighbors(seeds: ReadonlySet<number>, required: boolean) {
     for (const [i, row] of records.entries()) {

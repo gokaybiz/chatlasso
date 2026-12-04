@@ -1,12 +1,12 @@
 // Offline IRC-like example: no SDK, server history, threads, or native quote handles.
 import { Effect } from "effect"
-import { makeChatDriver } from "../src/driver.js"
+import { makeChatDriver } from "../src/core/driver.js"
 
 const channel = "#release"
 const events = [
   ":Lea!member PRIVMSG #release :Friday works if tests pass.",
   ":Sam!member PRIVMSG #release :I will finish the test run today.",
-  ":Lea!member PRIVMSG #release :/summarize 2"
+  ":Lea!member PRIVMSG #release :@Gokai summarize the last two messages"
 ]
 
 export default makeChatDriver<{ line: string; sequence: number }>({

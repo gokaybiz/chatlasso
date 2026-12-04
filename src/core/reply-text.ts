@@ -1,6 +1,6 @@
 import { uiLanguage, type UiLanguage } from "./language.js"
 
-/** Only a grounded answer or a question inviting clarification can itself be quoted to continue /ask. */
+/** Only a grounded answer or a question inviting clarification can itself be quoted to continue the branch. */
 export interface BotReply { readonly text: string; readonly followUp: "answer" | "clarification" | null }
 export const botReply = (text: string, followUp: BotReply["followUp"] = null): BotReply => ({ text, followUp })
 
@@ -19,7 +19,7 @@ const notices: Record<UiLanguage, ReplyText> = {
   en: {
     summaryTooLarge: "That window is too large to summarize safely. Try a smaller message count or time range.",
     summaryFailed: "I couldn't retrieve or summarize these messages. Check the service configuration and try again.",
-    askTooLarge: "That question window is too large to check safely. Try /ask with a smaller count or shorter time range.",
+    askTooLarge: "That question window is too large to check safely. Try a smaller count or shorter time range.",
     evidenceTooLarge: "Too many relevant passages to compare in one answer. Ask about a more specific person, event or date.",
     unconfirmed: "I couldn't verify an answer from the available context.",
     whichPerson: labels => sameNames(labels) ? "More than one participant uses that name. Can you quote a message or add a detail?" :
@@ -36,7 +36,7 @@ const notices: Record<UiLanguage, ReplyText> = {
   tr: {
     summaryTooLarge: "Bu aralık özetlenemeyecek kadar büyük. Daha az mesaj veya daha kısa bir süre deneyin.",
     summaryFailed: "Mesajları alamadım veya özetleyemedim. Ayarları kontrol edip tekrar deneyin.",
-    askTooLarge: "Bu aralık tek seferde incelenemeyecek kadar büyük. /ask ile daha az mesaj veya daha kısa bir süre deneyin.",
+    askTooLarge: "Bu aralık tek seferde incelenemeyecek kadar büyük. Daha az mesaj veya daha kısa bir süre deneyin.",
     evidenceTooLarge: "İlgili mesajlar tek bir yanıtta karşılaştırılamayacak kadar uzun. Soruda kişiyi, olayı veya tarihi biraz daha belirtir misiniz?",
     unconfirmed: "Eldeki bilgilerle bu sorunun yanıtını doğrulayamadım.",
     whichPerson: labels => sameNames(labels) ? "Bu adı kullanan birden fazla katılımcı var. Bir mesajından alıntı yapabilir veya bir ayrıntı verebilir misin?" :
@@ -84,36 +84,12 @@ const notices: Record<UiLanguage, ReplyText> = {
   }
 }
 const neutral: ReplyText = {
-  evidenceTooLarge: "🔎 💬↓ /ask", unconfirmed: "⚠ 🔎 /ask", whichPerson: labels => sameNames(labels) ? "👤? 💬?" : `👤? ${choices(labels)}`, limitedHistory: n => `⚠ 🕒 ≤ ${n} 💬.`,
-  summaryTooLarge: "⚠ 💬↓ /summarize", summaryFailed: "⚠ /summarize", askTooLarge: "⚠ 💬↓ /ask", askFailed: "⚠ /ask",
-  unsupported: "⛔ /ask", refused: "⛔ 🖥 · 💬 ✓", generalFailed: "⚠ /ask -1", generalUnsupported: "⛔ /ask -1", generalUnknown: "❔ 🌐", generalRefused: "⛔ 🖥", atLimit: n => `≤ ${n} 💬`, moreTime: "↗ 🕒", moreMessages: "↗ 💬",
-  sampleScope: (scanned, shown) => `🔎 ${scanned} 💬 · 🧾 ${shown} 💬`, exampleInsufficient: "⚠ 🧾? /ask"
+  evidenceTooLarge: "🔎 💬↓ 🔎", unconfirmed: "⚠ 🔎 🔎", whichPerson: labels => sameNames(labels) ? "👤? 💬?" : `👤? ${choices(labels)}`, limitedHistory: n => `⚠ 🕒 ≤ ${n} 💬.`,
+  summaryTooLarge: "⚠ 💬↓ 📝", summaryFailed: "⚠ 📝", askTooLarge: "⚠ 💬↓ 🔎", askFailed: "⚠ 🔎",
+  unsupported: "⛔ 🔎", refused: "⛔ 🖥 · 💬 ✓", generalFailed: "⚠ 💬", generalUnsupported: "⛔ 💬", generalUnknown: "❔ 🌐", generalRefused: "⛔ 🖥", atLimit: n => `≤ ${n} 💬`, moreTime: "↗ 🕒", moreMessages: "↗ 💬",
+  sampleScope: (scanned, shown) => `🔎 ${scanned} 💬 · 🧾 ${shown} 💬`, exampleInsufficient: "⚠ 🧾? 🔎"
 }
 export const replyText = (language: string): ReplyText => {
   const code = uiLanguage(language)
   return code ? notices[code] : neutral
-}
-
-/** Help must not fetch history just to choose its language. Command units are always as shown. */
-export function usageText(max: number, timeMax: number, language: string, questionMax: number): string {
-  const count = Math.min(50, max)
-  const units = "second(s), minute(s), hour(s) (h), day(s), week(s), month(s), year(s)"
-  switch (uiLanguage(language)) {
-    case "tr": return [`Kullanım: /summarize <1–${max} mesaj veya süre> · /ask <mesaj sayısı veya süre> <soru> · /ask -1 <genel soru> (sohbet geçmişi kullanılmaz)`,
-      `/summarize ${count} · /summarize 1month · /summarize 3 months`, `/ask ${count} Hangi tarihte anlaştık? · /ask 72h Ne oldu?`,
-      `UTC süreleri: ${units}. Zaman aralığı: en fazla ${timeMax} mesaj. Soru: en fazla ${questionMax} karakter.`,
-      "Yalnızca izin verilen gruplarda çalışır. Botu etiketlemek gerekmez. WhatsApp’ta geçmişe dayalı /ask yanıtını alıntılayarak devam edebilirsiniz. Özel mesajlar yanıtlanmaz."].join("\n")
-    case "sv": return [`Kommandon: /summarize <1–${max} meddelanden eller tidsperiod> · /ask <antal eller tid> <fråga> · /ask -1 <allmän fråga> (ingen chatthistorik)`,
-      `/summarize ${count} · /summarize 1month · /summarize 3 months`, `/ask ${count} Vilken dag valde vi? · /ask 2 days Vad hände?`,
-      `UTC: ${units}. Högst ${timeMax} meddelanden per tidsperiod och ${questionMax} tecken per fråga.`,
-      "Endast tillåtna grupper, inte direktmeddelanden. Du behöver inte nämna botten. Citera ett /ask-svar i WhatsApp för att fortsätta."].join("\n")
-    case "es": return [`Uso: /summarize <1–${max} mensajes o un periodo> · /ask <cantidad o periodo> <pregunta> · /ask -1 <pregunta general> (sin historial)`,
-      `/summarize ${count} · /summarize 1month · /summarize 3 months`, `/ask ${count} ¿Qué día elegimos? · /ask 2 days ¿Qué pasó?`,
-      `UTC: ${units}. Máximo: ${timeMax} mensajes por periodo y ${questionMax} caracteres por pregunta.`,
-      "Solo en grupos permitidos; no se admiten mensajes directos. No hace falta mencionar al bot. En WhatsApp, responde citando la respuesta de /ask para continuar."].join("\n")
-    case "en": return [`Usage: /summarize <count 1–${max} | amount unit>`, `/ask <count 1–${max} | amount unit> <question up to ${questionMax} characters> · /ask -1 <general question> (no chat history)`,
-      `/summarize ${count} · /summarize 1month · /summarize 3 months`, `/ask ${count} Did we agree on a date? · /ask 72h What happened?`,
-      `UTC ranges: ${units}, up to ${timeMax} available messages.`, "Send the command in an allowed group. Mentioning the bot is optional. In WhatsApp, quote a history-based /ask reply to follow up. Direct messages are ignored."].join("\n")
-    default: return [`/summarize ${count} · /summarize 3 months`, `/ask ${count} …? · /ask 2 days …? · /ask -1 …? 🚫💬`, `1–${max} 💬 · UTC: ${units} · ≤ ${timeMax} 💬`].join("\n")
-  }
 }

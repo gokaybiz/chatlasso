@@ -1,6 +1,6 @@
 // Offline transport fixture: echo the supplied speakers and text, never invent a summary or an answer.
 import { Effect } from "effect"
-import { makeModelProvider } from "../src/model.js"
+import { makeModelProvider } from "../src/core/model.js"
 
 export default makeModelProvider(({ operation, input }) => Effect.sync(() => {
   switch (operation) {
@@ -16,4 +16,6 @@ export default makeModelProvider(({ operation, input }) => Effect.sync(() => {
     case "answer": return JSON.stringify({ refused: false, found: false, language: "en", answer: "", evidence: [] })
     case "verifyAnswer": return JSON.stringify({ supported: false })
   }
-}), { generateGeneralText: () => Effect.succeed(JSON.stringify({ status: "unknown", answer: "" })) })
+}), { generateIntentText: ({ operation }) => Effect.succeed(JSON.stringify(
+  operation === "planIntent" ? { kind: "summary", window: null, text: null } : { slots: [] }
+)) })

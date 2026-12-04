@@ -1,7 +1,7 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
 import { Effect } from "effect"
-import type { ChatMessage } from "../src/core.js"
+import type { ChatMessage } from "../src/core/bot.js"
 import { makeIrcDriver, parseIrcMessage, type IrcEvent } from "../src/adapters/msgplatforms/irc.js"
 
 const channel = "#demo"

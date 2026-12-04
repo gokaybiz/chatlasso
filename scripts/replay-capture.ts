@@ -4,11 +4,11 @@ import { resolve } from "node:path"
 import { pathToFileURL } from "node:url"
 import { isJidGroup, proto } from "@whiskeysockets/baileys"
 import { Effect } from "effect"
-import { MAX_MESSAGES, runBot, type ChatMessage, type SummaryProvider } from "../src/core.js"
-import { makeChatDriver } from "../src/driver.js"
+import { MAX_MESSAGES, runBot, type ChatMessage, type SummaryProvider } from "../src/core/bot.js"
+import { makeChatDriver } from "../src/core/driver.js"
 import { messageFrom } from "../src/adapters/msgplatforms/whatsapp/messages.js"
 import { addressedText } from "../src/core/bot-name.js"
-import { commandBody, isChatCommand } from "../src/core/question-context.js"
+import { messageBody, isControlText } from "../src/core/message.js"
 
 const invalid = () => new Error("Expected one bounded single-group native NDJSON capture.")
 const room = "fixture-room", thread = "fixture-thread", member = "Fixture member"
@@ -48,7 +48,7 @@ async function project(file: string, publicName: string) {
     // A cold replay has no proven outgoing IDs. Do not recover private account metadata or use quote previews.
     const msg = messageFrom({ ...native, key }, { id: "offline@invalid" }, true)
     if (!msg) { unreadablePeer++; continue }
-    const interaction = isChatCommand(commandBody(msg)) || addressedText(publicName, msg.text, true) !== undefined
+    const interaction = isControlText(messageBody(msg)) || addressedText(publicName, msg.text) !== undefined
     if (interaction) interactions++
     rows.push({ time: msg.timestamp, interaction })
   }

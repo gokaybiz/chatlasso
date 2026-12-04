@@ -1,76 +1,30 @@
 import { test } from "node:test"
 import assert from "node:assert/strict"
-import { Effect } from "effect"
 import { addressedText, parseBotName } from "../src/core/bot-name.js"
-import { runBot, type ChatMessage } from "../src/core.js"
+import { routeMessage } from "../src/core/routing.js"
+import type { UnifiedData } from "../src/core/message.js"
 
-test("bot names are validated and addressed without incidental or foreign matches", () => {
+test("only a whole public @handle outside quoted text addresses the assistant", () => {
   assert.equal(parseBotName(" @Gokai "), "Gokai")
   for (const invalid of ["", "@", "2name", "a-b", "é", "a".repeat(33), 42, null]) assert.equal(parseBotName(invalid), undefined)
-  assert.equal(addressedText("Gokai", "Gokai, tell me a joke"), "tell me a joke")
   assert.equal(addressedText("Gokai", "@gOkAi nasılsın?"), "nasılsın?")
-  assert.equal(addressedText("Gokai", "Gokai /ask 3 Why?"), "/ask 3 Why?")
-  assert.equal(addressedText("Gokai", "Gokai /ask -1 Ask generally"), "/ask -1 Ask generally")
-  assert.equal(addressedText("Gokai", "How are you, Gokai?"), "How are you?")
-  for (const reference of ["I talked to Gokai yesterday", "I told Gokai, we should meet at 5", "Ask Gokai, not Sam.",
+  assert.equal(addressedText("Gokai", "Where are we meeting, @Gokai?"), "Where are we meeting?")
+  assert.equal(addressedText("Gokai", "@Gokai"), "")
+  for (const text of ["Gokai, tell me a joke", "How are you, Gokai?", "I talked to Gokai yesterday",
     "Tomorrow, Gokai is playing.", "She wrote: “go ask @Gokai tomorrow”", "They said 'Please ask @Gokai'",
-    "Example:\n> @Gokai tell me a joke", "Try typing `@Gokai ping`"]) assert.equal(addressedText("Gokai", reference), undefined)
-  assert.equal(addressedText("Gokai", "Selam, Gokai, nasılsın?"), "Selam, nasılsın?")
-  assert.equal(addressedText("Gokai", "Gokai2"), undefined)
-  assert.equal(addressedText("Gokai", "me@Gokai.com"), undefined)
-  assert.equal(addressedText("Gokai", "Gokai@example.com"), undefined)
-  assert.equal(addressedText("Gokai", "https://example.test/@Gokai"), undefined)
-  assert.equal(addressedText("Gokai", "https://example.test/?q=@Gokai"), undefined)
-  assert.equal(addressedText("Gokai", "@other /ask 5 X"), undefined)
+    "Example:\n> @Gokai tell me a joke", "Try typing `@Gokai ping`", "@Gokai2", "me@Gokai.com",
+    "Gokai@example.com", "https://example.test/@Gokai", "https://example.test/?q=@Gokai", "@other hi"])
+    assert.equal(addressedText("Gokai", text), undefined, text)
 })
 
-const message = (id: string, text: string, extra: Partial<ChatMessage> = {}): ChatMessage => ({
-  chatId: "#room", threadId: "#room", id, timestamp: Number(id), sequence: Number(id), speaker: "peer", text,
-  fromSelf: false, isDirect: false, mentionsSelf: false, historical: false, ...extra
-})
-
-test("named questions are stateless and an untracked reply is not promoted to grounded context", async () => {
-  const emitted = [message("1", "Gokai, tell me a joke"), message("2", "@Gokai nasılsın?"),
-    message("3", "Gokai, why?", { replyToId: "untracked-answer" })]
-  let historyReads = 0
-  const sent: string[] = [], general: string[] = []
-  const driver = {
-    run: (emit: (m: ChatMessage) => void, _tracked?: unknown, isNameAddress?: (text: string) => boolean) => Effect.sync(() => {
-      assert.equal(isNameAddress?.(emitted[0]!.text), true)
-      emitted.forEach(emit)
-    }),
-    history: () => Effect.sync(() => { historyReads++; return { messages: [], complete: true } }),
-    reply: (_m: ChatMessage, text: string) => Effect.sync(() => { sent.push(text) })
-  }
-  await Effect.runPromise(runBot(driver, {
-    summarize: () => Effect.die("unused"),
-    answerGeneral: question => Effect.sync(() => { general.push(question); return { status: "unknown" as const, answer: "" } }),
-  }, { botName: "Gokai" }))
-  assert.deepEqual(general, ["tell me a joke", "nasılsın?", "why?"])
-  assert.equal(historyReads, 0)
-  assert.equal(sent.length, 3)
-})
-
-test("named slash wrapping uses existing command grammar while an in-question name stays untouched", async () => {
-  const messages = [message("1", "Gokai /ask -1 What is 2+2?"), message("2", "/ask -1 Did Gokai say that?"), message("3", "Gokai /unknown"),
-    message("4", "@else /ask 5 Can @Gokai do that?"), message("5", "/other Tell @Gokai")]
-  const questions: string[] = [], sent: string[] = []
-  const driver = {
-    run: (emit: (m: ChatMessage) => void) => Effect.sync(() => messages.forEach(emit)),
-    history: () => Effect.die("slash wrapped general requests must not read history"),
-    reply: (_m: ChatMessage, text: string) => Effect.sync(() => { sent.push(text) })
-  }
-  await Effect.runPromise(runBot(driver, {
-    summarize: () => Effect.die("unused"),
-    answerGeneral: question => Effect.sync(() => { questions.push(question); return { status: "unknown" as const, answer: "" } })
-  }, { botName: "Gokai" }))
-  assert.deepEqual(questions, ["What is 2+2?", "Did Gokai say that?"])
-  assert.equal(sent.length, 3) // the unsupported wrapped slash command receives usage, never model input
-})
-
-test("without a name, plain pings and name-wrapped commands stay silent", async () => {
-  const driver = { run: (emit: (m: ChatMessage) => void) => Effect.sync(() => {
-    emit(message("1", "Gokai, do you hear me?")); emit(message("2", "@Gokai /help"))
-  }), history: () => Effect.die("unexpected history"), reply: () => Effect.die("unexpected reply") }
-  await Effect.runPromise(runBot(driver, { summarize: () => Effect.die("unused") }))
+test("one pure router makes the same decisions without a driver, provider or delivery function", () => {
+  const m = (text: string): UnifiedData => ({ text, chatId:"room", threadId:"thread", id:"one", timestamp:1, speaker:"Peer",
+    historical:false, isDirect:false, fromSelf:false, mentionsSelf:false })
+  assert.deepEqual(routeMessage(m("@Gokai"), "Gokai"), { kind:"help" })
+  const target = Object.freeze({ branch:"test" })
+  assert.deepEqual(routeMessage(m("What about Tuesday?"), "Gokai", target), {kind:"continue",utterance:"What about Tuesday?",target})
+  assert.deepEqual(routeMessage(m("@Gokai how are you?"), "Gokai", target), {kind:"addressed",utterance:"how are you?",target})
+  for (const text of ["/help", "@Gokai /help", "/ask -1 question", "@Gokai /summarize 10", "@other /ask 5 Can @Gokai answer?", "/unknown @Gokai"])
+    assert.equal(routeMessage(m(text), "Gokai", target), undefined, text)
+  assert.equal(routeMessage(m("ordinary text"), "Gokai"), undefined)
 })

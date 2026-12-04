@@ -1,11 +1,11 @@
 // Offline rich-capability profile: synthetic platform history and exact native reply receipts.
 import { Effect } from "effect"
-import { makeChatDriver } from "../src/driver.js"
+import { makeChatDriver } from "../src/core/driver.js"
 
 const room = "server/channel-7"
 const records = [
   { id: "history-1", room, thread: "thread-42", timestamp: 1_000, speaker: "Lee", text: "The launch is Friday.", command: false },
-  { id: "request-1", room, thread: "thread-42", timestamp: 2_000, speaker: "Member", text: "/summarize 1", command: true }
+  { id: "request-1", room, thread: "thread-42", timestamp: 2_000, speaker: "Member", text: "@Gokai summarize the last message", command: true }
 ]
 export default makeChatDriver<(typeof records)[number]>({
   allowedChats: [room],

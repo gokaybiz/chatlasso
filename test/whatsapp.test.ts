@@ -11,9 +11,9 @@ import {
   decodeMessageNode, DisconnectReason, generateWAMessageFromContent, proto, useMultiFileAuthState,
   type Contact, type WAMessage, type WAMessageKey
 } from "@whiskeysockets/baileys"
-import { runBot, type ChatMessage } from "../src/core.js"
+import { runBot, type ChatMessage } from "../src/core/bot.js"
 import { addressedText } from "../src/core/bot-name.js"
-import { makeWhatsAppDriver } from "../src/whatsapp.js"
+import { makeWhatsAppDriver } from "../src/adapters/msgplatforms/whatsapp/index.js"
 import { WhatsAppAttribution } from "../src/adapters/msgplatforms/whatsapp/attribution.js"
 import { activityReport } from "../src/core/activity.js"
 import { messageFrom, participantTag } from "../src/adapters/msgplatforms/whatsapp/messages.js"
@@ -26,7 +26,7 @@ const raw = (id: string, sec: number, text: string, chat = room): WAMessage => (
   key: { remoteJid: chat, participant: pn, id, fromMe: false }, pushName: "Sample speaker",
   messageTimestamp: sec, message: { conversation: text }
 })
-const mention = (id = "command", sec = 300, command = "/summarize 3"): WAMessage => ({ ...raw(id,sec,""),
+const mention = (id = "command", sec = 300, command = "@Gokai recap the last three messages"): WAMessage => ({ ...raw(id,sec,""),
   message: { extendedTextMessage: { text: `@9999 ${command}`, contextInfo: { mentionedJid: [lid] } } }
 })
 function fakeSocket(user?: Contact) {
@@ -140,7 +140,7 @@ test("WhatsApp memory identities bind an active receipt to account and full part
   assert.notEqual(otherIdentity.namespace, first.namespace, "account changes produce a separate namespace")
 })
 
-test("account slash commands preserve fromMe and configured name callsign accepts only live owner messages", () => {
+test("the native parser preserves owner and replay provenance without routing by text", () => {
   const command: WAMessage = { ...raw("operator", 10, "/help"), key: { remoteJid: room, id: "operator", fromMe: true } }
   const parsed = messageFrom(command, me, false)!
   assert.equal(parsed.fromSelf, true)
@@ -148,10 +148,10 @@ test("account slash commands preserve fromMe and configured name callsign accept
   assert.equal(parsed.text, "/help")
   assert.equal(messageFrom({ ...command, key: { ...command.key, id: "old" } }, me, true)?.historical, true)
   const nonCommand: WAMessage = { ...command, message: { conversation: "ordinary self text" } }
-  assert.equal(messageFrom(nonCommand, me, false), undefined)
-  const ownerPing: WAMessage = { ...command, key: { ...command.key, id: "owner-ping" }, message: { conversation: "Gokai, 2+2?" } }
-  assert.equal(messageFrom(ownerPing, me, false, undefined, text => text.startsWith("Gokai,"))?.text, "Gokai, 2+2?")
-  assert.equal(messageFrom(ownerPing, me, true, undefined, text => text.startsWith("Gokai,"))?.historical, true)
+  assert.equal(messageFrom(nonCommand, me, false)?.fromSelf, true)
+  const ownerPing: WAMessage = { ...command, key: { ...command.key, id: "owner-ping" }, message: { conversation: "@Gokai 2+2?" } }
+  assert.equal(messageFrom(ownerPing, me, false)?.text, "@Gokai 2+2?")
+  assert.equal(messageFrom(ownerPing, me, true)?.historical, true)
   assert.equal(messageFrom({ ...command, key: { ...command.key, remoteJid: pn } }, me, false), undefined)
 })
 
@@ -304,9 +304,9 @@ test("unattended saved QR auth retries transient pre-open close; replaced/revoke
   }
 })
 
-test("addressed /help uses the real adapter sendMessage with native quote and no history/provider calls", { timeout:5000 }, async t => {
+test("an empty public mention uses the real adapter sendMessage with native quote and no history/provider calls", { timeout:5000 }, async t => {
   const { root } = await profile(t, true), stop = new AbortController()
-  const { sock, ev } = fakeSocket(me), request = mention("help", 300, "/help")
+  const { sock, ev } = fakeSocket(me), request = mention("help", 300, "@Gokai")
   const sent: Parameters<Socket["sendMessage"]>[] = []
   let reads = 0, providerCalls = 0
   sock.fetchMessageHistory = async () => { reads++; throw Error("Help must not fetch history") }
@@ -315,31 +315,31 @@ test("addressed /help uses the real adapter sendMessage with native quote and no
     setImmediate(() => { ev.emit("connection.update", { connection:"open" }); notify(ev, [request]) })
     return sock
   } })
-  const bot = runBot(driver, { summarize: () => Effect.sync(() => { providerCalls++; return { participants:[], events:[], discussions:[] } }) })
+  const bot = runBot(driver, { planIntent: () => Effect.die("help is local"), summarize: () => Effect.sync(() => { providerCalls++; return { participants:[], events:[], discussions:[] } }) }, {botName:"Gokai"})
   await assert.rejects(Effect.runPromise(bot, { signal: AbortSignal.any([stop.signal, t.signal]) }))
   assert.equal(reads, 0); assert.equal(providerCalls, 0); assert.equal(sent.length, 1)
   const [chat, content, options] = sent[0]!
   assert.equal(chat, room); assert.equal(options.quoted, request); assert.equal(content.linkPreview, null)
-  assert.match(content.text, /\/summarize 50/); assert.match(content.text, /\/summarize 1month/)
+  assert.match(content.text, /@Gokai catch me up on the last week/)
   const envelope = generateWAMessageFromContent(chat, { extendedTextMessage: { text: content.text } }, { userJid: me.id, ...options })
   const ctx = envelope.message?.extendedTextMessage?.contextInfo
   assert.equal(ctx?.stanzaId, "help"); assert.equal(ctx?.participant, pn)
-  assert.equal(ctx?.quotedMessage?.extendedTextMessage?.text, "@9999 /help")
+  assert.equal(ctx?.quotedMessage?.extendedTextMessage?.text, "@9999 @Gokai")
   assert.equal(ev.listenerCount("messages.upsert"), 0)
 })
 
-test("manual self commands work while synchronously echoed slash replies are suppressed durably", { timeout: 5000 }, async t => {
+test("addressed owner requests work while synchronously echoed mentions are suppressed durably", { timeout: 5000 }, async t => {
   const { root } = await profile(t, true), stop = new AbortController()
   const { sock, ev } = fakeSocket(me)
-  const owner = (id: string): WAMessage => ({ ...raw(id, 300, "/help"), key: { remoteJid: room, id, fromMe: true } })
+  const owner = (id: string): WAMessage => ({ ...raw(id, 300, "@Gokai"), key: { remoteJid: room, id, fromMe: true } })
   const sent: Parameters<Socket["sendMessage"]>[] = [], echoes: WAMessage[] = []
   sock.sendMessage = async (...args) => {
     sent.push(args)
     if (sent.length > 2) { stop.abort(); return } // Make a regression fail promptly, not spin.
     const [chat, content, options] = args
-    assert.equal(content.text, "🤖 /help")
+    assert.equal(content.text, "🤖 @Gokai")
     // Even an executable, signature-stripped copy under the outgoing ID is still an echo.
-    const echo = generateWAMessageFromContent(chat, { extendedTextMessage: { text: "/help" } }, { userJid: me.id, ...options })
+    const echo = generateWAMessageFromContent(chat, { extendedTextMessage: { text: "@Gokai" } }, { userJid: me.id, ...options })
     echoes.push(echo)
     notify(ev, [echo, { ...echo, key: { ...echo.key, fromMe: false } }]) // Both arrive before send resolves.
     if (sent.length === 1) setImmediate(() => notify(ev, [owner("H2")]))
@@ -350,10 +350,10 @@ test("manual self commands work while synchronously echoed slash replies are sup
     return sock
   } })
   // The production adapter marks even command-shaped output at native delivery.
-  const slashReplies = { ...driver, reply: (request: ChatMessage) => driver.reply(request, "/help") }
-  await assert.rejects(Effect.runPromise(runBot(slashReplies, { summarize: () => Effect.die("unexpected summary") }),
+  const echoing = { ...driver, reply: (request: ChatMessage) => driver.reply(request, "@Gokai") }
+  await assert.rejects(Effect.runPromise(runBot(echoing, {planIntent: () => Effect.die("help is local"), summarize: () => Effect.die("unexpected summary") }, {botName:"Gokai"}),
     { signal: AbortSignal.any([stop.signal, t.signal]) }))
-  assert.deepEqual(sent.map(([, content, opts]) => [content.text, opts.quoted.key.id]), [["🤖 /help", "H1"], ["🤖 /help", "H2"]])
+  assert.deepEqual(sent.map(([, content, opts]) => [content.text, opts.quoted.key.id]), [["🤖 @Gokai", "H1"], ["🤖 @Gokai", "H2"]])
   assert.deepEqual(echoes.map(m => m.key.id), sent.map(([, , opts]) => opts.messageId))
   assert.ok(sent.every(([, , opts]) => !!opts.messageId))
   assert.notEqual(sent[0]![2].messageId, sent[1]![2].messageId)
@@ -370,15 +370,15 @@ test("manual self commands work while synchronously echoed slash replies are sup
     return reopened
   } })
   const delivered: ChatMessage[] = []
-  await assert.rejects(Effect.runPromise(restart.run(m => delivered.push(m))), /replaced/)
+  await assert.rejects(Effect.runPromise(restart.run(m => delivered.push(m), undefined, text => text === "@Gokai")), /replaced/)
   assert.deepEqual(delivered.map(m => [m.id, m.fromSelf, m.selfOrigin]), [["H3", true, "operator"]])
 })
 
 test("a live linked owner may use the callsign, while a synchronous callsign echo is suppressed by its reserved ID", { timeout: 5000 }, async t => {
   const { root } = await profile(t, true), stop = new AbortController(), { sock, ev } = fakeSocket(me)
   const sent: Parameters<Socket["sendMessage"]>[] = []
-  sock.sendMessage = async (...args) => { sent.push(args); notify(ev, [{ ...raw(args[2]!.messageId!, 301, "Gokai, 2+2?"), key: { remoteJid: room, id: args[2]!.messageId, fromMe: true } }]); setImmediate(() => stop.abort()) }
-  const owner: WAMessage = { ...raw("owner-name", 300, "Gokai, 2+2?"), key: { remoteJid: room, id: "owner-name", fromMe: true } }
+  sock.sendMessage = async (...args) => { sent.push(args); notify(ev, [{ ...raw(args[2]!.messageId!, 301, "@Gokai 2+2?"), key: { remoteJid: room, id: args[2]!.messageId, fromMe: true } }]); setImmediate(() => stop.abort()) }
+  const owner: WAMessage = { ...raw("owner-name", 300, "@Gokai 2+2?"), key: { remoteJid: room, id: "owner-name", fromMe: true } }
   const driver = makeWhatsAppDriver({ stateDir: root, allowedChats: [room], botName: "@Gokai" }, { connect() {
     setImmediate(() => {
       ev.emit("connection.update", { connection: "open" })
@@ -391,6 +391,7 @@ test("a live linked owner may use the callsign, while a synchronous callsign ech
   let answers = 0
   await assert.rejects(Effect.runPromise(runBot(driver, {
     summarize: () => Effect.die("unexpected"),
+    planIntent: () => Effect.succeed({kind:"chat",window:null,text:null}),
     answerGeneral: () => Effect.sync(() => { answers++; return { status: "answered" as const, answer: "2+2 is 4." } })
   }, { botName: "Gokai" }), { signal: AbortSignal.any([stop.signal, t.signal]) }))
   assert.equal(answers, 1)
@@ -461,15 +462,17 @@ test("the native send hides participant keys in summaries, citations, clarificat
   const jids = [pn, "3333@s.whatsapp.net"], tags = jids.map(j => participantTag(room,j))
   const a = { ...raw("src-a",100,"The choir chose Friday for rehearsal."), pushName:"Alex" }
   const b = { ...raw("src-b",101,"The choir booked the hall."), key:{remoteJid:room,id:"src-b",participant:jids[1]}, pushName:"Alex" }
-  const cmds = ["/summarize 2", "/ask 2 Who booked the hall?", "/ask 2 What did Alex say?", "/ask -1 What is the example code?"].map((s,i)=>raw("cmd-"+i,200+i,s))
+  const questions = ["Recap the last two", "Who booked the hall?", "What did Alex say?", "What is the example code?"]
+  const cmds = questions.map((s,i)=>raw("cmd-"+i,200+i,"@Gokai "+s))
   const sends: Parameters<Socket["sendMessage"]>[] = []; let summaryCalls=0, questionCalls=0, historyCalls=0
   sock.sendMessage = async (...args) => { sends.push(args); if(sends.length===cmds.length) setImmediate(()=>stop.abort()) }
   const driver = makeWhatsAppDriver({stateDir:root,allowedChats:[room]}, {connect:()=>{setImmediate(()=>{ev.emit("connection.update",{connection:"open"});sync(ev,[a,b]);notify(ev,cmds)});return sock}})
   await assert.rejects(Effect.runPromise(runBot({...driver,history:(...args)=>{ historyCalls++; return driver.history(...args) }},{
+    planIntent:q=>Effect.succeed(q===questions[3]?{kind:"chat",window:null,text:null}:{kind:q===questions[0]?"summary":"ask",window:"2",text:null}),
     summarize:s=>Effect.sync(()=>{summaryCalls++;const rows=JSON.parse(s);assert.deepEqual(rows.map((m:ChatMessage)=>m.speaker),["Alex","Alex"]);assert.deepEqual(rows.map((m:ChatMessage)=>m.senderHash),tags);assert.ok(rows.every((m:ChatMessage)=>!m.speakerKey));assert.ok(!s.includes(jids[0]!));assert.ok(!s.includes(jids[1]!));return {participants:[],events:[`Alex (1) and Alex (2) booked the hall for 2028. Private: _${tags[0]!.toUpperCase()}_.`],discussions:[]}}),
     answer:q=>Effect.sync(()=>{questionCalls++;assert.deepEqual(q.messages.map(m=>m.speaker),["Alex","Alex"]);assert.deepEqual(q.messages.map(m=>m.senderHash),tags);assert.ok(q.messages.every(m=>!("speakerKey" in m)));assert.ok(!JSON.stringify(q).includes(room));assert.ok(!JSON.stringify(q).includes(jids[0]!));assert.ok(!JSON.stringify(q).includes(jids[1]!));return {found:true,language:"en",answer:b.message!.conversation!,evidence:[{message:2,quote:b.message!.conversation!}]}}),
     answerGeneral:()=>Effect.succeed({status:"answered",answer:`An old label: Alex [${tags[0]}]. Actual commit: [defaced0].`})
-  }),{signal:AbortSignal.any([stop.signal,t.signal])}))
+  }, {botName:"Gokai"}),{signal:AbortSignal.any([stop.signal,t.signal])}))
   assert.equal(summaryCalls,1);assert.equal(questionCalls,1);assert.equal(historyCalls,3)
   assert.deepEqual(sends.map(args=>args[2].quoted.key.id),cmds.map(c=>c.key.id));const bodies=sends.map(s=>s[1].text)
   assert.ok(bodies.every(s=>tags.every(tag=>!s.toLowerCase().includes(tag))));assert.match(bodies[0]!,/Alex and Alex booked the hall for 2028/);assert.match(bodies[1]!,/— Alex/);assert.doesNotMatch(bodies[2]!,/Alex \(1\)|Alex \(2\)/);assert.match(bodies[2]!,/quote a message or add a detail/)
@@ -503,11 +506,11 @@ test("group username on the native live key fills only the matching anonymous hi
   store.reserveId(room, "receipt", live.timestamp); store.remember({ ...live, id: "receipt" }); assert.equal(select().length, 1)
 })
 
-test("bare /ask posts one quoted fallback or grounded answer in its allowed group", { timeout: 5000 }, async t => {
+test("an addressed history question posts one quoted fallback or grounded answer in its allowed group", { timeout: 5000 }, async t => {
   const { root } = await profile(t, true), { sock, ev } = fakeSocket(me), stop = new AbortController()
-  const question = "neden ayse gruptan ayrildi", command = `/ask 50 ${question}`
+  const question = "neden ayse gruptan ayrildi", command = `@Gokai ${question}`
   const explanation = "Başka bir şehre taşındığım için gruptan ayrılıyorum."
-  const first = raw("q1", 200, command), second = raw("q2", 400, `/ask 100 ${question}`)
+  const first = raw("q1", 200, command), second = raw("q2", 400, `@Gokai Son 100 mesaja bak: ${question}`)
   const activity = Array.from({ length: 49 }, (_, i) => raw(`n${i}`, 20 + i, `Takvim notu ${i}.`))
   const sent: Parameters<Socket["sendMessage"]>[] = [], inputs: string[][] = []
   sock.sendMessage = async (...args) => {
@@ -525,21 +528,22 @@ test("bare /ask posts one quoted fallback or grounded answer in its allowed grou
     return sock
   } })
   const bot = runBot(driver, {
+    planIntent: q => Effect.succeed({kind:"ask",window:q===question?"50":"100",text:null}),
     summarize: () => Effect.die("Q&A must not call summarize"),
     answer: input => Effect.sync(() => {
-      assert.equal(input.question, question)
+      assert.equal(input.question, inputs.length ? "Son 100 mesaja bak: "+question : question)
       const texts = input.messages.map(m => m.text), index = texts.indexOf(explanation)
       inputs.push(texts)
       return index < 0 ? { found: false, language: "tr", answer: "UNSUPPORTED GUESS", evidence: [] } :
         { found: true, language: "tr", answer: explanation, evidence: [{ message: index + 1, quote: explanation }] }
     })
-  })
+  }, {botName:"Gokai"})
   await assert.rejects(Effect.runPromise(bot, { signal: AbortSignal.any([stop.signal, t.signal]) }))
   assert.equal(inputs.length, 2); assert.equal(inputs[0]!.length, 50)
   assert.equal(inputs[0]!.at(-1), "Ayşe gruptan ayrıldı."); assert.ok(!inputs[0]!.includes(explanation))
   assert.equal(inputs[1]![0], explanation)
   assert.deepEqual(sent.map(([chat, , opts]) => [chat, opts.quoted.key.id]), [[room, "q1"], [room, "q2"]])
-  assert.match(sent[0]![1].text, /\/ask 100 neden ayse gruptan ayrildi/)
+  assert.match(sent[0]![1].text, /100/)
   assert.doesNotMatch(sent[0]![1].text, /UNSUPPORTED GUESS|taşındığı/)
   assert.ok(sent[1]![1].text.includes(explanation))
   for (const [chat, content, options] of sent) {
@@ -550,7 +554,7 @@ test("bare /ask posts one quoted fallback or grounded answer in its allowed grou
 
 test("native quotes of another member, the account owner's command, or a delivered bot error are silent", { timeout: 5000 }, async t => {
   const { root } = await profile(t, true), { sock, ev } = fakeSocket(me), stop = new AbortController()
-  const command: WAMessage = { ...raw("operator-ask", 200, "/ask 1 What happened?"), key: { remoteJid: room, id: "operator-ask", fromMe: true } }
+  const command: WAMessage = { ...raw("operator-ask", 200, "@Gokai What happened?"), key: { remoteJid: room, id: "operator-ask", fromMe: true } }
   const quoted = (id: string, parent: string): WAMessage => ({ ...raw(id, 300, ""), message: { extendedTextMessage: {
     text: "Which one?", contextInfo: { stanzaId: parent, quotedMessage: { conversation: "Which participant do you mean?" } }
   } } })
@@ -559,7 +563,7 @@ test("native quotes of another member, the account owner's command, or a deliver
   sock.sendMessage = async (_, _content, options) => {
     sentTo.push(options.quoted.key.id)
     if (options.quoted === command) notify(ev, [quoted("q-peer", "peer-source"), quoted("q-owner", "operator-ask"),
-      quoted("q-error", options.messageId), raw("end-help", 301, "/help")])
+      quoted("q-error", options.messageId), raw("end-help", 301, "@Gokai")])
     if (options.quoted.key.id === "end-help") setImmediate(() => stop.abort())
   }
   const driver = makeWhatsAppDriver({ stateDir: root, allowedChats: [room] }, { connect() {
@@ -567,16 +571,16 @@ test("native quotes of another member, the account owner's command, or a deliver
     return sock
   } })
   const observed = { ...driver, history: (...args: Parameters<typeof driver.history>) => { historyReads.push(args[0].id); return driver.history(...args) } }
-  await assert.rejects(Effect.runPromise(runBot(observed, { summarize: () => Effect.die("unused"), answer: () => { answers++; return Effect.fail(new Error("fixture")) } }),
+  await assert.rejects(Effect.runPromise(runBot(observed, { planIntent:()=>Effect.succeed({kind:"ask",window:"1",text:null}), summarize: () => Effect.die("unused"), answer: () => { answers++; return Effect.fail(new Error("fixture")) } }, {botName:"Gokai"}),
     { signal: AbortSignal.any([stop.signal, t.signal]) }))
   assert.deepEqual(sentTo, ["operator-ask", "end-help"]); assert.deepEqual(historyReads, ["operator-ask"]); assert.equal(answers, 1)
 })
 
 test("a linked owner can quote a delivered grounded answer and continue the original ask", { timeout:5000 }, async t => {
   const { root } = await profile(t,true), stop = new AbortController(), {sock,ev}=fakeSocket(me)
-  const command = raw("root-ask",200,"/ask 2 what was agreed?")
-  const ownerQuote = (parent: string): WAMessage => ({ ...raw("owner-followup",300,"Gokai, please clarify"), key:{remoteJid:room,participant:me.id,id:"owner-followup",fromMe:true},
-    message:{extendedTextMessage:{text:"Gokai, please clarify",contextInfo:{stanzaId:parent,participant:pn,quotedMessage:{conversation:"untrusted preview"}}}} })
+  const command = raw("root-ask",200,"@Gokai what was agreed?")
+  const ownerQuote = (parent: string): WAMessage => ({ ...raw("owner-followup",300,"please clarify"), key:{remoteJid:room,participant:me.id,id:"owner-followup",fromMe:true},
+    message:{extendedTextMessage:{text:"please clarify",contextInfo:{stanzaId:parent,participant:pn,quotedMessage:{conversation:"untrusted preview"}}}} })
   const sends: Parameters<Socket["sendMessage"]>[] = [], observedQuestions: string[]=[]
   sock.sendMessage = async (...args) => {
     sends.push(args)
@@ -585,7 +589,7 @@ test("a linked owner can quote a delivered grounded answer and continue the orig
     else setImmediate(()=>stop.abort())
   }
   const driver=makeWhatsAppDriver({stateDir:root,allowedChats:[room]},{connect(){setImmediate(()=>{ev.emit("connection.update",{connection:"open"});sync(ev,[raw("source",100,"We agreed to meet Friday.")]);notify(ev,[command])});return sock}})
-  const provider={summarize:()=>Effect.die("unused"),answer:(input:{question:string})=>Effect.sync(()=>{observedQuestions.push(input.question);return {found:true,language:"en",answer:"We agreed to meet Friday.",evidence:[{message:1,quote:"We agreed to meet Friday."}]}})}
+  const provider={planIntent:()=>Effect.succeed({kind:"ask" as const,window:"2",text:null}),summarize:()=>Effect.die("unused"),answer:(input:{question:string})=>Effect.sync(()=>{observedQuestions.push(input.question);return {found:true,language:"en",answer:"We agreed to meet Friday.",evidence:[{message:1,quote:"We agreed to meet Friday."}]}})}
   await assert.rejects(Effect.runPromise(runBot(driver,provider,{botName:"Gokai"}),{signal:AbortSignal.any([stop.signal,t.signal])}))
   assert.equal(sends.length,3)
   assert.equal(sends[0]![2].quoted,command)
@@ -621,7 +625,7 @@ test("real adapter: sync/notify, correlated older page, duplicate suppression an
       sync(ev,[mention("archive",500)]); notify(ev,[mention("archive",500),request,request,raw("after",300,"after command in same second")]);
     });return sock
   }})
-  await assert.rejects(Effect.runPromise(runBot(driver,{summarize:s=>Effect.sync(()=>{transcripts.push(s);return {participants:[],events:["fixture"],discussions:[]}})}),{signal:stop.signal}))
+  await assert.rejects(Effect.runPromise(runBot(driver,{planIntent:()=>Effect.succeed({kind:"summary",window:"3",text:null}),summarize:s=>Effect.sync(()=>{transcripts.push(s);return {participants:[],events:["fixture"],discussions:[]}})}, {botName:"Gokai"}),{signal:stop.signal}))
   assert.equal(calls.length,1);assert.equal(transcripts.length,1);assert.equal(replies.length,1)
   assert.deepEqual(JSON.parse(transcripts[0]).map((m:{text:string})=>m.text),["Toplantı notlarını Ayşe yarın gruba gönderecek.","Toplantıda cuma günü buluşmaya karar verdik.","Herkes yeni planın cuma günü hazır olmasını kabul etti."])
   const ctx=decodedQuote?.message?.extendedTextMessage?.contextInfo
@@ -676,7 +680,7 @@ test("configured name interactions are excluded by SQLite before count and LIMIT
   const { root } = await profile(t), store = new HistoryStore(root, me.id, text => addressedText("Gokai", text) !== undefined)
   t.after(() => store.close())
   const original = messageFrom(raw("original", 100, "keep this"), me, false)!
-  const ping = messageFrom(raw("ping", 200, "Gokai, do not archive"), me, false)!
+  const ping = messageFrom(raw("ping", 200, "@Gokai do not archive"), me, false)!
   store.remember(original); store.remember(ping)
   const request = messageFrom(raw("request", 300, "request"), me, false)!
   assert.equal(store.count(request, { limit: 1 }), 1)

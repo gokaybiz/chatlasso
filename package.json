@@ -8,11 +8,13 @@
   "engines": { "node": ">=24" },
   "exports": {
     ".": "./dist/index.js",
-    "./core": "./dist/core.js",
-    "./codex": "./dist/codex.js",
-    "./model": "./dist/model.js",
-    "./driver": "./dist/driver.js",
-    "./whatsapp": "./dist/whatsapp.js",
+    "./core": "./dist/core/bot.js",
+    "./core/message": "./dist/core/message.js",
+    "./core/routing": "./dist/core/routing.js",
+    "./core/driver": "./dist/core/driver.js",
+    "./core/model": "./dist/core/model.js",
+    "./adapters/llms/codex": "./dist/adapters/llms/codex.js",
+    "./adapters/msgplatforms/whatsapp": "./dist/adapters/msgplatforms/whatsapp/index.js",
     "./adapters/msgplatforms/irc": "./dist/adapters/msgplatforms/irc.js",
     "./adapters/storage/sqlite-memory": "./dist/adapters/storage/sqlite-memory.js"
   },

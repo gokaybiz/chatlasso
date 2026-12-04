@@ -1,14 +1,11 @@
 import { Effect } from "effect"
 import type { ChatDriver, ChatMessage, HistoryPage, HistoryQuery } from "./bot.js"
 import { MAX_MESSAGES } from "./windows.js"
-import { commandBody, isChatCommand, matchesAddress } from "./question-context.js"
+import { messageBody, isControlText, matchesAddress, platformParser, type ParsedMessage } from "./message.js"
 import { canonicalHash } from "./sender-privacy.js"
 import type { MemoryIdentity } from "./memory.js"
 
-export type NormalizedChatMessage = Omit<ChatMessage, "threadId" | "mentionsSelf"> & {
-  readonly threadId?: string
-  readonly mentionsSelf?: boolean
-}
+export type { PlatformParser, ParsedMessage } from "./message.js"
 export type ChatHistory<Native> =
   | { readonly kind: "platform"; readonly read: (native: Native, request: ChatMessage, query: HistoryQuery, isNameAddress?: (text: string) => boolean) => Effect.Effect<HistoryPage, Error> }
   | { readonly kind: "observed"; readonly capacity?: number }
@@ -22,7 +19,7 @@ export interface ChatDriverOptions<Native> extends Pick<ChatDriver, "setup" | "l
   /** Stop emitting and release the subscription on interruption. */
   readonly subscribe: (emit: (event: Native) => void, isTrackedReply?: (chatId: string, threadId: string, nativeParentId: string) => boolean, isNameAddress?: (text: string) => boolean) => Effect.Effect<void, Error>
   /** Pure projection of SDK metadata. It is also used to recheck the native handle before I/O. */
-  readonly normalize: (event: Native) => NormalizedChatMessage | undefined
+  readonly normalize: (raw: Native) => ParsedMessage | undefined
   readonly history: ChatHistory<Native>
   readonly delivery: ChatDelivery<Native>
   /** Pure projection of authenticated account/author metadata. A live receipt snapshots it and rechecks it before use. */
@@ -38,9 +35,9 @@ function scopeHistory(rows: Iterable<ChatMessage>, request: ChatMessage, query: 
   const unique = new Map<string, ChatMessage>()
   for (const m of rows) {
     if (typeof m.text !== "string") continue
-    const body = commandBody(m)
+    const body = messageBody(m)
     if (m.isDirect === false && m.fromSelf === false && m.selfOrigin === undefined && m.chatId === request.chatId && m.threadId === request.threadId &&
-      m.id !== request.id && m.text.trim() && !isChatCommand(body) && !matchesAddress(body, m.text, isNameAddress) && before(m, request) && (query.since === undefined || m.timestamp >= query.since)) unique.set(m.id, m)
+      m.id !== request.id && m.text.trim() && !isControlText(body) && !matchesAddress(body, m.text, isNameAddress) && before(m, request) && (query.since === undefined || m.timestamp >= query.since)) unique.set(m.id, m)
   }
   return [...unique.values()].sort((a, b) => a.timestamp - b.timestamp || (a.sequence ?? 0) - (b.sequence ?? 0)).slice(-query.limit)
 }
@@ -48,6 +45,7 @@ function scopeHistory(rows: Iterable<ChatMessage>, request: ChatMessage, query: 
 /** Platform-specific authentication, raw events, and I/O remain inside the adapter. */
 export function makeChatDriver<Native>(options: ChatDriverOptions<Native>): ChatDriver {
   const { allowedChats, subscribe, normalize, history, delivery, memoryIdentity, ...lifecycle } = options
+  const parse = platformParser(normalize)
   const allowed = new Set(allowedChats)
   const handles = new WeakMap<ChatMessage, { native: Native; identity?: MemoryIdentity; isNameAddress?: (text: string) => boolean }>()
   const observed = new Map<string, ChatMessage>()
@@ -57,8 +55,8 @@ export function makeChatDriver<Native>(options: ChatDriverOptions<Native>): Chat
   if (history.kind === "observed" && !(Number.isSafeInteger(capacity) && capacity > 0)) throw new RangeError("Observed history capacity must be a positive safe integer")
 
   function admitted(event: Native) {
-    let m: NormalizedChatMessage | undefined
-    try { m = normalize(event) } catch { return }
+    let m: ChatMessage | undefined
+    try { m = parse(event) } catch { return }
     // JS plugins must supply the provenance too: a missing direct/self/replay flag is not an authorized peer.
     if (!m || m.isDirect !== false || typeof m.historical !== "boolean" || !allowed.has(m.chatId) || typeof m.chatId !== "string" || !m.chatId || typeof m.id !== "string" || !m.id ||
       (m.threadId !== undefined && (typeof m.threadId !== "string" || !m.threadId)) || (m.speakerName != null && typeof m.speakerName !== "string") ||
@@ -79,7 +77,7 @@ export function makeChatDriver<Native>(options: ChatDriverOptions<Native>): Chat
   }
   function sameNativeTarget(event: Native, request: ChatMessage) {
     const m = admitted(event)
-    return m !== undefined && m.chatId === request.chatId && (m.threadId ?? m.chatId) === request.threadId &&
+    return m !== undefined && m.chatId === request.chatId && m.threadId === request.threadId &&
       m.id === request.id && m.timestamp === request.timestamp && m.fromSelf === request.fromSelf && m.historical === request.historical
   }
   return {
@@ -92,12 +90,12 @@ export function makeChatDriver<Native>(options: ChatDriverOptions<Native>): Chat
       const sequence = m.sequence ?? arrival + 1
       if (!Number.isSafeInteger(sequence)) return
       arrival = Math.max(arrival, sequence)
-      const message: ChatMessage = Object.freeze({ chatId, threadId: m.threadId ?? chatId, id, timestamp, sequence, speaker, speakerName,
+      const message: ChatMessage = Object.freeze({ chatId, threadId: m.threadId, id, timestamp, sequence, speaker, speakerName,
         ...(m.speakerKey === undefined ? {} : { speakerKey: m.speakerKey }), ...(senderHash === undefined ? {} : { senderHash }),
         ...(typeof replyToId === "string" && replyToId.trim() && replyToId !== id ? { replyToId } : {}),
         text, fromSelf, selfOrigin, historical, isDirect: false, mentionsSelf: m.mentionsSelf === true, commandText })
-      const body = commandBody(message)
-      if (history.kind === "observed" && !fromSelf && text.trim() && !isChatCommand(body) && !matchesAddress(body, text, isNameAddress) &&
+      const body = messageBody(message)
+      if (history.kind === "observed" && !fromSelf && text.trim() && !isControlText(body) && !matchesAddress(body, text, isNameAddress) &&
           !(message.replyToId && isTrackedReply?.(chatId, message.threadId, message.replyToId))) {
         const key = keyOf(message)
         if (!observed.has(key)) {

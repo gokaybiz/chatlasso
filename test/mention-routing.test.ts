@@ -4,8 +4,8 @@ import { mkdtemp, rm } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { Effect } from "effect"
-import { runBot, type ChatDriver, type ChatMessage, type IntentPlan, type SummaryProvider } from "../src/core.js"
-import { makeChatDriver } from "../src/driver.js"
+import { runBot, type ChatDriver, type ChatMessage, type IntentPlan, type SummaryProvider } from "../src/core/bot.js"
+import { makeChatDriver } from "../src/core/driver.js"
 import { makeSqliteMemory } from "../src/adapters/storage/sqlite-memory.js"
 
 const end = Date.UTC(2025, 6, 8, 12)
@@ -43,21 +43,22 @@ test("only explicit mentions are planned; scoped summary/ask reuse history, othe
   }
   await Effect.runPromise(runBot(driver,provider,{botName:"Gokai",mood:"playful"}))
   assert.deepEqual(planned,cases.map(c=>c[0]));assert.deepEqual(read,[["p0",20001,end-7*86400_000],["p1",2,undefined]])
-  assert.equal(sent.size,cases.length+2);assert.match(sent.get("p0")!,/rehearsal/);assert.match(sent.get("p1")!,/Friday/)
-  assert.equal(sent.get("p2"),"Rain taps the roof.");assert.match(sent.get("usage")!,/@Gokai/);assert.match(sent.get("slash")!,/@Gokai/)
+  assert.equal(sent.size,cases.length+1);assert.match(sent.get("p0")!,/rehearsal/);assert.match(sent.get("p1")!,/Friday/)
+  assert.equal(sent.get("p2"),"Rain taps the roof.");assert.match(sent.get("usage")!,/@Gokai/);assert.equal(sent.has("slash"),false)
 })
 
-test("explicit legacy keeps command behavior; unavailable or failing mention planners never fall back to history",async()=>{
-  for(const mode of ["legacy","error","absent"] as const){
-    const events=[row("raw","/help"),row("natural","@Gokai please help me plan a picnic"),row("help","@Gokai /help")]
-    const sends:string[]=[],plans:string[]=[],general:string[]=[]
-    await Effect.runPromise(runBot({run:emit=>Effect.sync(()=>events.forEach(emit)),history:unused,reply:r=>Effect.sync(()=>{sends.push(r.id)})},
-      {summarize:unused,...(mode!=="absent"&&{planIntent:(q:string)=>Effect.sync(()=>{plans.push(q)}).pipe(Effect.andThen(Effect.fail(new Error("offline"))))}),
-        answerGeneral:q=>Effect.sync(()=>{general.push(q);return {status:"answered" as const,answer:"Here is a plan."}})},
-      {botName:"Gokai",interactionMode:mode==="legacy"?"legacy":"mention"}))
-    assert.deepEqual(sends,mode==="legacy"?["raw","natural","help"]:["natural","help"])
-    assert.equal(plans.length,mode==="error"?1:0);assert.equal(general.length,mode==="legacy"?1:0)
-  }
+test("active run requires both a public name and a planner before subscribing", async () => {
+  const never: ChatDriver = { run: unused, history: unused, reply: unused }
+  await assert.rejects(Effect.runPromise(runBot(never, { summarize: unused, planIntent: unused })), /AI_BOT_NAME/)
+  await assert.rejects(Effect.runPromise(runBot(never, { summarize: unused }, { botName: "Gokai" })), /planIntent/)
+})
+
+test("planner failure never falls back to history or general chat", async () => {
+  let plans = 0, replies = 0
+  await Effect.runPromise(runBot({ run: emit => Effect.sync(() => emit(row("new", "@Gokai choose a picnic spot"))),
+    history: unused, reply: () => Effect.sync(() => { replies++ }) },
+    { summarize: unused, answerGeneral: unused, planIntent: () => { plans++; return Effect.fail(new Error("offline")) } }, { botName: "Gokai" }))
+  assert.deepEqual([plans, replies], [1, 1])
 })
 
 test("only the original public handle authorizes a request; native stripping cannot expose a linked ID or splice a note", async () => {
@@ -80,7 +81,7 @@ test("only the original public handle authorizes a request; native stripping can
   assert.deepEqual(writes, [])
 })
 
-test("a bare slash revision needs its actual delivered parent; reserving a native ID is not a delivery", async () => {
+test("a natural revision needs its actual delivered parent; reserving a native ID is not a delivery", async () => {
   for (const delivered of [true, false]) {
     const sent: string[] = [], planned: string[] = []
     let offer!: (m: ChatMessage) => void, endFeed!: () => void
@@ -91,8 +92,10 @@ test("a bare slash revision needs its actual delivered parent; reserving a nativ
       sent.push(r.id)
       if (r.id !== "first") return
       register?.("parent")
-      offer(row("revision", "/ask -1 make it rhyme", { replyToId: "parent" }))
-      offer(row("copy", "/ask -1 wrong branch", { replyToId: "untracked" }))
+      offer(row("removed", "/ask -1 make it rhyme", { replyToId: "parent" }))
+      offer(row("removed-ping", "@Gokai /ask -1 make it rhyme", { replyToId: "parent" }))
+      offer(row("revision", "make it rhyme", { replyToId: "parent" }))
+      offer(row("copy", "wrong branch", { replyToId: "untracked" }))
       endFeed()
       if (!delivered) return yield* Effect.fail(new Error("Fixture delivery failed"))
     }) }, { summarize: unused, planIntent: () => Effect.succeed(plan("chat")),

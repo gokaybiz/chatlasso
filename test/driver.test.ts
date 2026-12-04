@@ -1,8 +1,8 @@
 import { test } from "node:test"
 import assert from "node:assert/strict"
 import { Effect } from "effect"
-import { makeChatDriver } from "../src/driver.js"
-import { runBot, type ChatMessage } from "../src/core.js"
+import { makeChatDriver } from "../src/core/driver.js"
+import { runBot, type ChatMessage } from "../src/core/bot.js"
 
 type Event = { id: string; room: string; thread?: string; text: string; timestamp: number; self?: boolean; direct?: boolean }
 const event = (id: string, text: string, extra: Partial<Event> = {}): Event => ({ id, room: "#ok", thread: undefined,
@@ -31,26 +31,26 @@ test("observed text profile defaults to channel thread, scopes and bounds proces
 
 test("only an explicitly linked pseudonym reaches a model, never a private key, native handle, or unlinked tag", async () => {
   const events = [event("1","The hall opens tomorrow."),event("2","Bring a notebook."),event("3","Choir practice is on Friday."),
-    event("4","Lunch will be served."),event("5","/summarize 4")]
+    event("4","Lunch will be served."),event("5","@Gokai recap the last four messages")]
   let sent = ""
   const driver = makeChatDriver<Event>({allowedChats:["#ok"],subscribe:emit=>Effect.sync(()=>events.forEach(emit)),
     normalize:e=>({...normalize(e),speaker:"Robin", ...(e.id === "1" ? {speakerKey:"raw-opaque-handle", senderHash:"AABB1234"} :
       e.id === "2" ? {speakerKey:"feedface"} : e.id === "3" ? {speakerKey:null,senderHash:"9999abcd"} : {})}),
     history:{kind:"observed"}, delivery:{kind:"text", send:(_,s)=>Effect.sync(()=>{sent=s})}})
-  await Effect.runPromise(runBot(driver,{summarize:transcript=>Effect.sync(()=>{
+  await Effect.runPromise(runBot(driver,{planIntent:()=>Effect.succeed({kind:"summary",window:"4",text:null}),summarize:transcript=>Effect.sync(()=>{
     assert.doesNotMatch(transcript,/raw-opaque-handle|feedface|9999abcd|#ok|speakerKey|threadId/)
     const rows = JSON.parse(transcript) as {senderHash?:string}[]
     assert.deepEqual(rows.map(m=>m.senderHash), ["aabb1234",undefined,undefined,undefined])
     return {events:["Ticket 2028: _AABB1234_. Commit [defaced0]."],discussions:[],participants:[]}
-  })}))
+  })}, {botName:"Gokai"}))
   assert.doesNotMatch(sent,/aabb1234/i); assert.match(sent,/2028/); assert.match(sent,/defaced0/)
 })
 
 test("name addressing is applied to verified mention text before observed and platform history limits", async () => {
-  const inputs = [event("1", "keep me"), event("2", "Gokai, don't archive"), event("3", "@123 Gokai, hello"), event("4", "/ask 1 why?")]
+  const inputs = [event("1", "keep me"), event("2", "@Gokai don't archive"), event("3", "@123 @Gokai hello"), event("4", "/ask 1 why?")]
   const project = (e: Event) => ({ ...normalize(e), threadId: e.room, mentionsSelf: e.id === "3",
-    ...(e.id === "3" && { commandText: "Gokai, hello" }) })
-  const isPing = (text: string) => text.startsWith("Gokai,")
+    ...(e.id === "3" && { commandText: "@Gokai hello" }) })
+  const isPing = (text: string) => text.startsWith("@Gokai")
   for (const kind of ["observed", "platform"] as const) {
     const driver = makeChatDriver<Event>({ allowedChats: ["#ok"], subscribe: emit => Effect.sync(() => inputs.forEach(emit)), normalize: project,
       history: kind === "observed" ? { kind, capacity: 1 } : { kind, read: (_native, _req, _query, isNameAddress) => {

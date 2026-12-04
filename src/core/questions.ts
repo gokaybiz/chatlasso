@@ -1,6 +1,6 @@
 import { Effect, Schema } from "effect"
 import type { ParticipantHint } from "./participants.js"
-import { batchStarts, evidenceRecords, isChatCommand } from "./question-context.js"
+import { batchStarts, evidenceRecords, isControlText } from "./question-context.js"
 import { evidenceSample } from "./evidence-sample.js"
 import { botReply, replyText, type BotReply } from "./reply-text.js"
 import { fitDialogue } from "./dialogue.js"
@@ -49,7 +49,8 @@ export interface FollowUpInput {
   readonly dialogue: DialogueContext
   readonly priorVerifiedSourcesAvailable: boolean
 }
-export const MAX_QUESTION_CHARS = 2_000
+export { MAX_UTTERANCE_CHARS as MAX_QUESTION_CHARS } from "./message.js"
+import { MAX_UTTERANCE_CHARS as MAX_QUESTION_CHARS } from "./message.js"
 const nonblankText = (limit: number) => Schema.String.check(Schema.isMaxLength(limit), Schema.isPattern(/\S/u))
 const reportRank = Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 10 }))
 const FollowUpPlanSchema = Schema.Union([
@@ -120,7 +121,7 @@ export const GeneralAnswerSchema = Schema.Struct({
 export type GeneralAnswer = typeof GeneralAnswerSchema.Type
 export type Answer = typeof AnswerSchema.Type
 const decodeAnswer = Schema.decodeUnknownEffect(AnswerSchema, { onExcessProperty: "error" })
-interface RetryWindow { readonly kind: "count" | "time"; readonly max: number; readonly next?: string; readonly handle?: string }
+interface RetryWindow { readonly kind: "count" | "time"; readonly max: number; readonly next?: string }
 function confirmsNoDiscussion(result: Answer): boolean {
   return result.discussionAbsent === true && !result.refused && !result.found && !result.evidence.length && !result.answer.trim()
 }
@@ -129,7 +130,7 @@ function notFound(input: AnswerInput, window: RetryWindow, language: string, noD
   const notice = groundedNotice(noDiscussion ? "discussionAbsent" : "missing", question, input.messages.length, language)
   if (noDiscussion) return notice
   if (!window.next) return window.kind === "count" && input.messages.length >= window.max ? `${notice} ${ui.atLimit(window.max)}` : notice
-  return `${notice} ${window.kind === "time" ? ui.moreTime : ui.moreMessages}\n${window.handle ? "@" + window.handle + " " : ""}/ask ${window.next} ${question}`
+  return `${notice} ${window.kind === "time" ? ui.moreTime : ui.moreMessages} ${window.next}`
 }
 
 /** Resolve only within the records actually supplied to the answerer. The window can veto a
@@ -157,7 +158,7 @@ function citedSources(answer: Answer, records: readonly TranscriptRecord[], repa
     const i = citationSlot(message, quote, records, repairWindow)
     if (i === undefined) return
     const record = records[i]!
-    if (isChatCommand(record.text)) return
+    if (isControlText(record.text)) return
     positions.push(record.sourcePosition ?? i + 1)
     sources.push({ ...record, ...(answer.evidence.length > 1 ? { sourcePosition: record.sourcePosition ?? i + 1 } : {}), quote })
   }

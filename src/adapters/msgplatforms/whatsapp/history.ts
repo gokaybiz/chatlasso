@@ -5,7 +5,7 @@ import { DatabaseSync, type StatementSync } from "node:sqlite"
 import { jidNormalizedUser, type BaileysEventMap, type WAMessageKey } from "@whiskeysockets/baileys"
 import type { ChatMessage, HistoryPage, HistoryQuery } from "../../../core/bot.js"
 import { MAX_MESSAGES } from "../../../core/windows.js"
-import { isChatCommand } from "../../../core/question-context.js"
+import { isControlText } from "../../../core/message.js"
 import type { Socket } from "./socket.js"
 import { participantTag, unlinkedTag } from "./messages.js"
 
@@ -43,10 +43,10 @@ export class HistoryStore {
     // Empty bodies are ID receipts, not chat history (including for pagination anchors).
     const prior = "chat=? AND (ts<? OR (ts=? AND rowid<?)) AND body<>''"
     // Old caches may contain peer commands as text. Exclude those before LIMIT, not after paging.
-    this.db.function("is_chat_command", { deterministic: true }, body => typeof body === "string" && isChatCommand(body) ? 1 : 0)
+    this.db.function("is_control_text", { deterministic: true }, body => typeof body === "string" && isControlText(body) ? 1 : 0)
     const named = isNameAddress ? " AND NOT is_name_address(body)" : ""
     if (isNameAddress) this.db.function("is_name_address", { deterministic: true }, body => typeof body === "string" && isNameAddress(body) ? 1 : 0)
-    const eligible = `${prior} AND ts>=? AND id<>?${named} AND CASE WHEN instr(body,'/') THEN NOT is_chat_command(body) ELSE 1 END`
+    const eligible = `${prior} AND ts>=? AND id<>?${named} AND CASE WHEN instr(body,'/') THEN NOT is_control_text(body) ELSE 1 END`
     this.newest = this.db.prepare(`SELECT rowid AS seq,id,ts,speaker,body,reply_to_id FROM messages WHERE ${eligible}
       ORDER BY ts DESC,rowid DESC LIMIT ?`)
     this.countMatching = this.db.prepare(`SELECT count(*) AS n FROM (SELECT 1 FROM messages WHERE ${eligible} LIMIT ?)`)

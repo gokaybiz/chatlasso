@@ -1,4 +1,4 @@
-import { appendedSize, isChatCommand } from "./question-context.js"
+import { appendedSize, isControlText } from "./question-context.js"
 import type { TranscriptRecord } from "./questions.js"
 
 /** Visit both ends, then interval midpoints breadth-first. A tight budget must not imply a chronological prefix. */
@@ -25,7 +25,7 @@ export function evidenceSample(records: readonly TranscriptRecord[], candidates:
   const children = new Map<number, number[]>()
   for (const [i, row] of records.entries()) {
     const p = row.replyToPosition
-    if (p === undefined || p < 1 || p > i || isChatCommand(row.text)) continue
+    if (p === undefined || p < 1 || p > i || isControlText(row.text)) continue
     const siblings = children.get(p - 1)
     if (siblings) siblings.push(i); else children.set(p - 1, [i])
   }
@@ -53,10 +53,10 @@ export function evidenceSample(records: readonly TranscriptRecord[], candidates:
 
   for (const seed of spread([...candidates].sort((a, b) => a - b))) {
     const row = records[seed]
-    if (!row || isChatCommand(row.text)) continue
+    if (!row || isControlText(row.text)) continue
     const p = row.replyToPosition
     if (p !== undefined) {
-      if (p >= 1 && p <= seed && !isChatCommand(records[p - 1]!.text)) addGroup([p - 1, seed])
+      if (p >= 1 && p <= seed && !isControlText(records[p - 1]!.text)) addGroup([p - 1, seed])
       continue
     }
     const replies = children.get(seed)
@@ -70,7 +70,7 @@ export function evidenceSample(records: readonly TranscriptRecord[], candidates:
       // possible, without inventing a reply link or displacing either line's native exchange.
       const step = /[?？]\s*$/u.test(row.text) ? 1 : -1
       const paired = [seed + step, seed - step].some(i => candidates.has(i) && records[i] &&
-        records[i]!.replyToPosition === undefined && !children.has(i) && !isChatCommand(records[i]!.text) && addGroup([seed, i]))
+        records[i]!.replyToPosition === undefined && !children.has(i) && !isControlText(records[i]!.text) && addGroup([seed, i]))
       if (!paired) addGroup([seed])
     }
   }

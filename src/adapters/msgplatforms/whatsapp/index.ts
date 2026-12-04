@@ -9,7 +9,7 @@ import type { ChatDriver, ChatMessage } from "../../../core/bot.js"
 import type { MemoryIdentity } from "../../../core/memory.js"
 import { formatWhatsAppSummary } from "./format.js"
 import { WhatsAppAttribution } from "./attribution.js"
-import { commandBody, isChatCommand, matchesAddress } from "../../../core/question-context.js"
+import { messageBody, isControlText, matchesAddress } from "../../../core/message.js"
 import { readPersona } from "../../../core/persona.js"
 import { HistoryStore, readHistory } from "./history.js"
 import { messageFrom } from "./messages.js"
@@ -148,11 +148,15 @@ export function makeWhatsAppDriver(options: WhatsAppOptions = {}, overrides: Par
               const chat = raw.key.remoteJid
               if (!chat || !permits(chat)) continue
               const tracked = (id: string) => isTrackedReply?.(chat, chat, id) === true
-              const message = messageFrom(raw, me, historical || !opened, tracked, isNameAddress)
+              const message = messageFrom(raw, me, historical || !opened)
               if (!message) continue
               attribution.remember(message)
-              const body = commandBody(message)
-              const interaction = message.fromSelf || isChatCommand(body) || matchesAddress(body, message.text, isNameAddress) || (message.replyToId && tracked(message.replyToId))
+              const body = messageBody(message)
+              const addressed = matchesAddress(body, message.text, isNameAddress)
+              const continuation = message.replyToId !== undefined && tracked(message.replyToId)
+              // A shared account is not a second inbox. Never archive its ordinary speech or infer bot authorship from text.
+              if (message.fromSelf && !addressed && !continuation) continue
+              const interaction = message.fromSelf || isControlText(body) || addressed || continuation
               const sequence = interaction ? live.store.reserveId(chat, message.id, message.timestamp) : live.store.remember(message)
               if (sequence === undefined || message.historical) continue
               // Only now is a live account-sent request known not to be a reply we reserved.

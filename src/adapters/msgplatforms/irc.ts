@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto"
 import type { Effect } from "effect"
-import { makeChatDriver, type NormalizedChatMessage } from "../../core/driver.js"
+import { makeChatDriver, type PlatformParser } from "../../core/driver.js"
 
 /** Inputs from a listener. IDs, replay status, self-origin and account tags are transport metadata, not message text. */
 export interface IrcEvent {
@@ -19,12 +19,12 @@ export interface IrcFunctions {
 }
 
 /** Project a client-stripped IRC PRIVMSG. Do not expose the prefix hostmask or interpret protocol text as authority. */
-export function parseIrcMessage(event: IrcEvent): NormalizedChatMessage | undefined {
+export const parseIrcMessage: PlatformParser<IrcEvent> = event => {
   if (/[\r\n\0]/u.test(event.line)) return
   const match = /^:([^!\s]+)!\S+ PRIVMSG ([^\s,]+) :(.*)$/u.exec(event.line)
   if (!match) return
   const [, nick, channel, text] = match
-  return { id: event.id, timestamp: event.timestamp, chatId: channel, speaker: nick, text,
+  return { id: event.id, timestamp: event.timestamp, chatId: channel, threadId: channel, mentionsSelf: false, speaker: nick, text,
     historical: event.historical, fromSelf: event.fromSelf, isDirect: !/^[#&]/u.test(channel) }
 }
 

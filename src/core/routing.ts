@@ -1,0 +1,28 @@
+import { addressedText } from "./bot-name.js"
+import { asksBotIdentity } from "./bot-disclosure.js"
+import { isControlText, MAX_UTTERANCE_CHARS, messageBody, type UnifiedData } from "./message.js"
+
+export type Route<Target> =
+  | { readonly kind: "help" }
+  | { readonly kind: "addressed"; readonly utterance: string; readonly target?: Target }
+  | { readonly kind: "continue"; readonly utterance: string; readonly target: Target }
+
+/** Only a handle in the original can summon the bot. Use the cleaned text so a native self ID never replaces the handle. */
+export function publicUtterance(name: string | undefined, message: UnifiedData) {
+  const original = addressedText(name, message.text)
+  if (original === undefined) return
+  const body = messageBody(message)
+  return body === message.text.trim() ? original : addressedText(name, body) ?? body
+}
+
+/** Pure admission. The host resolves the branch by exact room/thread/native parent, then confirms delivery before work. */
+export function routeMessage<Target>(message: UnifiedData, name: string, target?: Target): Route<Target> | undefined {
+  if (message.historical !== false || message.isDirect !== false ||
+      !(message.fromSelf === false && message.selfOrigin === undefined || message.fromSelf === true && message.selfOrigin === "operator")) return
+  const addressed = publicUtterance(name, message)
+  if (addressed === undefined && target === undefined) return
+  const utterance = addressed ?? messageBody(message)
+  if (isControlText(utterance) || isControlText(messageBody(message)) || asksBotIdentity(utterance, name)) return
+  if (!utterance || utterance.length > MAX_UTTERANCE_CHARS) return addressed === undefined ? undefined : { kind: "help" }
+  return addressed !== undefined ? { kind: "addressed", utterance, target } : { kind: "continue", utterance, target: target! }
+}
