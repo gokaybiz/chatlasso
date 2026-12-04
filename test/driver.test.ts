@@ -50,7 +50,7 @@ test("only an explicitly linked pseudonym reaches a model, never a private key, 
 test("only the original public address is excluded before observed and platform history limits", async () => {
   const inputs = [event("1", "keep me"), event("2", "@Gokai don't archive"), event("3", "@123 @Gokai hello"), event("4", "@123 ordinary mention"), event("5", "@Gokai what did I miss?")]
   const project = (e: Event) => ({ ...normalize(e), threadId: e.room, mentionsSelf: e.id === "3" || e.id === "4",
-    ...((e.id === "3" || e.id === "4") && { commandText: "@Gokai hello" }) })
+    ...((e.id === "3" || e.id === "4") && { textWithoutSelfMention: "@Gokai hello" }) })
   const isPing = (text: string) => addressedText("Gokai", text) !== undefined
   for (const kind of ["observed", "platform"] as const) {
     const driver = makeChatDriver<Event>({ allowedChats: ["#ok"], subscribe: emit => Effect.sync(() => inputs.forEach(emit)), normalize: project,

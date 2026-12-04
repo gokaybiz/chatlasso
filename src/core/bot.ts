@@ -99,7 +99,7 @@ export interface SummaryProvider {
   reviewAnswer?(check: AnswerVerification, language?: LanguageContext): Effect.Effect<AnswerReviewDecision, Error>
   /** Optional standalone informational answer; receives no chat transcript or identifiers. */
   answerGeneral?(question: string, language?: LanguageContext): Effect.Effect<GeneralAnswer, Error>
-  /** Optional strict semantic interpreter for an addressed request; no history, notes, or IDs are supplied. */
+  /** Required by an active runBot instance. Receives the addressed utterance, not history, notes or routing IDs. */
   planIntent?(utterance: string, language?: LanguageContext): Effect.Effect<IntentPlan, Error>
   /** Propose 1-based slots. The host resolves them only against the exact presented notes. */
   pickMemories?(input: MemoryQuery, language?: LanguageContext): Effect.Effect<readonly number[], Error>

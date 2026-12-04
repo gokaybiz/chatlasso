@@ -176,12 +176,12 @@ test("the parser strips only authenticated PN/LID mentions and handles caption t
     message: { documentWithCaptionMessage: { message: { documentMessage: { caption:text, contextInfo:{ mentionedJid } } } } }
   })!
   for (const [text, ids] of [["@1111 recap our last three messages",["1111@s.whatsapp.net"]], ["recap our last three messages @9999",[lid]], ["@1111 recap our last three messages",[lid]]] as const) {
-    const m = candidate(text,[...ids]); assert.ok(m.mentionsSelf); assert.equal(m.commandText,"recap our last three messages")
+    const m = candidate(text,[...ids]); assert.ok(m.mentionsSelf); assert.equal(m.textWithoutSelfMention,"recap our last three messages")
   }
   assert.equal(candidate("@1111 recap our last three messages",["1111@lid"]).mentionsSelf,false)
   assert.equal(candidate("@9999 /help",[]).mentionsSelf,false)
-  assert.equal(candidate("@9999 Neden?\n  Ne zaman?", [lid]).commandText, "Neden?\n  Ne zaman?")
-  assert.equal(candidate("@99990 recap our last three messages",[lid]).commandText,"@99990 recap our last three messages")
+  assert.equal(candidate("@9999 Neden?\n  Ne zaman?", [lid]).textWithoutSelfMention, "Neden?\n  Ne zaman?")
+  assert.equal(candidate("@99990 recap our last three messages",[lid]).textWithoutSelfMention,"@99990 recap our last three messages")
   assert.equal(candidate("@9999 recap our last three messages",[]).mentionsSelf,false)
   for (const chat of [pn, lid, "status@broadcast","abc@newsletter","123@broadcast"]) assert.equal(parseLive(raw("x",10,"x",chat)),undefined)
   assert.equal(parseLive({ ...mention(), message:{ viewOnceMessage:{ message:{ imageMessage:{caption:"private"} } } } }),undefined)

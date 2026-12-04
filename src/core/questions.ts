@@ -1,6 +1,7 @@
 import { Effect, Schema } from "effect"
 import type { ParticipantHint } from "./participants.js"
-import { batchStarts, evidenceRecords, isControlText } from "./question-context.js"
+import { batchStarts, evidenceRecords } from "./question-context.js"
+import { isControlText } from "./message.js"
 import { evidenceSample } from "./evidence-sample.js"
 import { botReply, replyText, type BotReply } from "./reply-text.js"
 import { fitDialogue } from "./dialogue.js"

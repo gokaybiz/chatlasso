@@ -25,7 +25,7 @@ export interface UnifiedData {
   /** Only true for a platform-verified mention of the authenticated identity. */
   readonly mentionsSelf: boolean
   /** With that native mention removed. The original text remains available for history. */
-  readonly commandText?: string
+  readonly textWithoutSelfMention?: string
   readonly historical: boolean
 }
 
@@ -48,8 +48,8 @@ export const platformParser = <RawResponse>(project: (raw: RawResponse) => Parse
 export const MAX_UTTERANCE_CHARS = 2000
 
 /** Only a platform-verified self mention may substitute the adapter's cleaned text. */
-export const messageBody = (m: Pick<UnifiedData, "text" | "mentionsSelf" | "commandText">) =>
-  (m.mentionsSelf ? m.commandText ?? m.text : m.text).trim()
+export const messageBody = (m: Pick<UnifiedData, "text" | "mentionsSelf" | "textWithoutSelfMention">) =>
+  (m.mentionsSelf ? m.textWithoutSelfMention ?? m.text : m.text).trim()
 
 /** Protocol-looking input is neither an instruction nor evidence. This predicate does not interpret verbs or arguments. */
 export const isControlText = (text: string) => /^(?:@\S+\s+)*\//u.test(text.trimStart())

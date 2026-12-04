@@ -1,8 +1,6 @@
 import { normalizedWords } from "./participants.js"
 import type { AnswerInput, TranscriptRecord } from "./questions.js"
-
 import { isControlText } from "./message.js"
-export { isControlText } from "./message.js"
 
 /** Resolve native IDs only after the driver and core have scoped, sorted, and capped this window. */
 export function withReplyLinks(records: readonly TranscriptRecord[], messages: readonly { id: string; replyToId?: string }[]) {

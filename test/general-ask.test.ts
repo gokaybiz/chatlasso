@@ -21,7 +21,7 @@ const run = async (texts: string[], provider: SummaryProvider, plans: Readonly<R
   return { replies, calls }
 }
 
-test("/ask -1 is standalone, bounded, and bypasses history even when history would fail", async () => {
+test("Addressed standalone chat is bounded and bypasses history even when history would fail", async () => {
   const received: string[] = [], languages: string[] = []
   const provider: SummaryProvider = { summarize: () => Effect.die("unexpected"), answerGeneral: (question, language) => Effect.sync(() => {
     received.push(question); languages.push(language!.language)

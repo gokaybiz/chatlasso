@@ -87,7 +87,7 @@ test("a named, playful grounded ask keeps the original quote and passes identity
   let delivered = "", checked = 0, answered = 0
   await Effect.runPromise(fx.run({run:emit=>Effect.sync(()=>emit(root)),history:req=>Effect.sync(()=>{
     assert.equal(req,root);return {complete:true,messages:[make("src",1,text),make("old-ping",2,"@Gokai tell me a joke"),
-      {...make("old-native",3,"@123 @Gokai hello"),mentionsSelf:true,commandText:"@Gokai hello"}]}
+      {...make("old-native",3,"@123 @Gokai hello"),mentionsSelf:true,textWithoutSelfMention:"@Gokai hello"}]}
   }),reply:(req,s)=>Effect.sync(()=>{assert.equal(req,root);delivered=s})}, {
     summarize:unused,answer:(input,context)=>Effect.sync(()=>{
       answered++; assert.deepEqual(input.messages.map(m=>m.text),[text]); assert.equal(input.question,"When is the rehearsal?"); assert.deepEqual(context,{language:"en",botName:"Gokai",mood:"playful"})

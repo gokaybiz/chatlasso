@@ -28,10 +28,10 @@ test("only explicit mentions are planned; scoped summary/ask reuse history, othe
     row("bad","@Gokai earlier request",{timestamp:end-5}),row("future","Out of range",{timestamp:end+1})]
   const muted = [row("c","Gokai, hello"),row("d","/summarize 50"),row("e","A quote: “@Gokai help”"),row("f","test@Gokai.example"),
     row("g","@other hello"),row("h","@Gokai hi",{historical:true}),row("i","@Gokai hi",{isDirect:true}),
-    row("j","@Gokai hi",{fromSelf:true,selfOrigin:"bot"}),row("k","@111 hi",{commandText:"hi",mentionsSelf:true}),
+    row("j","@Gokai hi",{fromSelf:true,selfOrigin:"bot"}),row("k","@111 hi",{textWithoutSelfMention:"hi",mentionsSelf:true}),
     row("l","@Gokai what model do you use?")]
   const driver: ChatDriver = {
-    run:emit=>Effect.sync(()=>[...muted,...cases.map(([q],i)=>row("p"+i,"@gOkAi "+q,i===2?{mentionsSelf:true,commandText:q}:{})),row("usage","@Gokai"),row("slash","@Gokai /help")].forEach(emit)),
+    run:emit=>Effect.sync(()=>[...muted,...cases.map(([q],i)=>row("p"+i,"@gOkAi "+q,i===2?{mentionsSelf:true,textWithoutSelfMention:q}:{})),row("usage","@Gokai"),row("slash","@Gokai /help")].forEach(emit)),
     history:(request,query)=>Effect.sync(()=>{read.push([request.id,query.limit,query.since]);return {messages:rows,complete:true}}),
     reply:(request,text)=>Effect.sync(()=>{sent.set(request.id,text)})
   }
@@ -64,9 +64,9 @@ test("planner failure never falls back to history or general chat", async () => 
 test("only the original public handle authorizes a request; native stripping cannot expose a linked ID or splice a note", async () => {
   const planned: string[] = [], sends: string[] = [], writes: string[] = []
   const events = [
-    row("native", "@1234 Hello", { mentionsSelf: true, commandText: "@Gokai Hello" }),
-    row("masked-control", "@Gokai /help", { mentionsSelf: true, commandText: "Write a poem" }),
-    row("both", "@1234 @Gokai Write a poem", { mentionsSelf: true, commandText: "Write a poem" }),
+    row("native", "@1234 Hello", { mentionsSelf: true, textWithoutSelfMention: "@Gokai Hello" }),
+    row("masked-control", "@Gokai /help", { mentionsSelf: true, textWithoutSelfMention: "Write a poem" }),
+    row("both", "@1234 @Gokai Write a poem", { mentionsSelf: true, textWithoutSelfMention: "Write a poem" }),
     row("splice", "Remember red @Gokai door")
   ]
   await Effect.runPromise(runBot({ run: emit => Effect.sync(() => events.forEach(emit)), history: unused,
@@ -111,7 +111,7 @@ test("a natural revision needs its actual delivered parent; reserving a native I
 
 test("pre-limit observed history ignores a public handle even if the driver also strips it as a native mention",async()=>{
   const rows=[row("old","A real earlier original.",{timestamp:end-2,historical:true}),
-    row("ping","@Gokai previous interaction",{timestamp:end-1,mentionsSelf:true,commandText:"previous interaction",historical:true}),
+    row("ping","@Gokai previous interaction",{timestamp:end-1,mentionsSelf:true,textWithoutSelfMention:"previous interaction",historical:true}),
     row("req","@Gokai summarize the last message")]
   let count=0
   const driver=makeChatDriver<ChatMessage>({allowedChats:["test-room"],subscribe:emit=>Effect.sync(()=>rows.forEach(emit)),normalize:r=>r,

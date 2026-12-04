@@ -18,7 +18,7 @@ const originals = Array.from({length:600}, (_,i) => i === 450 ? msg("plan", end 
 const proposal = (message: number, quote: string) => ({found:true, language:"en", answer:overclaim, evidence:[{message, quote}]})
 
 // Exercise the real history filter, batching, local index insertion, selected slice and support-check boundary.
-test("count and rolling-day /ask: search 600, show three, verify sourcePosition 451, and publish only the supported plan", async () => {
+test("count and rolling-day questions: search 600, show three, verify sourcePosition 451, and publish only the supported plan", async () => {
   for (const window of ["600", "1 day"]) {
     const root = { ...msg("request", end, "Reader", fx.ask(window, q)), historical:false, speakerKey:"reader-private", senderHash:"FEDC9876" }
     let scanned = 0, batches = 0, answered = 0, reviewed = 0, repairs = 0, checks = 0, sent = ""

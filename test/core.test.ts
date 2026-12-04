@@ -74,7 +74,7 @@ test("shared count and UTC time windows clamp calendar units and preserve exact 
   const doubled = await check([cmd({ text: intents.ask('3 months', 'why?') })], { complete: true, messages: [] }, undefined, {
     summarize: () => Effect.die("unexpected"), answer: () => Effect.succeed({ found: false, language: "en", answer: "", evidence: [] })
   })
-  assert.doesNotMatch(doubled.replies[0]!.text, /\/ask/)
+  assert.match(doubled.replies[0]!.text, /Try a longer time range: 6 months$/); assert.doesNotMatch(doubled.replies[0]!.text, /\/ask/)
   const ordinaryWords = await check([cmd({ text: intents.ask('3', 'monthly plans?\nPlease confirm.') })],
     { complete: true, messages: [entry("b", 1, "Yes")] }, undefined, answering)
   assert.equal(ordinaryWords.queries[0]?.limit, 3)
@@ -84,19 +84,26 @@ test("shared count and UTC time windows clamp calendar units and preserve exact 
   assert.doesNotMatch(oversized.replies[0]!.text, /\/ask/)
   assert.equal(received.length, 3)
   for (const count of [800, 900, 901, 2_999, 3_000, 3_001, 19_999, 20_000]) {
-    const result = await check([cmd({ text: intents.summary(String(count)) })], { complete: true, messages: [] }, undefined, answering)
-    assert.equal(result.queries[0]?.limit, count)
+    const n = String(count)
+    for (const text of [intents.summary(n), intents.ask(n, `What did we decide in the last ${n} messages?`)]) {
+      const result = await check([cmd({ text })], { complete: true, messages: [] }, undefined, answering)
+      assert.deepEqual(result.queries, [{ limit: count, since: undefined }])
+    }
   }
-  for (const window of ["20001", "9000000000000000 years", "1constructor", "3 months extra"]) {
-    const result = await check([cmd({ text: intents.summary(window) })], { complete: true, messages: [] })
-    assert.equal(result.queries.length, 0); assert.match(result.replies[0]!.text, /Address @Gokai|What would you like me to do/)
+  for (const window of ["", "-1", "0", "NaN", "3.5", "+2", "1e1", "0x10", "20001", "9000000000000000 years", "1constructor", "3 months extra"]) {
+    for (const text of [intents.summary(window, "Please summarize last week."), intents.ask(window, "Where did we meet last week?")]) {
+      const result = await check([cmd({ text })], { complete: true, messages: [] }, undefined, answering)
+      assert.equal(result.queries.length, 0); assert.match(result.replies[0]!.text, /What would you like me to do/)
+    }
   }
+  const badAnchor = await check([cmd({ timestamp: Number.NaN, text: intents.summary("1 day") })], { complete: true, messages: [] })
+  assert.equal(badAnchor.queries.length, 0); assert.match(badAnchor.replies[0]!.text, /What would you like me to do/)
 })
 
 test("time amounts are independent of the count cap in both compact and spaced syntax", async () => {
   const end = Date.UTC(2025, 6, 15, 21), unitMs = { second: 1000, minute: 60_000, hour: 3_600_000, day: 86_400_000, week: 604_800_000 }
   for (const [unit, ms] of Object.entries(unitMs)) {
-    const commands = [unit, unit + "s"].map((arg, i) => cmd({ id: String(i), timestamp: end, text: intents.summary("901 " + arg) }))
+    const commands = ["901" + unit, "901 " + unit.toUpperCase() + "S"].map((window, i) => cmd({ id: String(i), timestamp: end, text: intents.summary(window) }))
     const { queries } = await check(commands, { complete: true, messages: [] }, { maxMessages: 2, maxMonthMessages: 3 })
     assert.deepEqual(queries, Array(2).fill({ since: end - 901 * ms, limit: 4 }))
   }
@@ -251,7 +258,7 @@ test("malformed typed windows clarify locally and valid bounded requests retain 
   assert.equal(tooSmall.inputs.length, 0)
 })
 
-test("/ask grounds answers in the shared chronological filtered history and rejects unsupported evidence", async () => {
+test("A scoped question grounds answers in the shared chronological filtered history and rejects unsupported evidence", async () => {
   const request = cmd({ text: intents.ask('3', 'Why did Ayşe leave?') })
   const rows = [
     entry("b", 2, "Ayşe said she left because she is moving to İzmir.", { speaker: "Bob" }), entry("a", 1, "Ayşe left the group."),
@@ -287,7 +294,7 @@ test("/ask grounds answers in the shared chronological filtered history and reje
   assert.doesNotMatch(failureText, /private provider diagnostic/)
 })
 
-test("/ask accepts a translated answer with a verbatim source, but never uses a previous command as evidence", async () => {
+test("A translated answer needs an original quote; protocol text is not evidence", async () => {
   const request = cmd({ text: intents.ask('1', 'Hangi gün?\nKısaca yanıtla.') })
   const provider: SummaryProvider = { summarize: () => Effect.die("unexpected summary"), answer: input => Effect.sync(() => {
     assert.equal(input.question, "Hangi gün?\nKısaca yanıtla.")
@@ -317,7 +324,7 @@ test("a real departure quote alone does not certify a proposed reason", async ()
   assert.equal(checks, 1)
 })
 
-test("malformed JavaScript answer results don't send raw diagnostics or stop later commands", async () => {
+test("malformed JavaScript answer results don't send raw diagnostics or stop later requests", async () => {
   const result = await check([cmd({ text: intents.ask('1', 'why?') }), cmd({ id: "help-next", text: "@Gokai" })],
     { complete: true, messages: [entry("a", 1, "sample")] }, undefined,
     { summarize: () => Effect.die("unexpected summary"), answer: () => Effect.succeed(JSON.parse('{"private":"not a result"}')) })
@@ -325,13 +332,13 @@ test("malformed JavaScript answer results don't send raw diagnostics or stop lat
   assert.doesNotMatch(result.replies[0].text, /private|not a result/); assert.equal(result.replies[1].request.id, "help-next")
 })
 
-test("/ask handles not-found, empty windows, limits, unsupported plugins and invalid requests distinctly", async () => {
+test("Grounded questions handle not-found, empty windows, limits, unsupported plugins and invalid requests distinctly", async () => {
   let calls = 0
   const answering: SummaryProvider = { summarize: () => Effect.succeed({ participants: [], events: [], discussions: [] }), answer: () => Effect.sync(() => { calls++; return { found: false, language: "tr", answer: "untrusted", evidence: [] } }) }
   const request = cmd({ text: intents.ask('2', 'neden ayrıldı') })
   const missing = await check([request], { complete: true, messages: [entry("a", 1, "Ayşe ayrıldı")] }, undefined, answering)
   assert.match(missing.replies[0]!.text, /İncelediğim 1 mesajda/)
-  assert.match(missing.replies[0]!.text, /4/); assert.doesNotMatch(missing.replies[0]!.text, /untrusted|\/ask/)
+  assert.match(missing.replies[0]!.text, /Daha fazla mesajla tekrar deneyin: 4$/); assert.doesNotMatch(missing.replies[0]!.text, /untrusted|\/ask/)
   const empty = await check([request], { complete: true, messages: [] }, undefined, answering)
   assert.match(empty.replies[0]!.text, /İncelediğim 0 mesajda/)
   assert.equal(calls, 1)
@@ -340,7 +347,7 @@ test("/ask handles not-found, empty windows, limits, unsupported plugins and inv
   const limit = await check([cmd({ text:intents.ask('500', 'neden ayrıldı') })], { complete:true, messages:Array.from({length:500},(_,i)=>entry(String(i),i+1,"Ayşe ayrıldı")) }, { maxMessages:500 }, answering)
   assert.match(limit.replies[0]!.text, /Mesaj sınırına \(500\) ulaşıldı/); assert.doesNotMatch(limit.replies[0]!.text, /\/ask 1000/)
   const nearTop = await check([cmd({ text: intents.ask('15000', 'why?') })], { complete: true, messages: [] }, undefined, answering)
-  assert.match(nearTop.replies[0]!.text, /20000/)
+  assert.match(nearTop.replies[0]!.text, /Try a larger message count: 20000$/)
   const atTop = await check([cmd({ text: intents.ask('20000', 'why?') })], { complete: true, messages: [] }, undefined, answering)
   assert.doesNotMatch(atTop.replies[0]!.text, /limit \(20000\) has been reached|\/ask/)
   const unsupported = await check([request], { complete:true, messages:[entry("a",1,"x")] }, undefined, { summarize: () => Effect.succeed({ participants:[], events:[], discussions:[] }) })
@@ -351,7 +358,7 @@ test("/ask handles not-found, empty windows, limits, unsupported plugins and inv
   assert.match(oversized.replies[0]!.text, /too large to check safely/); assert.equal(calls, 3)
 })
 
-test("only explicitly operator-originated live group commands are accepted from the linked identity", async () => {
+test("only explicitly operator-originated live group requests are accepted from the linked identity", async () => {
   const accepted = cmd({ fromSelf: true, selfOrigin: "operator", text: "@Gokai" })
   const ignored = [
     cmd({ id: "unknown", fromSelf: true, text: "@Gokai" }),
@@ -366,7 +373,7 @@ test("only explicitly operator-originated live group commands are accepted from 
 })
 
 test("direct messages are ignored even with a verified mention", async () => {
-  const request = cmd({ isDirect:true, mentionsSelf:true, commandText:intents.ask('1', 'why'), text:"@Gokai why?" })
+  const request = cmd({ isDirect:true, mentionsSelf:true, textWithoutSelfMention:intents.ask('1', 'why'), text:"@Gokai why?" })
   const result = await check([request], { complete:true, messages:[entry("a",1,"secret")] }, undefined, { summarize: () => Effect.die("not called"), answer: () => Effect.die("not called") })
   assert.equal(result.queries.length, 0); assert.equal(result.replies.length, 0)
 })
@@ -394,7 +401,7 @@ test("majority language is voted once per original message and is shared by ever
   assert.equal(selectLanguage([english, oneTurkish]), "en", "prefer the fallback when it is tied")
   assert.equal(selectLanguage([english, oneTurkish], "tr"), "tr")
   assert.equal(selectLanguage(["Bu şu anda Aşgabadyň merkezinde geçirilýän möhüm ýygnakdyr."]), "tk", "do not blacklist a real language")
-  assert.equal(selectLanguage(["https://example.invalid/synthetic"], "sv"), "sv")
+  assert.equal(selectLanguage(["/ignored Toplantı ne zaman başlıyor?", "https://example.invalid/synthetic"], "sv"), "sv")
   assert.equal(selectLanguage([english, "We will review the timeline next week and share the final plan with all participants."]), "en")
   assert.equal(selectLanguage([], "sv"), "sv")
   assert.equal(selectLanguage(["Vi bestämde att träffas på fredag under mötet. Alla godkände planen och tiderna."]), "sv")
@@ -447,7 +454,7 @@ test("explicit chat-only refusal is fixed, localized and distinct from unsupport
   assert.doesNotMatch(malformed, /unsafe|Dosya açamam/)
 })
 
-test("a mixed-language /ask answers in the group's language but keeps the supporting quote unchanged", async () => {
+test("a mixed-language question is answered in the group's language but keeps the supporting quote unchanged", async () => {
   const request = cmd({ text: intents.ask('2 days', 'Which day did we choose?') })
   const since = request.timestamp - 48 * 3_600_000, quote = "The meeting will take place on Friday."
   const rows = [entry("old", since - 1, "This message should never enter the window."),
@@ -474,8 +481,8 @@ test("Turkish no-history fallback keeps the exact two-day question and does not 
       summarize: () => Effect.die("unexpected summary"), answer: () => Effect.die("unexpected empty-window call")
     })
   assert.equal(queries.length, 1)
-  assert.match(replies[0]!.text, /İncelediğim 0 mesajda/); assert.doesNotMatch(replies[0]!.text, /\/ask/)
-  assert.match(replies[1]!.text, /Gokai|Gokai'ye/)
+  assert.ok(replies[0]!.text.includes(question)); assert.match(replies[0]!.text, /İncelediğim 0 mesajda[\s\S]*Daha geniş bir zaman aralığıyla tekrar deneyin: 4 days$/)
+  assert.doesNotMatch(replies[0]!.text, /\/ask/); assert.match(replies[1]!.text, /Bu grupta @Gokai diye seslen/)
 })
 
 test("large ask scans bounded original batches and verifies late participant evidence", async () => {

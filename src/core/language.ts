@@ -1,4 +1,5 @@
 import { detect } from "tinyld"
+import { isControlText } from "./message.js"
 import type { BotPersona } from "./persona.js"
 
 export type ReplyLanguage = string
@@ -19,7 +20,7 @@ export function languageCode(value: unknown): string | undefined {
 
 function detectMessage(text: string): string | undefined {
   const sample = text.slice(0, 500).replace(/(?:https?:\/\/|www\.)\S+/giu, "").trim()
-  if (/^(?:@\S+\s+)*\//u.test(sample) || !/\p{L}{2}/u.test(sample)) return
+  if (isControlText(sample) || !/\p{L}{2}/u.test(sample)) return
   // Names like "Ayşe" in an English sentence can dominate the detector. When there's
   // enough other prose, vote on that rather than attributing someone's name to a language.
   const prose = sample.replace(/(?<!\p{L})\p{Lu}[\p{L}\p{M}'’-]*/gu, " ").trim()

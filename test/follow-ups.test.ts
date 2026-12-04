@@ -156,7 +156,7 @@ test("a remembered branch expires with its native target and is never inherited 
   t.mock.timers.tick(30 * 60_000); assert.equal(active.confirmed(target), false); assert.equal(active.lookup("room", "room", "outbound"), undefined)
 })
 
-test("a synchronous native reply queued before a failed send is revoked; explicit commands still win", {timeout:3500}, async t => {
+test("a synchronous native reply queued before a failed send is revoked; independently addressed requests still run", {timeout:3500}, async t => {
   const done = latch(), replies: string[] = [], reads: ChatMessage[] = []
   let push: (m: ChatMessage) => void = () => {}
   const driver: ChatDriver = {

@@ -109,7 +109,7 @@ test("an offered leaderboard cannot intercept a different free-form task; a mode
   assert.match(legacyReply,/not supported/);assert.doesNotMatch(legacyReply,/Participation/)
 })
 
-test("a native search keeps its capped time window; a new explicit scope uses the new command and contextual edits need no search", {timeout:8_000}, async () => {
+test("a native search keeps its capped time window; a new explicit scope uses the new request and contextual edits need no search", {timeout:8_000}, async () => {
   const row = (id: string, timestamp: number, text: string, replyToId?: string): ChatMessage => ({
     id, timestamp, text, replyToId, speaker:"Reader", chatId:"fixture", threadId:"fixture", fromSelf:false, isDirect:false, mentionsSelf:false, historical:false
   })

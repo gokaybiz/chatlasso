@@ -19,7 +19,7 @@ export function intentFixture(botName = "Gokai") {
   }
   return {
     ask: (window: string | null, utterance: string) => request(utterance, {kind:"ask",window,text:null}),
-    summary: (window: string | null) => request(window === null ? "Catch me up." : `Summarize the last ${window}.`, {kind:"summary",window,text:null}),
+    summary: (window: string | null, utterance = window === null ? "Catch me up." : `Summarize the last ${window}.`) => request(utterance, {kind:"summary",window,text:null}),
     chat: (utterance: string) => request(utterance, {kind:"chat",window:null,text:null}),
     run(driver: ChatDriver, provider: SummaryProvider, options: BotOptions = {}) {
       return runBot(driver, { ...provider, planIntent: q => {

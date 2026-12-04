@@ -34,7 +34,7 @@ export const makeWhatsAppParser = (me: Contact, historical: boolean): PlatformPa
   const aliases = new Set([me.id, me.lid, me.phoneNumber].filter((jid): jid is string => !!jid).map(jidNormalizedUser))
   const mentionsSelf = payload?.contextInfo?.mentionedJid?.some(jid => aliases.has(jidNormalizedUser(jid))) ?? false
   const selfTokens = new Set([...aliases].map(jid => "@" + jidDecode(jid)?.user))
-  const commandText = mentionsSelf ? text.replace(/\S+/g, word => selfTokens.has(word) ? "" : word).trim() : undefined
+  const textWithoutSelfMention = mentionsSelf ? text.replace(/\S+/g, word => selfTokens.has(word) ? "" : word).trim() : undefined
   const participant = isSelf ? me.id : raw.key.participant ?? raw.participant
   // A missing participant JID is not an identity: keep such records deliberately unlinked.
   const speakerKey = participant && jidDecode(participant)?.user && !isJidGroup(participant) ? participantTag(chatId, participant) : null
@@ -50,6 +50,6 @@ export const makeWhatsAppParser = (me: Contact, historical: boolean): PlatformPa
     ...(typeof replyToId === "string" && replyToId.trim() && replyToId !== id ? { replyToId } : {}),
     speakerKey, ...(speakerKey ? { senderHash: speakerKey } : {}), speakerName,
     speaker: (speakerName || "Participant") + " [" + senderTag + "]",
-    isDirect: false, mentionsSelf, commandText
+    isDirect: false, mentionsSelf, textWithoutSelfMention
   }
 }

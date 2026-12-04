@@ -1,4 +1,5 @@
-import { appendedSize, isControlText } from "./question-context.js"
+import { appendedSize } from "./question-context.js"
+import { isControlText } from "./message.js"
 import type { TranscriptRecord } from "./questions.js"
 
 /** Visit both ends, then interval midpoints breadth-first. A tight budget must not imply a chronological prefix. */
