@@ -2,6 +2,7 @@ import { DateTime } from "effect"
 import type { Summary } from "./bot.js"
 import { replyText } from "./reply-text.js"
 import { uiLanguage, type UiLanguage } from "./language.js"
+import { hasSummaryContent, hasVisibleSummaryText, summaryLine } from "./summary-content.js"
 
 export interface SummaryReport {
   readonly language: string
@@ -23,8 +24,6 @@ const labels = {
 } satisfies Record<UiLanguage, object>
 const symbols = { title: "💬", included: "💬", events: "📅", people: "👥", topics: "💭", agreement: "✓", open: "?", empty: "∅" }
 
-/** Only the renderer may add line breaks or styling. Keep literal punctuation in plain text. */
-const inline = (s: string) => s.replace(/[\u0000-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/gu, " ").replace(/\s+/gu, " ").trim()
 interface Style {
   text(value: string): string
   heading(value: string): string
@@ -35,25 +34,27 @@ const plainStyle: Style = { text: plain, heading: plain, detail: plain }
 
 export function renderSummary(report: SummaryReport, style: Style = plainStyle): string {
   const ui = uiLanguage(report.language), l = ui ? labels[ui] : symbols
-  const w = report.window, safe = (s: string) => style.text(inline(s))
+  const w = report.window, safe = (s: string) => style.text(summaryLine(s))
   const utc = (t: number) => DateTime.formatIso(DateTime.makeUnsafe(t))
   const scope = w.kind === "count" ? `${report.included}/${w.requestedCount}` : `${report.included} · ${utc(w.since)} → ${utc(w.before)}`
   const lines = [style.heading(l.title), style.detail(`${l.included}: ${scope}`)]
   if (report.truncated) lines.push(style.detail(replyText(report.language).limitedHistory(report.truncated.limit)))
   const s = report.summary
-  if (!s) return [...lines, l.empty].join("\n")
+  if (report.included === 0) return [...lines, l.empty].join("\n")
+  if (!s || !hasSummaryContent(s)) throw new Error("Cannot render a nonempty window without summary content")
   const section = (name: string, rows: string[]) => { if (rows.length) lines.push("", style.heading(name), ...rows) }
-  const bullets = (items: readonly string[]) => items.map(safe).filter(Boolean).map(item => "• " + item)
+  const bullets = (items: readonly string[]) => items.filter(hasVisibleSummaryText).map(item => "• " + safe(item))
+  const headed = (name: string, body: string[]) => body.length && hasVisibleSummaryText(name) ? [style.heading(safe(name)), ...body] : body
   section(l.events, bullets(s.events))
   section(l.people, s.participants.flatMap(person => {
     const contributions = bullets(person.contributions)
-    return contributions.length ? [style.heading(safe(person.speaker)), ...contributions] : []
+    return headed(person.speaker, contributions)
   }))
   section(l.topics, s.discussions.flatMap(topic => {
     const body = bullets(topic.points)
-    if (topic.agreement.trim()) body.push(`${l.agreement}: ${safe(topic.agreement)}`)
-    if (topic.disagreementOrUncertainty.trim()) body.push(`${l.open}: ${safe(topic.disagreementOrUncertainty)}`)
-    return body.length ? [style.heading(safe(topic.topic)), ...body] : []
+    if (hasVisibleSummaryText(topic.agreement)) body.push(`${l.agreement}: ${safe(topic.agreement)}`)
+    if (hasVisibleSummaryText(topic.disagreementOrUncertainty)) body.push(`${l.open}: ${safe(topic.disagreementOrUncertainty)}`)
+    return headed(topic.topic, body)
   }))
   return lines.join("\n")
 }

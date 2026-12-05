@@ -115,7 +115,7 @@ test("busy month uses its independent budget and retains partial coverage", asyn
   const messages = Array.from({ length: 1_200 }, (_, i) => entry(`m${i}`, monthStart + i + 1, `message ${i}`))
   const inputs: string[] = []
   const provider: SummaryProvider = {
-    summarize: (text) => Effect.sync(() => { inputs.push(text); return { participants: [], events: [], discussions: [] } }),
+    summarize: (text) => Effect.sync(() => { inputs.push(text); return { participants: [], events: [JSON.parse(text)[0].text], discussions: [] } }),
     merge: () => Effect.succeed({ participants: [], events: ["combined"], discussions: [] })
   }
   const { queries, replies } = await check([request], { complete: false, coverage: "partial archive", messages }, undefined, provider)
@@ -159,7 +159,7 @@ test("small transcripts retain the single-call path and bounded unsupported or f
   const request = cmd({ text: intents.summary('2') })
   const page = { complete: true, messages: [entry("a", 1, "x".repeat(260)), entry("b", 2, "y".repeat(260))] }
   let calls = 0
-  const simple: SummaryProvider = { summarize: () => Effect.sync(() => { calls++; return { participants: [], events: [], discussions: [] } }) }
+  const simple: SummaryProvider = { summarize: () => Effect.sync(() => { calls++; return { participants: [], events: ["One point"], discussions: [] } }) }
   await check([request], { complete: true, messages: [entry("a", 1, "small")] }, undefined, simple)
   assert.equal(calls, 1)
   calls = 0
@@ -192,7 +192,7 @@ test("small transcripts retain the single-call path and bounded unsupported or f
 test("the 16-call budget includes final synthesis; impossible jobs make zero calls", async () => {
   let calls = 0
   const provider: SummaryProvider = {
-    summarize: () => Effect.sync(() => { calls++; return { participants: [], events: [], discussions: [] } }),
+    summarize: () => Effect.sync(() => { calls++; return { participants: [], events: ["point"], discussions: [] } }),
     merge: () => Effect.sync(() => { calls++; return { participants: [], events: ["done"], discussions: [] } })
   }
   // One record per batch, but all 15 intermediate summaries fit in one final call.
@@ -208,7 +208,7 @@ test("a failed middle batch does not send a partial result or invoke subsequent 
   const messages = Array.from({ length: 4 }, (_, i) => entry(String(i), i + 1, "x".repeat(260)))
   let calls = 0
   const provider: SummaryProvider = {
-    summarize: () => ++calls === 2 ? Effect.fail(new Error("sensitive diagnostic")) : Effect.succeed({ participants: [], events: [], discussions: [] }),
+    summarize: () => ++calls === 2 ? Effect.fail(new Error("sensitive diagnostic")) : Effect.succeed({ participants: [], events: ["first batch"], discussions: [] }),
     merge: () => Effect.die("must not merge after failure")
   }
   const { replies } = await check([cmd({ text: intents.summary('4') })], { complete: true, messages }, { maxTranscriptChars: 400 }, provider)

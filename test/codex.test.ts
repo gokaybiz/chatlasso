@@ -10,6 +10,7 @@ import { Effect } from "effect"
 import { makeCodexProvider } from "../src/adapters/llms/codex.js"
 import { type ChatDriver, type ChatMessage } from "../src/core/bot.js"
 import type { SummaryReport } from "../src/core/report.js"
+import { summarizeRecords } from "../src/core/summary-batches.js"
 
 const fx = intentFixture()
 
@@ -204,6 +205,24 @@ test("Codex merge uses the same CLI boundary, consolidation prompt, and strict s
     assert.match(mergePolicy, /chronological conversation batches/); assert.match(mergePolicy, /do not concatenate batches/)
     assert.match(mergePolicy, /60–120 words TOTAL/)
     await assert.rejects(Effect.runPromise(makeCodexProvider({ executable: script, maxInputChars: 20 }).merge!([value])), /safe limit/)
+  } finally { await rm(dir, { recursive: true, force: true }) }
+})
+
+test("an empty CLI summary is corrected through the trusted instructions file, never by altering transcript stdin", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "fake-codex-empty-")), script = join(dir, "writer"), trace = join(dir, "attempts")
+  try {
+    await writeFile(script, `#!/usr/bin/env node\n${fixturePrelude()};
+const file=a.find(x=>x.startsWith('model_instructions_file=')).slice('model_instructions_file='.length);
+const instructions=fs.readFileSync(JSON.parse(file),'utf8'), repair=instructions.includes('prior structured answer');
+let input='';process.stdin.setEncoding('utf8');process.stdin.on('data',x=>input+=x);process.stdin.on('end',()=>{
+  fs.appendFileSync(${JSON.stringify(trace)},JSON.stringify({input,repair})+'\\n');
+  fs.writeFileSync(a[a.indexOf('--output-last-message')+1],JSON.stringify({participants:[],discussions:[],events:repair?['The rehearsal moved to Friday.']:[]}));
+});\n`, { mode: 0o700 })
+    const rows = Array.from({ length: 183 }, (_, i) => ({ time: new Date(i).toISOString(), speaker: "Ada", text: "The rehearsal moved to Friday." }))
+    const result = await Effect.runPromise(summarizeRecords(rows, makeCodexProvider({ executable: script }), 60_000))
+    assert.deepEqual(result?.events, ["The rehearsal moved to Friday."])
+    const attempts = (await readFile(trace, "utf8")).trim().split("\n").map(line => JSON.parse(line))
+    assert.deepEqual(attempts, [false, true].map(repair => ({ input: JSON.stringify(rows), repair })))
   } finally { await rm(dir, { recursive: true, force: true }) }
 })
 

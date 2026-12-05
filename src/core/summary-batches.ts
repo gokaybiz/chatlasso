@@ -1,8 +1,11 @@
-import { Effect } from "effect"
-import type { Summary, SummaryProvider } from "./bot.js"
+import { Effect, Schema } from "effect"
+import type { SummaryProvider } from "./bot.js"
 import type { TranscriptRecord } from "./questions.js"
 import type { LanguageContext } from "./language.js"
 import { MAX_MESSAGES } from "./windows.js"
+import { extractSummary, hasSummaryContent, SummarySchema, type Summary } from "./summary-content.js"
+
+const decodeSummary = Schema.decodeUnknownEffect(SummarySchema, { onExcessProperty: "error" })
 
 /** Pack whole records in order, accounting for both brackets and every JSON separator. */
 function pack<A>(items: readonly A[], size: (item: A) => number, maxChars: number, maxGroups: number) {
@@ -33,19 +36,39 @@ export const summarizeRecords = Effect.fn("ChatSummarizer.batches")(function*(
   const batches = pack(records, r => r.text.length + r.speaker.length > maxChars ? Infinity : JSON.stringify(r).length,
     maxChars, callBudget - 1)
   if (!batches?.length) return
-  if (batches.length === 1) return yield* provider.summarize(JSON.stringify(batches[0]), language)
-  if (!provider.merge) return
+  if (batches.length > 1 && !provider.merge) return
+  let remaining = callBudget, usedRepair = false
+  const excerpts = () => extractSummary(records, language.language)
+  const checked = Effect.fnUntraced(function*(generate: (repair?: "repair-empty") => Effect.Effect<Summary, Error>, reserved: number) {
+    remaining--
+    const first = yield* generate().pipe(Effect.flatMap(decodeSummary))
+    if (hasSummaryContent(first)) return first
+    if (usedRepair || remaining <= reserved) return null
+    usedRepair = true; remaining--
+    const repaired = yield* generate("repair-empty").pipe(Effect.flatMap(decodeSummary), Effect.catch(() => Effect.succeed(null)))
+    return repaired && hasSummaryContent(repaired) ? repaired : null
+  })
+
   let summaries: Summary[] = []
-  for (const batch of batches) summaries.push(yield* provider.summarize(JSON.stringify(batch), language))
-  let remaining = callBudget - batches.length
+  for (const [i, batch] of batches.entries()) {
+    const input = JSON.stringify(batch), pendingMaps = batches.length - i - 1
+    const summary = yield* checked(flag => provider.summarize(input, language, flag), pendingMaps + Number(batches.length > 1))
+    if (!summary) return excerpts()
+    summaries.push(summary)
+  }
   while (summaries.length > 1) {
     const groups = pack(summaries, s => JSON.stringify(s).length, maxChars, summaries.length)
-    if (!groups) return
-    const merges = groups.filter(g => g.length > 1).length
-    if (!merges || merges + (groups.length > 1 ? 1 : 0) > remaining) return
+    let pending = groups?.filter(g => g.length > 1).length ?? 0
+    const finalReserve = Number((groups?.length ?? 0) > 1)
+    // A corrective call must never displace synthesis or turn a recoverable empty body into a size refusal.
+    if (!groups || !pending || pending + finalReserve > remaining) return usedRepair ? excerpts() : undefined
     const next: Summary[] = []
-    for (const group of groups) next.push(group.length === 1 ? group[0]! : yield* provider.merge(group, language))
-    remaining -= merges
+    for (const group of groups) {
+      if (group.length === 1) { next.push(group[0]!); continue }
+      const summary = yield* checked(flag => provider.merge!(group, language, flag), --pending + finalReserve)
+      if (!summary) return excerpts()
+      next.push(summary)
+    }
     summaries = next
   }
   return summaries[0]

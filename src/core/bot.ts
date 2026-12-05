@@ -9,6 +9,8 @@ export type { TopicInput, TopicReport } from "./activity-topics.js"
 import { AskReplies, type AskOrigin, type ReplyTarget } from "./ask-replies.js"
 import { assertsBotIdentity } from "./bot-disclosure.js"
 import { summarizeRecords } from "./summary-batches.js"
+import type { Summary } from "./summary-content.js"
+export { SummarySchema, type Summary } from "./summary-content.js"
 import { inHistoryBounds, largerWindow, MAX_MESSAGES, timeSince, type MessageWindow } from "./windows.js"
 import { isControlText, messageBody, type ChatMessage } from "./message.js"
 import { publicUtterance, routeMessage, type Route } from "./routing.js"
@@ -35,15 +37,6 @@ import { botReply, MAX_ANSWER_CHARS, replyText, type BotReply } from "./reply-te
 export type { SummaryReport } from "./report.js"
 export { AnswerReviewSchema, AnswerSchema, GeneralAnswerSchema, type AnswerReviewDecision, type Answer, type AnswerInput, type AnswerVerification, type DialogueContext, type DialogueTurn, type EvidenceSelection, type ExampleAnswerInput, type ExampleScope, type FollowUpInput, type FollowUpPlan, type FollowUpVerification, type GeneralAnswer } from "./questions.js"
 export { MAX_MESSAGES } from "./windows.js"
-
-export const SummarySchema = Schema.Struct({
-  participants: Schema.Array(Schema.Struct({ speaker: Schema.String, contributions: Schema.Array(Schema.String) })),
-  events: Schema.Array(Schema.String),
-  discussions: Schema.Array(Schema.Struct({
-    topic: Schema.String, points: Schema.Array(Schema.String), agreement: Schema.String, disagreementOrUncertainty: Schema.String
-  }))
-})
-export type Summary = typeof SummarySchema.Type
 
 export interface HistoryQuery {
   /** Newest eligible rows up to this limit, prior to the request. */
@@ -81,9 +74,9 @@ export interface ChatDriver {
 }
 export interface SummaryProvider {
   /** JSON array of chronological { time, speaker, text, senderHash? } records; no credentials or routing IDs. */
-  summarize(transcript: string, language?: LanguageContext): Effect.Effect<Summary, Error>
-  /** Combine summaries of adjacent transcript batches. */
-  merge?(summaries: readonly Summary[], language?: LanguageContext): Effect.Effect<Summary, Error>
+  summarize(transcript: string, language?: LanguageContext, repair?: "repair-empty"): Effect.Effect<Summary, Error>
+  /** Combine summaries of adjacent transcript batches. On either writer, repair-empty requests a new body for exactly the same input. */
+  merge?(summaries: readonly Summary[], language?: LanguageContext, repair?: "repair-empty"): Effect.Effect<Summary, Error>
   /** Optional: identify discussion topics using only bounded, anonymized per-speaker examples. */
   describeTopics?(input: TopicInput, language?: LanguageContext): Effect.Effect<TopicReport, Error>
   /** Optional model-led interpretation, synthesis and independent check over a scoped window. */
