@@ -23,6 +23,13 @@ test("summary scopes require complete bounded arguments; UTC days round-trip and
   const start = "2024-02-29", end = "2024-03-01"
   const range = { kind: "summary", window: { kind: "dates", since: Date.UTC(2024, 1, 29), until: Date.UTC(2024, 2, 2) } }
   assert.deepEqual(decide(start + ".." + end), range)
+  const yearless = decideSummaryScope("--12-01..--12-03", 80, Date.UTC(2026, 11, 5, 12))
+  assert.deepEqual(yearless, { kind: "summary", window: { kind: "dates", since: Date.UTC(2026, 11, 1), until: Date.UTC(2026, 11, 4) } })
+  // Supplying a complete replacement is just as explicit while an endpoint is pending.
+  assert.deepEqual(decideSummaryScope("--12-01..--12-03", 80, Date.UTC(2026, 11, 5), { missing: "end", start: "2026-11-15" }), yearless)
+  for (const invalid of ["--12-06..--12-07", "--12-03..--12-01", "--02-29..--03-01", "--12-01..--13-01"]) {
+    assert.equal(decideSummaryScope(invalid, 80, Date.UTC(2026, 11, 5, 12)), undefined, invalid)
+  }
   const from = { missing: "end", start } as const, through = { missing: "start", end } as const
   assert.deepEqual(decide(start + ".."), { kind: "summary-needs-input", slot: from })
   assert.deepEqual(decide(".." + end), { kind: "summary-needs-input", slot: through })
@@ -44,6 +51,8 @@ async function exchange(options: {
   readonly failAt?: string
   readonly textOnly?: true
   readonly timeLimit?: number
+  readonly replyIdsGuaranteed?: true
+  readonly firstText?: string | null
 }) {
   const { root, first, after, stopAfter } = options
   const plans: [string, string | undefined][] = [], reads: { anchor: ChatMessage; query: HistoryQuery }[] = []
@@ -52,6 +61,7 @@ async function exchange(options: {
   const stopped = new Promise<void>(resolve => { finish = resolve })
   let emit!: (m: ChatMessage) => void
   const driver: ChatDriver = {
+    ...(options.replyIdsGuaranteed ? { providesReplyIds: true } : {}),
     run: push => Effect.promise(async () => { emit = push; push(root); await stopped }),
     history: (anchor, query) => Effect.sync(() => { reads.push({ anchor, query }); return { complete: true, messages: options.rows ?? [] } }),
     formatSummary: report => { reports.push(report); return "The fixture summary." },
@@ -66,7 +76,7 @@ async function exchange(options: {
   }
   const forbidden = () => Effect.die("Scope collection cannot invoke another operation")
   const provider: SummaryProvider = {
-    planIntent: (q, _, slot) => Effect.sync(() => { plans.push([q, slot]); return plans.length === 1 ? summary(first) : options.plan!(q, slot) }),
+    planIntent: (q, _, slot) => Effect.sync(() => { plans.push([q, slot]); return plans.length === 1 ? { ...summary(first), text: options.firstText ?? null } : options.plan!(q, slot) }),
     summarize: input => Effect.sync(() => { inputs.push(JSON.parse(input).map((m: { text: string }) => m.text)); return { participants: [], events: ["A recap."], discussions: [] } }),
     answer: forbidden, answerGeneral: forbidden, pickMemories: forbidden
   }
@@ -76,6 +86,15 @@ async function exchange(options: {
 }
 
 const root = message("root", "@Gokai Please summarize our conversation.")
+
+test("a noisy unscoped summary can only send the approved Turkish native scope question", async () => {
+  const result = await exchange({ root: message("root", "@Gokai bana bir ozet versene"), first: null, firstText: "son 80 mesaj", replyIdsGuaranteed: true, stopAfter: "root" })
+  assert.deepEqual(result.sent.map(s => [s.text, s.reads, s.summaries]), [[
+    "Tabii. Ne kadar geriye gideyim? Mesela “son iki gün” ya da “son 50 mesaj” diyebilirsin.", 0, 0
+  ]])
+  assert.deepEqual(result.reads, [])
+  assert.deepEqual(result.inputs, [])
+})
 
 test("only a reply to the delivered scope prompt fills it, once, for the exact original anchor", async () => {
   const answer = reply("answer", "root", "80")
@@ -153,4 +172,8 @@ test("failed delivery, expiry during scope interpretation, and a missing native 
   assert.match(fallback.sent[0]!.text, /send @Gokai a new summary request/)
   assert.deepEqual(fallback.plans.map(p => p[1]), [undefined, undefined])
   assert.deepEqual(fallback.reads.map(r => r.anchor), [fresh])
+  const unknownId = await exchange({ root, first: null, stopAfter: "root", replyIdsGuaranteed: true, textOnly: true,
+    after: { root: [reply("untracked", "root", "80")] } })
+  assert.deepEqual(unknownId.sent.map(send => [send.target.id, send.reads]), [["root", 0]])
+  assert.deepEqual(unknownId.reads, [])
 })

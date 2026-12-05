@@ -11,6 +11,10 @@ const plan = (kind: string, window: string | null = null, text: string | null = 
 test("intent plans are closed, bounded semantic proposals reduced to deterministic host actions", () => {
   assert.deepEqual(resolveIntent(plan("summary", "1 week"), "last week", 20_000), { kind: "summary", window: { kind: "time", amount: 1, unit: "weeks" } })
   assert.deepEqual(resolveIntent(plan("summary"), "summarize the chat", 20_000), { kind: "summary-needs-input", slot: { missing: "scope" } })
+  assert.deepEqual(resolveIntent(plan("summary", null, "son 80 mesaj"), "summarize the chat", 20_000), { kind: "summary-needs-input", slot: { missing: "scope" } })
+  assert.equal(resolveIntent(plan("summary", "3", "junk"), "summarize the chat", 20_000), undefined)
+  assert.equal(resolveIntent(plan("summary", null, "x".repeat(2001)), "summarize the chat", 20_000), undefined)
+  assert.equal(resolveIntent({ ...plan("summary", null, "son 80 mesaj"), injected: true }, "summarize the chat", 20_000), undefined)
   assert.deepEqual(resolveIntent(plan("ask", null), "what happened?", 200), { kind: "ask", window: { kind: "count", count: 50 }, explicitWindow: false })
   assert.deepEqual(resolveIntent(plan("ask", "50"), "the last 50", 200), { kind: "ask", window: { kind: "count", count: 50 }, explicitWindow: true })
   assert.deepEqual(resolveIntent(plan("ask", "12"), "12", 100), { kind: "ask", window: { kind: "count", count: 12 }, explicitWindow: true })
@@ -40,6 +44,10 @@ test("optional intent and note selection hooks use strict JSON and never extend 
   assert.equal(requests[2]!.operation, "planIntent")
   assert.deepEqual(JSON.parse(requests[2]!.input), { utterance: "Hasta el 3 de marzo de 2025.", missingSummaryArgument: "end" })
   assert.match(requests[2]!.instructions, /already requested conversation summary/)
+  for (const request of [requests[0]!, requests[2]!]) {
+    assert.match(request.instructions, /"bes gun"[^;]*"5 days"/)
+    assert.match(request.instructions, /"beş mesaj"[^.]*"5"/)
+  }
   assert.deepEqual(requests[2]!.schema, requests[0]!.schema)
   const defaultProvider = makeModelProvider(() => Effect.succeed('{"participants":[],"events":[],"discussions":[]}'))
   assert.equal(defaultProvider.planIntent, undefined)

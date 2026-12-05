@@ -60,6 +60,8 @@ export interface HistoryPage {
   readonly coverage?: string
 }
 export interface ChatDriver {
+  /** Presentation-only guarantee that outgoing reply IDs are provided; never authenticates an incoming reply. */
+  readonly providesReplyIds?: boolean
   /** Optional, operator-initiated one-time linking/login. Token-only drivers can omit it. */
   readonly setup?: Effect.Effect<void, Error>
   /** Optional, operator-only discovery of conversation IDs; never a chat task. */
@@ -335,7 +337,7 @@ export const runBot = Effect.fn("ChatSummarizer.run")(function*(driver: ChatDriv
 
   const summaryStep = (message: ChatMessage, root: ChatMessage, language: string, step: SummaryDecision) =>
     step.kind === "summary" ? handleTask({ message, task: { ...step, root, language } }) :
-      replies.send(driver, message, mentionText(language).summaryScope(step.slot, botName), { kind: "summary-scope", root, language, slot: step.slot })
+      replies.send(driver, message, mentionText(language).summaryScope(step.slot, botName, driver.providesReplyIds === true), { kind: "summary-scope", root, language, slot: step.slot })
 
   const handle = Effect.fnUntraced(function*({ message, route }: Incoming) {
     if (route.kind === "help") return yield* replies.send(driver, message, mentionText(defaultLanguage).help(botName))

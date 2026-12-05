@@ -238,6 +238,7 @@ export function makeWhatsAppDriver(options: WhatsAppOptions = {}, overrides: Par
     return Effect.promise(async () => { stop.abort(); await done })
   })
   return {
+    providesReplyIds: true,
     setup: session("setup", () => {}).pipe(Effect.asVoid),
     listChats: session("list", () => {}),
     listenOnly: onConnected => session("listen-only", () => {}, onConnected).pipe(Effect.asVoid),

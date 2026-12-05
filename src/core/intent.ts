@@ -31,9 +31,14 @@ export function resolveIntent(plan: unknown, utterance: string, max: number, anc
   const proposal = decodePlan(plan)
   if (Option.isNone(proposal)) return
   const decoded = proposal.value
-  if (decoded.window !== null && decoded.window.length > MAX_UTTERANCE_CHARS) return
+  if ((decoded.window !== null && decoded.window.length > MAX_UTTERANCE_CHARS) ||
+      (decoded.text !== null && decoded.text.length > MAX_UTTERANCE_CHARS)) return
 
-  if (decoded.kind === "summary") return decoded.text === null ? decideSummaryScope(decoded.window, max, anchor, pending) : undefined
+  if (decoded.kind === "summary") {
+    // Unused bounded text on an unscoped proposal cannot supply or authorize a summary window.
+    if (decoded.window === null) return decideSummaryScope(null, max, anchor, pending)
+    return decoded.text === null ? decideSummaryScope(decoded.window, max, anchor, pending) : undefined
+  }
   if (pending) return // an argument reply can never switch operations
   if (decoded.kind === "ask") {
     if (decoded.text !== null) return

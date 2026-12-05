@@ -25,13 +25,21 @@ export const numericScopeLiteral = (text: string) => /^(?:[+\d.-][\d.\s+-]*(?:s(
 export function decideSummaryScope(value: string | null, max: number, anchor: number,
   slot: SummarySlot = { missing: "scope" }): SummaryDecision | undefined {
   if (value === null) return needsScope(slot)
-  const input = value.trim(), relative = parseWindow(input, max)
+  let input = value.trim()
+  const relative = parseWindow(input, max)
   if (relative) {
     if (relative.kind === "time") {
       const now = DateTime.make(anchor)
       if (Option.isNone(now) || timeSince(now.value, relative) === undefined) return
     }
     return { kind: "summary", window: relative }
+  }
+  const yearless = /^--(\d{2}-\d{2})\.\.--(\d{2}-\d{2})$/u.exec(input)
+  if (yearless) {
+    const root = DateTime.make(anchor)
+    if (Option.isNone(root)) return
+    const year = DateTime.formatIsoDate(root.value).slice(0, 4)
+    input = `${year}-${yearless[1]}..${year}-${yearless[2]}`
   }
   const single = dayPattern.test(input)
   const pair = /^(\d{4}-\d{2}-\d{2})?\.\.(\d{4}-\d{2}-\d{2})?$/u.exec(input)

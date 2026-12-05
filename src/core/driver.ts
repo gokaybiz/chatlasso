@@ -11,7 +11,7 @@ export type ChatHistory<Native> =
   | { readonly kind: "observed"; readonly capacity?: number }
   | { readonly kind: "none" }
 export type ChatDelivery<Native> =
-  | { readonly kind: "native"; readonly reply: (native: Native, text: string, request: ChatMessage, onNativeId?: (outgoingId: string) => void) => Effect.Effect<void, Error> }
+  | { readonly kind: "native"; readonly providesReplyIds?: boolean; readonly reply: (native: Native, text: string, request: ChatMessage, onNativeId?: (outgoingId: string) => void) => Effect.Effect<void, Error> }
   | { readonly kind: "text"; readonly send: (destination: Pick<ChatMessage, "chatId" | "threadId">, text: string) => Effect.Effect<void, Error> }
 
 export interface ChatDriverOptions<Native> extends Pick<ChatDriver, "setup" | "listChats" | "listenOnly" | "formatSummary"> {
@@ -85,6 +85,7 @@ export function makeChatDriver<Native>(options: ChatDriverOptions<Native>): Chat
   }
   return {
     ...lifecycle,
+    providesReplyIds: delivery.kind === "native" && delivery.providesReplyIds === true,
     run: (emit, isTrackedReply, isNameAddress) => !allowed.size || allowed.has("*") ? Effect.fail(new Error("An explicit list of allowed groups is required")) : subscribe(event => {
       const m = admitted(event)
       if (!m) return

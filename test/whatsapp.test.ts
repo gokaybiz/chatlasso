@@ -7,6 +7,7 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { DatabaseSync } from "node:sqlite"
 import { Effect } from "effect"
+import { makeModelProvider, type ModelRequest } from "../src/core/model.js"
 import {
   decodeMessageNode, DisconnectReason, generateWAMessageFromContent, proto, useMultiFileAuthState,
   type Contact, type WAMessage, type WAMessageKey
@@ -515,6 +516,77 @@ test("WhatsApp: replying to the delivered date question summarizes the chosen da
   assert.deepEqual(plans, ["summarize from March 1, 2025"]); assert.deepEqual(reads, ["request"])
   assert.deepEqual(targets, ["request", "scope"]); assert.deepEqual(inputs, [["First day.", "Last day."]])
   assert.match(prompts[0]!, /2025-03-01.*UTC/); assert.match(prompts[1]!, /Fixture recap/)
+})
+
+test("WhatsApp native summary clarifications resolve count, duration and yearless dates against the original request", { timeout: 12_000 }, async t => {
+  const cases = [
+    { reply: "son 3 mesaj", window: "3", expected: ["Dec 5 at 11:00", "Dec 5 at 11:30", "Dec 5 at 11:59"] },
+    { reply: "bes gun", window: "5 days", expected: ["Nov 30 at noon", "Dec 1 morning", "Dec 3 noon", "Dec 5 at 11:00", "Dec 5 at 11:30", "Dec 5 at 11:59"] },
+    { reply: "1 dec to 3 dec", window: "--12-01..--12-03", expected: ["Dec 1 morning", "Dec 3 noon"] }
+  ] as const
+  for (const [index, scenario] of cases.entries()) {
+    const { root } = await profile(t, true), { sock, ev } = fakeSocket(me), stop = new AbortController()
+    const seconds = (year: number, month: number, day: number, hour = 0, minute = 0) => Date.UTC(year, month - 1, day, hour, minute) / 1000
+    const rootSec = seconds(2026, 12, 5, 12), rootMessage = mention(`request-${index}`, rootSec, "@Gokai bana bir ozet versene")
+    const replyId = `scope-${index}`, reads: { anchor: string; query: { limit: number; since?: number; until?: number } }[] = []
+    const sent: { target: string; body: string }[] = [], summarizeInputs: string[][] = [], requests: ModelRequest<"planIntent" | "pickMemories">[] = []
+    const rows = [
+      raw(`old-${index}`, seconds(2026, 11, 30, 11), "Nov 30 before noon"),
+      raw(`boundary-${index}`, seconds(2026, 11, 30, 12), "Nov 30 at noon"),
+      raw(`dec1-${index}`, seconds(2026, 12, 1, 9), "Dec 1 morning"),
+      raw(`dec3-${index}`, seconds(2026, 12, 3, 12), "Dec 3 noon"),
+      raw(`dec5a-${index}`, seconds(2026, 12, 5, 11), "Dec 5 at 11:00"),
+      raw(`dec5b-${index}`, seconds(2026, 12, 5, 11, 30), "Dec 5 at 11:30"),
+      raw(`dec5c-${index}`, seconds(2026, 12, 5, 11, 59), "Dec 5 at 11:59")
+    ]
+    sock.sendMessage = async (_target, body, { quoted, messageId }) => {
+      sent.push({ target: quoted.key.id!, body: body.text! })
+      if (sent.length === 1) {
+        assert.deepEqual([reads.length, summarizeInputs.length], [0, 0])
+        const continuation = { ...raw(replyId, rootSec + 1, ""), message: { extendedTextMessage: { text: scenario.reply,
+          contextInfo: { stanzaId: messageId, quotedMessage: { conversation: "untrusted quote" } } } } }
+        setImmediate(() => notify(ev, [continuation]))
+      } else setImmediate(() => stop.abort())
+    }
+    const driver = makeWhatsAppDriver({ stateDir: root, allowedChats: [room], botName: "Gokai" }, { connect() {
+      setImmediate(() => {
+        ev.emit("connection.update", { connection: "open" })
+        sync(ev, rows)
+        notify(ev, [rootMessage])
+      })
+      return sock
+    } })
+    assert.equal(driver.providesReplyIds, true)
+    const provider = makeModelProvider(request => Effect.sync(() => {
+      if (request.operation === "summarize") {
+        summarizeInputs.push(JSON.parse(request.input).map((message: { text: string }) => message.text))
+        return JSON.stringify({ participants: [], events: ["Fixture recap."], discussions: [] })
+      }
+      throw new Error(`Unexpected operation ${request.operation}`)
+    }), { generateIntentText: request => Effect.sync(() => {
+      requests.push(request)
+      return requests.length === 1
+        ? JSON.stringify({ kind: "summary", window: null, text: "son 80 mesaj" })
+        : JSON.stringify({ kind: "summary", window: scenario.window, text: null })
+    }) })
+    await assert.rejects(Effect.runPromise(runBot({ ...driver, history: (request, query) => {
+      reads.push({ anchor: request.id, query: { limit: query.limit, ...(query.since === undefined ? {} : { since: query.since }), ...(query.until === undefined ? {} : { until: query.until }) } })
+      return driver.history(request, query)
+    } }, provider, { botName: "Gokai" }), { signal: AbortSignal.any([stop.signal, t.signal]) }))
+    assert.equal(requests.length, 2)
+    assert.deepEqual(JSON.parse(requests[0]!.input), { utterance: "bana bir ozet versene" })
+    assert.ok(requests[0]!.instructions.includes('{"kind":"summary","window":null,"text":null}'))
+    assert.deepEqual(JSON.parse(requests[1]!.input), { utterance: scenario.reply, missingSummaryArgument: "scope" })
+    assert.equal(requests[1]!.operation, "planIntent")
+    assert.equal(sent[0]!.body, "🤖 Gokai: Tabii. Ne kadar geriye gideyim? Mesela “son iki gün” ya da “son 50 mesaj” diyebilirsin.")
+    assert.deepEqual(sent.map(send => send.target), [`request-${index}`, replyId])
+    assert.deepEqual(reads.map(read => read.anchor), [`request-${index}`])
+    assert.deepEqual(summarizeInputs, [scenario.expected])
+    assert.equal(sent[1]!.body.includes("Fixture recap."), true)
+    if (index === 0) assert.deepEqual(reads[0]!.query, { limit: 3 })
+    if (index === 1) assert.deepEqual(reads[0]!.query, { limit: 20_001, since: seconds(2026, 11, 30, 12) * 1000 })
+    if (index === 2) assert.deepEqual(reads[0]!.query, { limit: 20_001, since: seconds(2026, 12, 1) * 1000, until: seconds(2026, 12, 4) * 1000 })
+  }
 })
 
 test("group username on the native live key fills only the matching anonymous history row", async t => {
