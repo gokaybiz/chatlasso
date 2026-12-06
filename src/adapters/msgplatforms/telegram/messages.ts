@@ -32,6 +32,14 @@ export function threadOf(chat: GroupId, header?: ReplyHeader) {
   return { threadId: top === 1 ? chat : `topic:${top}`, replyToId: parent?.toString() }
 }
 
+/** Private conversations have no topic. A preview or a parent in another dialog is not a local reply. */
+export function directThreadOf(chat: string, id: number, header?: ReplyHeader) {
+  if (!header) return { threadId: chat }
+  if (header.className !== "MessageReplyHeader" || header.replyToScheduled || header.forumTopic || header.replyToTopId != null ||
+      (header.replyToPeerId && userPeerId(header.replyToPeerId) !== chat) || !messageId(header.replyToMsgId) || header.replyToMsgId === id) return
+  return { threadId: chat, replyToId: String(header.replyToMsgId) }
+}
+
 export function parseTelegram(update: RawUpdate, account: string, grants: Grants, secret: Uint8Array, directChats: ReadonlySet<string> = new Set()): UnifiedData | undefined {
   if (!(update.className === "UpdateNewMessage" || update.className === "UpdateNewChannelMessage") || update.missed !== false) return
   const m = update.message
@@ -45,11 +53,11 @@ export function parseTelegram(update: RawUpdate, account: string, grants: Grants
     if (m.fromId && from !== peer) return
     if (m.chat && (m.chat.className !== "User" || longId(m.chat.id) !== peer || m.chat.bot || m.chat.deleted || m.chat.self || m.chat.support)) return
     if (m.sender && (m.sender.className !== "User" || longId(m.sender.id) !== peer || m.sender.bot || m.sender.deleted || m.sender.self || m.sender.support)) return
-    if (typeof m.message !== "string" || !m.message.trim() || m.replyTo && (m.replyTo.className !== "MessageReplyHeader" || m.replyTo.forumTopic || m.replyTo.replyToScheduled ||
-      m.replyTo.replyToPeerId && (m.replyTo.replyToPeerId.className !== "PeerUser" || longId(m.replyTo.replyToPeerId.userId) !== peer))) return
+    const thread = directThreadOf(`user:${peer}`, m.id, m.replyTo)
+    if (!thread || typeof m.message !== "string" || !m.message.trim()) return
     const name = [m.sender?.firstName ?? m.chat?.firstName, m.sender?.lastName ?? m.chat?.lastName].filter(s => typeof s === "string").join(" ").replace(/[\p{C}\s]+/gu, " ").trim().slice(0, 100)
     const key = createHmac("sha256", secret).update(JSON.stringify([account, `user:${peer}`, peer])).digest("hex")
-    return { chatId: `user:${peer}`, threadId: `user:${peer}`, id: String(m.id), sequence: m.id, timestamp: m.date * 1000,
+    return { chatId: `user:${peer}`, ...thread, id: String(m.id), sequence: m.id, timestamp: m.date * 1000,
       speakerName: name || null, speaker: name || "👤", speakerKey: key, senderHash: key.slice(0, 8), text: m.message,
       historical: false, fromSelf: false, isDirect: true, mentionsSelf: false }
   }

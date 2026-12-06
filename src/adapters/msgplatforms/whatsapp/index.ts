@@ -36,6 +36,8 @@ const defaults: Runtime = {
   }
 }
 const needsSetup = "WhatsApp needs linking. Run npm start -- --setup in a private terminal."
+const accountChanged = "WhatsApp account identity changed. Restart after verifying the linked device."
+const maxPreOpenKeys = 4096
 function fatalClose(code: number | undefined): string | undefined {
   switch (code) {
     case DisconnectReason.loggedOut: return "WhatsApp session was revoked. Stop the bot, reset its auth directory and run setup again."
@@ -121,14 +123,19 @@ export function makeWhatsAppDriver(options: WhatsAppOptions = {}, overrides: Par
       account, manualDirect: { hint: "Enter the exact individual WhatsApp JID (digits@s.whatsapp.net or digits@lid).", accepts: id => directJid(id) && !ownJids.has(id) },
       chats: [...chats.map(c => ({ ...c, kind: "group" as const })), ...Array.from(directs, ([id, name]) => ({ id, name, kind: "direct" as const }))]
     })
-    const store = mode === "start" && identity ? new HistoryStore(accountDir, identity, isNameAddress) : undefined
+    let store: HistoryStore | undefined
     let attempts = 0
     try {
       while (!signal.aborted) {
         const socket = runtime.connect(state, mode === "listen-only" || mode === "list")
         directs.clear()
         const lifetime = new AbortController()
-        const live = store && identity ? { socket, store, signal: lifetime.signal, accountId: identity } : undefined
+        let live: Live | undefined
+        const preOpenKeys = new Set<string>()
+        const verifiedUser = () => {
+          const user = socket.user
+          return user?.id && jidNormalizedUser(user.id) === identity ? user : undefined
+        }
         let finish!: (end: End) => void
         const ended = new Promise<End>(r => { finish = r })
         let settled = false, opened = false, pairing = false, saveFailed = false
@@ -147,14 +154,24 @@ export function makeWhatsAppDriver(options: WhatsAppOptions = {}, overrides: Par
           })
         }
         const ingest = (batch: WAMessage[], historical: boolean) => {
-          const me = socket.user ?? state.creds.me
-          if (settled || !live || !me?.id || jidNormalizedUser(me.id) !== identity) return
+          if (settled) return
+          if (!live) {
+            // Suppress stale notifications replayed after open, without keeping any bodies or receipts.
+            for (const { key: { remoteJid: chat, id } } of batch) {
+              if (!chat || !id || !permits(chat, directJid(chat))) continue
+              preOpenKeys.add(memoryDigest(chat, id))
+              if (preOpenKeys.size > maxPreOpenKeys) { end({ kind: "fatal", reason: "Too much pre-open WhatsApp traffic to safely verify" }); return }
+            }
+            return
+          }
+          const me = verifiedUser()
+          if (!me) { end({ kind: "fatal", reason: accountChanged }); return }
           try {
-            const parse = makeWhatsAppParser(me, historical || !opened)
+            const parse = makeWhatsAppParser(me, historical)
             for (const raw of batch) {
               const chat = raw.key.remoteJid
-              const direct = typeof chat === "string" && directJid(chat)
-              if (!chat || !permits(chat, direct)) continue
+              if (!chat || !permits(chat, directJid(chat))) continue
+              if (preOpenKeys.size && raw.key.id && preOpenKeys.has(memoryDigest(chat, raw.key.id))) continue
               const tracked = (id: string) => isTrackedReply?.(chat, chat, id) === true
               const message = parse(raw)
               if (!message || (message.isDirect && message.fromSelf)) continue
@@ -176,8 +193,8 @@ export function makeWhatsAppDriver(options: WhatsAppOptions = {}, overrides: Par
         }
         const upsert = (e: BaileysEventMap["messages.upsert"]) => ingest(e.messages, e.type !== "notify" || e.requestId !== undefined)
         const directory = (items: BaileysEventMap["chats.upsert"]) => {
-          const user = socket.user
-          if (!opened || settled || !user?.id || jidNormalizedUser(user.id) !== identity) return
+          const user = verifiedUser()
+          if (!opened || settled || !user) return
           const own = new Set([user.id, user.lid, user.phoneNumber].flatMap(alias => alias ? [jidNormalizedUser(alias)] : []))
           for (const { id, name } of items) {
             if (id && directJid(id) && !own.has(id) && (directs.size < 4096 || directs.has(id))) directs.set(id, name?.trim() || id)
@@ -198,15 +215,21 @@ export function makeWhatsAppDriver(options: WhatsAppOptions = {}, overrides: Par
             if (opened) return
             opened = true
             if (setup) { persist(); end({ kind: "stop" }) }
-            else if (!socket.user?.id || jidNormalizedUser(socket.user.id) !== identity || (selection && account !== expectedAccount)) end({ kind: "fatal", reason: "WhatsApp account identity changed. Restart after verifying the linked device." })
+            else if (!identity || !verifiedUser()) end({ kind: "fatal", reason: accountChanged })
             else if (mode === "list") {
               socket.groupFetchAllParticipating().then(groups => {
                 if (settled) return
+                if (!verifiedUser()) { end({ kind: "fatal", reason: accountChanged }); return }
                 chats = Object.values(groups).filter(g => groupJid(g.id)).map(({ id, subject }) => ({ id, name: subject }))
                 end({ kind: "stop" })
               }).catch(() => end({ kind: "fatal", reason: "Could not list WhatsApp groups" }))
             } else if (mode === "listen-only") onConnected?.()
-            else active = live
+            else {
+              try { store ??= new HistoryStore(accountDir, identity, isNameAddress) }
+              catch { end({ kind: "fatal", reason: "Could not open WhatsApp history" }); return }
+              live = { socket, store, signal: lifetime.signal, accountId: identity }
+              active = live
+            }
           } else if (e.qr) {
             if (!setup) { end({ kind: "fatal", reason: needsSetup }); return }
             if (phone) {
@@ -221,8 +244,8 @@ export function makeWhatsAppDriver(options: WhatsAppOptions = {}, overrides: Par
         }
         socket.ev.on("creds.update", persist)
         socket.ev.on("connection.update", update)
-        if (live) socket.ev.on("messages.upsert", upsert)
-        if (live || mode === "list") socket.ev.on("messaging-history.set", sync)
+        if (mode === "start") socket.ev.on("messages.upsert", upsert)
+        if (mode === "start" || mode === "list") socket.ev.on("messaging-history.set", sync)
         if (mode === "list") socket.ev.on("chats.upsert", directory)
         signal.addEventListener("abort", abort, { once: true })
         if (signal.aborted) abort()
@@ -277,6 +300,7 @@ export function makeWhatsAppDriver(options: WhatsAppOptions = {}, overrides: Par
       try: async signal => {
         const { raw, live } = receipt(request)
         const page = await readHistory(live.store, live.socket, request, raw.key, query, AbortSignal.any([signal, live.signal]), runtime.historyWaitMs)
+        receipt(request) // A backfill may have waited across a disconnect or account change.
         return { ...page, messages: attribution.window(page.messages) }
       }, catch: () => new Error("WhatsApp history unavailable")
     }),

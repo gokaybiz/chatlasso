@@ -340,23 +340,66 @@ test("WhatsApp direct selection is exact and account-bound before native history
   assert.equal(sends[0]![2].quoted.key.id, "direct-command")
 })
 
-test("a changed live WhatsApp account is rejected before selected traffic is retained", async t => {
+test("a changed live WhatsApp account is rejected before selected traffic is retained", { timeout: 5000 }, async t => {
   const { root } = await profile(t, true)
-  const { sock, ev } = fakeSocket({ id: "3333@s.whatsapp.net" })
-  let connections = 0
-  const driver = makeWhatsAppDriver({ stateDir: root, allowedChats: [room] }, { connect() {
-    connections++
-    setImmediate(() => { ev.emit("connection.update", { connection: "open" }); notify(ev, [mention()]) })
+  const discovery = makeWhatsAppDriver({ stateDir: root }, { connect() {
+    const { sock, ev } = fakeSocket(me)
+    setImmediate(() => ev.emit("connection.update", { connection: "open" }))
     return sock
   } })
+  const { account } = await Effect.runPromise(discovery.discoverChats)
+  for (const openedAs of [undefined, { id: "3333@s.whatsapp.net" }]) {
+    const { sock, ev } = fakeSocket() // Cached credentials exist, but this socket has no identity yet.
+    let bodyReads = 0, emitted = 0, plans = 0, sends = 0
+    const early = (id: string, chat: string): WAMessage => ({ ...raw(id, 300, "", chat),
+      get message() { bodyReads++; return { conversation: "@Gokai synthetic request" } } })
+    sock.sendMessage = async () => { sends++ }
+    const driver = makeWhatsAppDriver({ stateDir: root }, { connect() {
+      setImmediate(() => {
+        notify(ev, [early("pre-notify", pn)]); sync(ev, [early("pre-sync", room)])
+        sock.user = openedAs; ev.emit("connection.update", { connection: "open" }); notify(ev, [early("after", pn)])
+      })
+      return sock
+    } }).withSelection({ account, chats: [{ kind: "direct", id: pn }, { kind: "group", id: room }] })
+    const bot = runBot({ ...driver, run: (emit, ...rest) => driver.run(m => { emitted++; emit(m) }, ...rest) },
+      { planIntent: () => { plans++; return Effect.die("unexpected intent") }, summarize: () => Effect.die("unexpected summary") },
+      { botName: "Gokai", allowedDirectChats: [pn] })
+    await assert.rejects(Effect.runPromise(bot), /account identity changed/)
+    assert.deepEqual({ bodyReads, emitted, plans, sends }, { bodyReads: 0, emitted: 0, plans: 0, sends: 0 })
+    assert.deepEqual(await readdir(join(root, "account-default")), ["auth"], "not even an empty history database or receipt")
+  }
+})
+
+test("WhatsApp re-verifies every socket before resuming the account archive", { timeout: 5000 }, async t => {
+  const { root } = await profile(t, true)
+  let connections = 0, sends = 0
   const seen: ChatMessage[] = []
-  await assert.rejects(Effect.runPromise(driver.run(message => seen.push(message))), /account identity changed/)
-  assert.equal(connections, 1)
-  assert.deepEqual(seen, [])
-  const historyFile = (await readdir(join(root, "account-default"))).find(file => file.startsWith("history-") && file.endsWith(".sqlite"))
-  assert.ok(historyFile)
-  const db = new DatabaseSync(join(root, "account-default", historyFile!))
-  try { assert.equal(Number(db.prepare("SELECT count(*) AS n FROM messages").get()!.n), 0) } finally { db.close() }
+  const driver = makeWhatsAppDriver({ stateDir: root, allowedChats: [room] }, { retryMs: 1, connect() {
+    const { sock, ev } = fakeSocket(), first = ++connections === 1
+    sock.sendMessage = async () => { sends++ }
+    setImmediate(() => {
+      const replay = raw("pre-open", 80, "@Gokai old request")
+      notify(ev, [replay])
+      if (!first) sync(ev, [raw("wrong-sync", 90, "wrong account fixture")])
+      sock.user = first ? me : { id: "3333@s.whatsapp.net" }
+      ev.emit("connection.update", { connection: "open" })
+      if (first) {
+        sync(ev, [raw("verified-sync", 100, "verified fixture")]); notify(ev, [replay, raw("verified-live", 110, "@Gokai help")])
+        close(ev, DisconnectReason.connectionLost)
+      }
+    })
+    return sock
+  } })
+  await assert.rejects(Effect.runPromise(driver.run(m => seen.push(m), undefined, text => text.startsWith("@Gokai"))), /account identity changed/)
+  assert.equal(connections, 2); assert.deepEqual(seen.map(m => m.id), ["verified-live"])
+  await assert.rejects(Effect.runPromise(driver.history(seen[0]!, { limit: 1 })), /history unavailable/)
+  await assert.rejects(Effect.runPromise(driver.reply(seen[0]!, "not sent")), /reply unavailable/)
+  assert.equal(sends, 0)
+  const dir = join(root, "account-default"), files = (await readdir(dir)).filter(f => f.endsWith(".sqlite"))
+  assert.equal(files.length, 1)
+  const db = new DatabaseSync(join(dir, files[0]!), { readOnly: true })
+  try { assert.deepEqual(db.prepare("SELECT id,body FROM messages ORDER BY ts").all().map(row => [row.id, row.body]),
+    [["verified-sync", "verified fixture"], ["verified-live", ""]]) } finally { db.close() }
 })
 
 test("operator can discover group IDs after linking without opening a history database", async t => {

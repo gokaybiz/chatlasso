@@ -111,6 +111,46 @@ test("real SDK dispatch → admission → host-only scope → anchored observed 
   })
 })
 
+test("a private Telegram scope reply needs the delivered parent in the same DM and never becomes summary evidence", { timeout: 8000 }, async () => {
+  const w = wire(), peers = [711, 712], chats = peers.map(id => ({ kind: "direct", id: `user:${id}` }))
+  const selected = w.driver.withSelection({ account: "telegram:user:801", chats }), reads = [], inputs = []
+  const driver = { ...selected, history: (root, q) => selected.history(root, q).pipe(Effect.tap(page => Effect.sync(() => {
+    reads.push({ root: root.id, ids: page.messages.map(m => m.id), complete: page.complete })
+  }))) }
+  const provider = { planIntent: text => Effect.succeed({ kind: "summary", window: text === "recap last 20" ? "20" : null, text: null }),
+    summarize: input => { inputs.push(JSON.parse(input).map(row => row.text)); return Effect.succeed({ events: ["The rehearsal is Friday."], discussions: [], participants: [] }) } }
+  const rejected = Promise.withResolvers(), send = w.client.sendMessage.bind(w.client)
+  const header = (parent, extra = {}) => new Api.MessageReplyHeader({ replyToMsgId: parent, ...extra })
+  w.client.sendMessage = async (target, params) => {
+    if (params.replyTo !== 9) return send(target, params)
+    rejected.resolve()
+    // Same outgoing peer and numeric parent as the RPC, but the acknowledgement names a foreign parent dialog.
+    return new Api.Message({ id: 399, date: 970, out: true, peerId: target, replyTo: header(9, { replyToPeerId: user(712) }) })
+  }
+  const dm = (id, body, h = null, author = 711, extra = {}) => w.push(id, body, { author, to: user(author), header: h, extra })
+  await using(w, runBot(driver, provider, { botName: "Kordon", defaultLanguage: "en", allowedDirectChats: chats.map(c => c.id) }), async () => {
+    await dm(9, "@Kordon recap"); await rejected.promise; await tick()
+    await dm(12, "Rehearse on Friday."); await dm(13, "Other private conversation.", null, 712)
+    await dm(20, "@Kordon recap"); const prompt = await sent(w, 1)
+    assert.equal(prompt.params.replyTo, 20); assert.deepEqual(reads, [])
+    await dm(410, "After the original request.")
+    await dm(411, prompt.params.message, null, 711, { out: true }) // Manually copied, not delivered by this listener.
+    await dm(412, "Reply to a manual copy.", header(411)); await dm(413, "Reply to an unconfirmed send.", header(399))
+    await dm(414, "1", header(prompt.id), 712) // Same numeric target in a separately authorized DM.
+    await dm(415, "1", header(prompt.id, { replyToPeerId: user(712) }))
+    await dm(416, "1", header(prompt.id, { replyToScheduled: true }))
+    await dm(417, "1", topic(7, prompt.id)); await dm(418, "1", header(418)); await dm(419, "1", header(0))
+    await dm(420, "1", header(prompt.id, { replyToPeerId: user(711), quoteText: "Not the evidence." }))
+    const answer = await sent(w, 2)
+    assert.deepEqual([answer.target.userId, answer.params.replyTo, answer.params.topMsgId, answer.params.quoteText, answer.params.quoteOffset], [711n, 420, undefined, "1", 0])
+    assert.match(answer.params.message, /^🤖 The rehearsal is Friday\./u)
+    assert.deepEqual(reads, [{ root: "20", ids: ["12"], complete: false }]); assert.deepEqual(inputs, [["Rehearse on Friday."]])
+    await dm(421, "@Kordon recap last 20"); await sent(w, 3)
+    assert.deepEqual(reads[1], { root: "421", ids: ["12", "410", "412", "413"], complete: false })
+    assert.deepEqual(inputs[1], ["Rehearse on Friday.", "After the original request.", "Reply to a manual copy.", "Reply to an unconfirmed send."])
+  })
+})
+
 test("receipt identity is native, not a label; time bounds are exclusive and forged/expired receipts fail", { timeout: 8000 }, async () => {
   const w = wire(), seen = []
   await using(w, w.driver.run(m => seen.push(m)), async () => {
