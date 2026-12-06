@@ -31,12 +31,35 @@ test("20 per five minutes by default, one local cooldown per burst; exact rollin
   for(let i=0;i<100;i++) assert.equal(limit.admit("a").kind,"quiet")
   now++
   assert.equal(limit.admit("a").kind,"allowed")
-  assert.deepEqual(limit.admit("a"),{kind:"limited",retryAt:300300})
+  assert.equal(limit.admit("a").kind,"quiet","one reopened slot does not rearm the warning")
   now=300300
   for(let i=0;i<19;i++) assert.equal(limit.admit("a").kind,"allowed")
   now+=RATE_WINDOW_MS
   limit.prune()
   assert.equal(limit.admit("a").kind,"allowed")
+})
+
+test("continued denials mute only reminders; slots still open and a later independent burst may warn once", () => {
+  let now=0
+  const quota=new ListenerRateLimit({userRequests:1},()=>now)
+  assert.equal(quota.admit("a").kind,"allowed")
+  now=RATE_WINDOW_MS-1
+  assert.deepEqual(quota.admit("a"),{kind:"limited",retryAt:RATE_WINDOW_MS})
+  assert.equal(quota.admit("b").kind,"allowed")
+  assert.equal(quota.admit("b").kind,"limited","another user's notice is independent")
+  for(const window of [1,2]){
+    now=window*RATE_WINDOW_MS
+    quota.prune()
+    assert.equal(quota.admit("a").kind,"allowed")
+    now++
+    assert.equal(quota.admit("a").kind,"quiet")
+    if(window===1){ now=2*RATE_WINDOW_MS-1; assert.equal(quota.admit("a").kind,"quiet") }
+  }
+  now=3*RATE_WINDOW_MS
+  assert.equal(quota.admit("a").kind,"allowed")
+  now++ // exactly five minutes since A's last denied turn
+  assert.deepEqual(quota.admit("a"),{kind:"limited",retryAt:4*RATE_WINDOW_MS})
+  assert.equal(quota.admit("a").kind,"quiet")
 })
 
 test("one user's full window cannot consume another's: no global usage ceiling", () => {
@@ -52,6 +75,6 @@ test("one user's full window cannot consume another's: no global usage ceiling",
 
 test("invalid settings fail before subscribing; cooldown notices need no model", () => {
   for(const n of [0,-1,1.5,NaN,Infinity,MAX_RATE_LIMIT+1]) assert.throws(()=>new ListenerRateLimit({userRequests:n},()=>0))
-  assert.match(quotaNotice("tr",60),/60 saniye/)
-  assert.match(quotaNotice("tr",0),/Şimdi/)
+  assert.match(quotaNotice("tr",60)!,/60 saniye/)
+  assert.equal(quotaNotice("tr",0),undefined)
 })

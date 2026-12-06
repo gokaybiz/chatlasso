@@ -363,7 +363,9 @@ export const runBot = Effect.fn("ChatSummarizer.run")(function*(driver: ChatDriv
     if (retryAt !== undefined) {
       if (parent && (route.kind === "continue" || parent.kind === "summary-scope") && !replies.confirmed(parent)) return
       const language = parent && replies.confirmed(parent) ? parent.language : questionLanguage(utterance, defaultLanguage)
-      return yield* replies.send(driver, message, quotaNotice(language, quota.retrySeconds(retryAt)))
+      const notice = quotaNotice(language, quota.retrySeconds(retryAt))
+      if (notice) yield* replies.send(driver, message, notice)
+      return
     }
     if (parent?.kind === "summary-scope") {
       if (!replies.confirmed(parent)) return

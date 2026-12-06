@@ -1,6 +1,7 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
 import { Effect } from "effect"
+import { TestClock } from "effect/testing"
 import { runBot, type ChatDriver, type ChatMessage, type SummaryProvider } from "../src/core/bot.js"
 
 const row = (id: string, text: string, extra?: Partial<ChatMessage>): ChatMessage => ({
@@ -66,6 +67,24 @@ test("a rate-limited native scope reply does not read or consume the prompt; ano
   await Effect.runPromise(runBot(driver,p,{botName:"Gokai",rateLimit:{userRequests:1}}),{signal:AbortSignal.timeout(3000)})
   assert.deepEqual([plans,reads,sent.size],[1,1,3])
   assert.match(sent.get("a")!,/limit/i);assert.match(sent.get("b")!,/Apples arrived/)
+})
+
+test("a wait notice overtaken by a slow reply expires silently in the lane", async () => {
+  const sent: string[] = []
+  let plans = 0
+  const driver: ChatDriver = {
+    run: emit => Effect.sync(() => [row("first", "@Gokai hello"), row("excess", "@Gokai hello"), row("help", "@Gokai")].forEach(emit)),
+    history: no,
+    reply: r => Effect.gen(function*() {
+      if (r.id === "first") yield* TestClock.adjust("5 minutes")
+      sent.push(r.id)
+    })
+  }
+  await Effect.runPromise(runBot(driver, { summarize: no,
+    planIntent: () => { plans++; return Effect.succeed({ kind: "help", window: null, text: null }) }
+  }, { botName: "Gokai", rateLimit: { userRequests: 1 } }).pipe(Effect.provide(TestClock.layer())), { signal: AbortSignal.timeout(3000) })
+  assert.deepEqual(sent, ["first", "help"])
+  assert.equal(plans, 1)
 })
 
 test("a malformed budget fails before listener subscription", async () => {

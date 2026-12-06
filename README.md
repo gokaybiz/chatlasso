@@ -47,7 +47,7 @@ A public name and a provider with `planIntent` are required for an active listen
 
 ## Usage limits
 
-Each sender can start **20 bot requests per rolling five minutes**. The next request gets a local reply saying when to retry; it never reaches the model. Repeating it during the cooldown does not extend the wait or produce more notices. Each accepted message frees one slot five minutes later. Bare-handle help is free. An accepted summary or answer can finish all its normal steps: there is no shared usage quota, mid-job cutoff or permanent ban.
+Each sender can start **20 bot requests per rolling five minutes**. The first excess request gets a local wait notice if it is still relevant; excess requests never reach the model. Repeated attempts stay silent, even when individual slots reopen. A new burst can trigger another notice only after five minutes without an over-limit attempt. This does not delay recovery: each accepted message frees one slot five minutes later. Bare-handle help is free. An accepted summary or answer can finish all its normal steps: there is no shared usage quota, mid-job cutoff or permanent ban.
 
 Set `CHAT_RATE_USER_REQUESTS` to a positive integer (up to 10000), or pass `rateLimit: { userRequests }` to `runBot`. A verified sender has the same allowance across rooms and threads; drivers without authenticated identities use one separate anonymous allowance. This limits messages, not exact billed tokens. Each listener keeps its own counters in memory; restarting it resets the cooldowns.
 
