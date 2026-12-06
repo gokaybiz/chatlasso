@@ -31,6 +31,7 @@ export type { SummaryReport } from "./summary/render.js"
 export { AnswerReviewSchema, AnswerSchema, GeneralAnswerSchema, type AnswerReviewDecision, type Answer, type AnswerInput, type AnswerVerification, type DialogueContext, type DialogueTurn, type EvidenceSelection, type ExampleAnswerInput, type ExampleScope, type FollowUpInput, type FollowUpPlan, type FollowUpVerification, type GeneralAnswer } from "./evidence/questions.js"
 export { MAX_MESSAGES } from "./conversation/windows.js"
 export type { ChatDriver, HistoryPage, HistoryQuery, SummaryProvider, BotOptions } from "./ports/capabilities.js"
+export type { ChatChoice, ChatGrant, ChatInventory, ChatSelection } from "./ports/chat-selection.js"
 
 interface Incoming { readonly message: ChatMessage; readonly route: Route<ReplyTarget>; readonly retryAt?: number }
 

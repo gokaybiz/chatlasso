@@ -1,4 +1,5 @@
 import type { Effect } from "effect"
+import type { ChatInventory, ChatSelection } from "./chat-selection.js"
 import type { ChatMessage } from "../message.js"
 import type { MemoryIdentity, MemoryQuery, MemoryStore } from "./memory.js"
 import type { BotPersona } from "../interaction/persona.js"
@@ -34,6 +35,10 @@ export interface ChatDriver {
   readonly setup?: Effect.Effect<void, Error>
   /** Optional, operator-only discovery of conversation IDs; never a chat task. */
   readonly listChats?: Effect.Effect<readonly { id: string; name: string }[], Error>
+  /** Private operator discovery, including separately selectable direct conversations when supported. */
+  readonly discoverChats?: Effect.Effect<ChatInventory, Error>
+  /** Return a driver bound to exactly this account and selection, before any message storage or delivery. */
+  withSelection?(selection: ChatSelection): ChatDriver
   /** Optional passive session: no archive, model, or chat sends. Notify once connected. */
   listenOnly?(onConnected: () => void): Effect.Effect<void, Error>
   /** Emit only authorized group messages. Drivers may use isNameAddress on the original text
@@ -79,6 +84,8 @@ export interface SummaryProvider {
   pickMemories?(input: MemoryQuery, language?: LanguageContext): Effect.Effect<readonly number[], Error>
 }
 export interface BotOptions extends BotPersona {
+  /** Exact, separately opted-in direct chat IDs for this driver. Omitted means no private chats. */
+  readonly allowedDirectChats?: readonly string[]
   /** Soft per-sender message limit per rolling five minutes; accepted jobs run to completion. */
   readonly rateLimit?: RateLimitOptions
   /** Optional explicit-URL reader. Never made available as a model tool. */
