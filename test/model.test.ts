@@ -74,26 +74,31 @@ test("600 originals get one catch-up brief: model maps and merge share one outpu
   const request: ChatMessage = { chatId: "club", threadId: "club", id: "request", timestamp: 700, text: fx.summary("600"),
     historical: false, fromSelf: false, isDirect: false, mentionsSelf: false, speaker: "Reader" }
   const rows = Array.from({ length: 600 }, (_, i) => ({ ...request, id: String(i), timestamp: i + 1,
-    text: `Library note ${i}. The catalog is being updated and the current newsletter lists the weekend opening times.` }))
+    text: i === 599 ? "We open Saturday; nobody has confirmed Sunday staffing yet." :
+      `Library note ${i}. The catalog is being updated and the current newsletter lists the weekend opening times.` }))
+  const finalParagraph = "Alongside the catalog update, the library confirmed it will open Saturday. Sunday staffing is still undecided."
   const seen: string[] = [], ops: string[] = [], replies: string[] = []
-  const finalEvents = ["The library opens on Saturday.", "The new catalog is ready.", "Sunday staffing is still undecided."]
   const provider = makeModelProvider(r => Effect.sync(() => {
     ops.push(r.operation)
-    assert.match(r.instructions, /3–5 useful points and 60–120 words TOTAL/); assert.match(r.instructions, /do not pad/)
+    assert.match(r.instructions, /one short, connected catch-up paragraph/); assert.match(r.instructions, /omit padding/)
     assert.equal(r.instructions.includes(rows[0]!.text), false)
     if (r.operation === "summarize") {
-      seen.push(...JSON.parse(r.input).map((m: { text: string }) => m.text))
-      return JSON.stringify({ ...summary, events: ["Hours and catalog update"] })
+      const texts = (JSON.parse(r.input) as { text: string }[]).map(m => m.text)
+      seen.push(...texts)
+      const point = texts.includes(rows.at(-1)!.text) ? "Saturday opening is confirmed but Sunday staffing is not." : "The library is updating its catalog."
+      return JSON.stringify({ ...summary, events: [point] })
     }
     assert.equal(r.operation, "merge"); assert.match(r.instructions, /do not concatenate batches/)
-    return JSON.stringify({ ...summary, events: finalEvents })
+    assert.match(r.input, /updating its catalog/); assert.match(r.input, /Sunday staffing is not/)
+    return JSON.stringify({ ...summary, events: [finalParagraph] })
   }))
   await Effect.runPromise(fx.run({ run: emit => Effect.sync(() => emit(request)), history: () => Effect.succeed({ complete: true, messages: rows }),
     reply: (_, text) => Effect.sync(() => { replies.push(text) }) }, provider))
   assert.deepEqual(seen, rows.map(m => m.text)); assert.ok(ops.filter(op => op === "summarize").length > 1, "batched input")
   assert.equal(ops.filter(op => op === "merge").length, 1)
   assert.equal(replies.length, 1); assert.match(replies[0]!, /600\/600/)
-  assert.deepEqual(replies[0]!.split("\n").filter(line => line.startsWith("• ")), finalEvents.map(s => "• " + s))
+  assert.equal(replies[0]!.split("\n")[0], finalParagraph)
+  assert.doesNotMatch(replies[0]!, /•|Events|Discussions/)
 })
 
 test("semantic continuation hooks are distinct, bounded, and strictly decode their structured outputs", async () => {

@@ -203,7 +203,8 @@ test("Codex merge uses the same CLI boundary, consolidation prompt, and strict s
     assert.deepEqual(JSON.parse(await readFile(captured, "utf8")), [value, value])
     const mergePolicy = await readFile(policyFile, "utf8")
     assert.match(mergePolicy, /chronological conversation batches/); assert.match(mergePolicy, /do not concatenate batches/)
-    assert.match(mergePolicy, /60–120 words TOTAL/)
+    assert.match(mergePolicy, /one short, connected catch-up paragraph/)
+    assert.match(mergePolicy, /rewrite the whole window in the same single-paragraph form/)
     await assert.rejects(Effect.runPromise(makeCodexProvider({ executable: script, maxInputChars: 20 }).merge!([value])), /safe limit/)
   } finally { await rm(dir, { recursive: true, force: true }) }
 })

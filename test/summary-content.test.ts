@@ -4,7 +4,7 @@ import { Effect } from "effect"
 import { runBot, type ChatDriver, type ChatMessage, type HistoryQuery, type Summary, type SummaryProvider } from "../src/core/bot.js"
 import { makeModelProvider, type GenerateText, type ModelRequest } from "../src/core/model.js"
 import type { TranscriptRecord } from "../src/core/questions.js"
-import { extractSummary, hasSummaryContent } from "../src/core/summary-content.js"
+import { hasSummaryContent } from "../src/core/summary-content.js"
 import { summarizeRecords } from "../src/core/summary-batches.js"
 import { formatWhatsAppSummary } from "../src/adapters/msgplatforms/whatsapp/format.js"
 
@@ -18,12 +18,17 @@ test("only body fields count; a point needs neither a made-up topic label nor a 
   assert.throws(() => formatWhatsAppSummary({ summary: labelOnly, language: "tr", included: 183, window: { kind: "count", requestedCount: 183, before: 9 },
     coverage: { complete: false, note: "" } }), /without summary content/)
   const topic = { topic: "", points: [], agreement: "", disagreementOrUncertainty: "" }
-  for (const summary of [content("🇹🇷"), { ...empty, participants: [{ speaker: "", contributions: ["OK"] }] },
-    ...[{ points: ["延期"] }, { agreement: "Cuma" }, { disagreementOrUncertainty: "Saat belirsiz" }].map(body => ({ ...empty, discussions: [{ ...topic, ...body }] }))]) {
+  const cases: [Summary, string][] = [
+    [content("🇹🇷"), "🇹🇷"], [{ ...empty, participants: [{ speaker: "", contributions: ["OK"] }] }, "OK"],
+    [{ ...empty, discussions: [{ ...topic, points: ["延期"] }] }, "延期"],
+    [{ ...empty, discussions: [{ ...topic, agreement: "Cuma" }] }, "Cuma"],
+    [{ ...empty, discussions: [{ ...topic, disagreementOrUncertainty: "Saat belirsiz" }] }, "Saat belirsiz"]
+  ]
+  for (const [summary, body] of cases) {
     assert.ok(hasSummaryContent(summary))
     const output = formatWhatsAppSummary({ summary, language: "tr", included: 1,
       window: { kind: "count", requestedCount: 1, before: 9 }, coverage: { complete: true, note: "" } })
-    assert.ok(output.split("\n").length > 3); assert.ok(!output.includes("\n**\n"))
+    assert.ok(output.includes(body)); assert.ok(!output.includes("\n**\n"))
   }
 })
 
@@ -74,33 +79,51 @@ async function calendar(answer: GenerateText, originals: readonly ChatMessage[] 
 }
 const json = (s: Summary) => Effect.succeed(JSON.stringify(s))
 
-test("calendar window of 183: a blank draft is corrected on the identical wire input and only the usable body is sent", async () => {
-  let calls = 0
-  const point = statements.get(182)!
-  const { writes, text } = await calendar(() => json(++calls === 1 ? empty : content(point)))
-  assert.equal(writes.length, 2); assert.equal(writes[1]!.input, writes[0]!.input); assert.equal(writes[1]!.schema, writes[0]!.schema)
-  assert.match(writes[0]!.instructions, /For nonempty input, give at least one concrete/)
-  assert.doesNotMatch(writes[0]!.instructions, /prior structured answer/); assert.match(writes[1]!.instructions, /prior structured answer/)
-  assert.doesNotMatch(writes[1]!.instructions, /NEVER_INCLUDE|toplantı pazar/u)
-  assert.match(text, /İncelenen mesaj: 183/); assert.deepEqual(text.split("\n").filter(l => l.startsWith("• ")), ["• " + point])
+const paragraph = "Grup sunum dosyasını birlikte gözden geçirdi ve yeni salonun duyurusunu hazırladı. Başta cumartesi için düşünülen toplantı pazara alındı."
+const delivered = paragraph + "\n_İncelenen mesaj: 183 · 2026-12-01T00:00:00.000Z → 2026-12-04T00:00:00.000Z_"
+
+test("183 synthetic originals: the ordinary first pass delivers the writer’s paragraph before the calendar scope", async () => {
+  const { writes, text } = await calendar(() => json(content(paragraph)))
+  assert.equal(writes.length, 1)
+  const [request] = writes
+  assert.match(request!.instructions, /one short, connected catch-up paragraph/)
+  assert.match(request!.instructions, /ISO language tag: tr/)
+  assert.doesNotMatch(request!.instructions, /prior structured answer/)
+  assert.partialDeepStrictEqual(request!.schema, { properties: {
+    participants: { type: "array", maxItems: 0 }, events: { type: "array", minItems: 1, maxItems: 1 }, discussions: { type: "array", maxItems: 0 }
+  } })
+  assert.equal(text, delivered)
 })
 
-test("calendar window of 183: a second unusable response delivers labelled originals, not failure, metadata, or another window", async () => {
+test("paragraph rendering keeps literal text, scope and the truncation warning in that order", () => {
+  const output = formatWhatsAppSummary({ summary: content("Yeni *salon* için\nduyuru hazır."), language: "tr", included: 2,
+    window: { kind: "time", since: day(1), before: day(4) }, coverage: { complete: false, note: "internal" }, truncated: { limit: 2 } })
+  assert.deepEqual(output.split("\n"), ["Yeni ∗salon∗ için duyuru hazır.", "_İncelenen mesaj: 2 · 2026-12-01T00:00:00.000Z → 2026-12-04T00:00:00.000Z_",
+    "_Bu aralıktaki son 2 mesaj kapsamda; daha eski mesajlar aranmadı._"])
+})
+
+test("a blank draft is repaired on identical evidence and only the corrected paragraph is delivered", async () => {
+  let calls = 0
+  const { writes, text } = await calendar(() => json(++calls === 1 ? empty : content(paragraph)))
+  assert.equal(writes.length, 2); assert.equal(writes[1]!.input, writes[0]!.input); assert.equal(writes[1]!.schema, writes[0]!.schema)
+  assert.doesNotMatch(writes[0]!.instructions, /prior structured answer/); assert.match(writes[1]!.instructions, /prior structured answer/)
+  assert.match(writes[1]!.instructions, /ISO language tag: tr/)
+  assert.doesNotMatch(writes[1]!.instructions, /NEVER_INCLUDE|toplantı pazar/u)
+  assert.equal(text, delivered)
+})
+
+test("calendar window of 183: persistent empty, invalid, or failed repair returns a truthful no-body notice", async () => {
   for (const second of [json(labelOnly), Effect.fail(new Error("private repair diagnostic")), Effect.succeed("{}")]) {
     let calls = 0
     const { writes, text } = await calendar(() => ++calls === 1 ? json(empty) : second)
     assert.equal(writes.length, 2); assert.equal(writes[0]!.input, writes[1]!.input)
-    assert.match(text, /\*Sohbetten alıntılar\*/); assert.match(text, /İncelenen mesaj: 183/)
-    assert.deepEqual(text.split("\n").filter(l => l.startsWith("• ")), [...statements.values()].map(s => `• Deniz: “${s.replaceAll("*", "∗")}”`))
-    assert.doesNotMatch(text, /NEVER_INCLUDE|deadbeef|private repair diagnostic|ayarları|selected original/i)
+    assert.equal(text, "Mesajları okudum, ama bu sefer bir özet yazamadım.")
   }
 })
 
-test("true empty history, first-pass success, and initial provider errors stay distinct from body repair", async () => {
+test("true empty history and initial provider errors stay distinct from body repair", async () => {
   const none = await calendar(() => Effect.die("no history"), [])
   assert.equal(none.writes.length, 0); assert.match(none.text, /incelenecek mesaj yok/)
-  const ok = await calendar(() => json(content("Pazar günü.")))
-  assert.equal(ok.writes.length, 1); assert.match(ok.text, /• Pazar günü\./)
   const failed = await calendar(() => Effect.fail(new Error("private configuration")))
   assert.equal(failed.writes.length, 1); assert.doesNotMatch(failed.text, /private configuration|Sohbetten alıntılar/); assert.match(failed.text, /özetleyemedim/)
 })
@@ -118,12 +141,12 @@ test("blank final synthesis reuses the same merge inputs once; initial maps are 
   assert.equal(requests[3]!.input, requests[4]!.input); assert.match(requests[4]!.instructions, /prior structured answer/)
 })
 
-test("only one correction across maps and merge; when another stage is blank the extract uses the WHOLE original window", async () => {
+test("only one correction across maps and merge; persistent blank content returns no-body", async () => {
   const rs = batchRows(3), marks: (string | undefined)[] = [], wires: string[] = []
   const got = await run(rs, { summarize: (s, _, mark) => { marks.push(mark); wires.push(s); return Effect.succeed(mark ? content("fixed map") : empty) },
     merge: () => Effect.die("never combine a partial map") })
   assert.deepEqual(marks, [undefined, "repair-empty", undefined]); assert.equal(wires[0], wires[1]); assert.notEqual(wires[1], wires[2])
-  assert.deepEqual(got, extractSummary(rs, "en")); assert.match(got!.discussions[0]!.points.at(-1)!, /Original statement 3;/)
+  assert.equal(got, null)
 })
 
 test("at the 16-call ceiling blank maps and blank merges cannot take a reserved call", async () => {
@@ -132,7 +155,7 @@ test("at the 16-call ceiling blank maps and blank merges cannot take a reserved 
     const ops: string[] = []
     const got = await run(rs, { summarize: (_, _ctx, flag) => { assert.equal(flag, undefined); ops.push("map"); return Effect.succeed(blankMap ? empty : content("point")) },
       merge: (_, _ctx, flag) => { assert.equal(flag, undefined); ops.push("merge"); return Effect.succeed(empty) } })
-    assert.equal(ops.length, blankMap ? 1 : 16); assert.deepEqual(got, extractSummary(rs, "en"))
+    assert.equal(ops.length, blankMap ? 1 : 16); assert.equal(got, null)
   }
 })
 
@@ -140,17 +163,12 @@ test("a correction cannot make a window too large just by using a necessary synt
   const rs = batchRows(12), marks: (string | undefined)[] = [], long = content("a".repeat(180)) // Four maps per merge; three merges need one final call.
   const got = await run(rs, { summarize: (_, _ctx, flag) => { marks.push(flag); return Effect.succeed(marks.length === 1 ? empty : long) },
     merge: () => Effect.die("not enough budget for a complete synthesis after the correction") })
-  assert.equal(marks.length, 13); assert.deepEqual(got, extractSummary(rs, "en"))
+  assert.equal(marks.length, 13); assert.equal(got, null)
 })
 
-test("extracts retain source order, bound long quotes and handle reactions or genuinely invisible inputs", () => {
-  const original = { time: "same timestamp", speaker: "", text: "👍" }
-  const dig = (texts: string[], language: string) => extractSummary(texts.map(text => ({ ...original, text })), language)
-  const french = dig(["\u200b".repeat(300) + "Les invitations sont prêtes."], "fr").discussions[0]!
-  assert.match(french.topic, /Excerpts/); assert.deepEqual(french.points, ["💬: “Les invitations sont prêtes.”"])
-  const reaction = dig(["👍", "👍", "?!"], "sv")
-  assert.equal(reaction.discussions[0]!.topic, "Citat från chatten"); assert.deepEqual(reaction.discussions[0]!.points, ["💬: “👍”", "💬: “?!”"])
-  const quotes = dig(["uno primero", "a".repeat(219) + "🚂".repeat(180)], "es").discussions[0]!.points
-  assert.ok(quotes[0]!.includes("uno primero")); assert.ok(quotes[1]!.endsWith('” […]')); assert.doesNotMatch(quotes[1]!, /[\ud800-\udfff]/u)
-  assert.match(dig(["\n​\u202e"], "tr").events[0]!, /görünür metin yok/)
+test("an oversized intermediate remains a size refusal even after a successful repair", async () => {
+  let maps = 0
+  const got = await run(batchRows(2), { summarize: () => Effect.succeed(++maps === 1 ? empty : content("a".repeat(1_000))),
+    merge: () => Effect.die("oversized input must not reach synthesis") })
+  assert.equal(maps, 3); assert.equal(got, undefined)
 })

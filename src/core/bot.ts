@@ -257,7 +257,11 @@ const report = Effect.fn("ChatSummarizer.report")(function*(
     return omitInventedOrdinals(result, eligible)
   })
   const rendered = records.length ? summarizeRecords(records, provider, maxChars, writing).pipe(
-    Effect.flatMap(summary => summary === undefined ? Effect.succeed(ui.summaryTooLarge) : format(summary))
+    Effect.flatMap(summary => {
+      if (summary === undefined) return Effect.succeed(ui.summaryTooLarge)
+      if (summary === null) return Effect.succeed(ui.summaryNoContent)
+      return format(summary)
+    })
   ) : format(null)
   return yield* rendered.pipe(Effect.catch(() => Effect.succeed(ui.summaryFailed)), Effect.map(text => botReply(text)))
 })

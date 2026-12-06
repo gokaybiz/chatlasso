@@ -739,10 +739,10 @@ test("real adapter: sync/notify, correlated older page, duplicate suppression an
   assert.deepEqual(JSON.parse(transcripts[0]).map((m:{text:string})=>m.text),["Toplantı notlarını Ayşe yarın gruba gönderecek.","Toplantıda cuma günü buluşmaya karar verdik.","Herkes yeni planın cuma günü hazır olmasını kabul etti."])
   const ctx=decodedQuote?.message?.extendedTextMessage?.contextInfo
   assert.equal(ctx?.stanzaId,"command");assert.equal(ctx?.participant,pn);assert.equal(ctx?.quotedMessage?.extendedTextMessage?.text,request.message?.extendedTextMessage?.text)
-  assert.match(replies[0]!, /^🤖 \*Sohbet özeti\*/)
+  assert.match(replies[0]!, /^🤖 fixture\n/)
   assert.match(replies[0]!, /İncelenen mesaj: 3\/3/)
   assert.doesNotMatch(replies[0]!, /Geçmiş eksik olabilir/)
-  assert.match(replies[0]!, /\*Olaylar\*[\s\S]*• fixture/)
+  assert.doesNotMatch(replies[0]!, /Sohbet özeti|Olaylar|•/)
   assert.doesNotMatch(replies[0]!, /\{\s*"window"/)
   assert.equal(ev.listenerCount("messages.upsert"),0)
   // Replaying the same notify after process restart cannot run the command again.

@@ -37,11 +37,15 @@ export function renderSummary(report: SummaryReport, style: Style = plainStyle):
   const w = report.window, safe = (s: string) => style.text(summaryLine(s))
   const utc = (t: number) => DateTime.formatIso(DateTime.makeUnsafe(t))
   const scope = w.kind === "count" ? `${report.included}/${w.requestedCount}` : `${report.included} · ${utc(w.since)} → ${utc(w.before)}`
-  const lines = [style.heading(l.title), style.detail(`${l.included}: ${scope}`)]
-  if (report.truncated) lines.push(style.detail(replyText(report.language).limitedHistory(report.truncated.limit)))
+  const details = [style.detail(`${l.included}: ${scope}`)]
+  if (report.truncated) details.push(style.detail(replyText(report.language).limitedHistory(report.truncated.limit)))
   const s = report.summary
-  if (report.included === 0) return [...lines, l.empty].join("\n")
+  if (report.included === 0) return [style.heading(l.title), ...details, l.empty].join("\n")
   if (!s || !hasSummaryContent(s)) throw new Error("Cannot render a nonempty window without summary content")
+  if (s.events.length === 1 && !s.participants.length && !s.discussions.length) {
+    return [safe(s.events[0]!), ...details].join("\n")
+  }
+  const lines = [style.heading(l.title), ...details]
   const section = (name: string, rows: string[]) => { if (rows.length) lines.push("", style.heading(name), ...rows) }
   const bullets = (items: readonly string[]) => items.filter(hasVisibleSummaryText).map(item => "• " + safe(item))
   const headed = (name: string, body: string[]) => body.length && hasVisibleSummaryText(name) ? [style.heading(safe(name)), ...body] : body

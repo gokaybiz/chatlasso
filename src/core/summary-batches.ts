@@ -3,7 +3,7 @@ import type { SummaryProvider } from "./bot.js"
 import type { TranscriptRecord } from "./questions.js"
 import type { LanguageContext } from "./language.js"
 import { MAX_MESSAGES } from "./windows.js"
-import { extractSummary, hasSummaryContent, SummarySchema, type Summary } from "./summary-content.js"
+import { hasSummaryContent, SummarySchema, type Summary } from "./summary-content.js"
 
 const decodeSummary = Schema.decodeUnknownEffect(SummarySchema, { onExcessProperty: "error" })
 
@@ -26,7 +26,7 @@ function pack<A>(items: readonly A[], size: (item: A) => number, maxChars: numbe
   return groups
 }
 
-/** Undefined means the window cannot fit the size/call budget, not a partial summary. */
+/** A full summary, null for a missing body, or undefined for a window outside the size/call budget. */
 export const summarizeRecords = Effect.fn("ChatSummarizer.batches")(function*(
   records: readonly TranscriptRecord[], provider: SummaryProvider, maxChars: number, language: LanguageContext = { language: "en" }
 ) {
@@ -38,7 +38,6 @@ export const summarizeRecords = Effect.fn("ChatSummarizer.batches")(function*(
   if (!batches?.length) return
   if (batches.length > 1 && !provider.merge) return
   let remaining = callBudget, usedRepair = false
-  const excerpts = () => extractSummary(records, language.language)
   const checked = Effect.fnUntraced(function*(generate: (repair?: "repair-empty") => Effect.Effect<Summary, Error>, reserved: number) {
     remaining--
     const first = yield* generate().pipe(Effect.flatMap(decodeSummary))
@@ -53,20 +52,24 @@ export const summarizeRecords = Effect.fn("ChatSummarizer.batches")(function*(
   for (const [i, batch] of batches.entries()) {
     const input = JSON.stringify(batch), pendingMaps = batches.length - i - 1
     const summary = yield* checked(flag => provider.summarize(input, language, flag), pendingMaps + Number(batches.length > 1))
-    if (!summary) return excerpts()
+    if (!summary) return null
     summaries.push(summary)
   }
   while (summaries.length > 1) {
     const groups = pack(summaries, s => JSON.stringify(s).length, maxChars, summaries.length)
-    let pending = groups?.filter(g => g.length > 1).length ?? 0
-    const finalReserve = Number((groups?.length ?? 0) > 1)
-    // A corrective call must never displace synthesis or turn a recoverable empty body into a size refusal.
-    if (!groups || !pending || pending + finalReserve > remaining) return usedRepair ? excerpts() : undefined
+    if (!groups) return
+    let pending = groups.filter(g => g.length > 1).length
+    if (!pending) return // no two adjacent summaries fit
+    const finalReserve = Number(groups.length > 1)
+    if (pending + finalReserve > remaining) {
+      // Only report body exhaustion if the repair itself cost the missing synthesis slot.
+      return usedRepair && pending + finalReserve === remaining + 1 ? null : undefined
+    }
     const next: Summary[] = []
     for (const group of groups) {
       if (group.length === 1) { next.push(group[0]!); continue }
       const summary = yield* checked(flag => provider.merge!(group, language, flag), --pending + finalReserve)
-      if (!summary) return excerpts()
+      if (!summary) return null
       next.push(summary)
     }
     summaries = next

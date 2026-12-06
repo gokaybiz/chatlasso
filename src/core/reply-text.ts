@@ -8,7 +8,7 @@ export interface BotReply { readonly text: string; readonly followUp: "answer" |
 export const botReply = (text: string, followUp: BotReply["followUp"] = null): BotReply => ({ text, followUp })
 
 interface ReplyText {
-  summaryTooLarge: string; summaryFailed: string; askTooLarge: string; askFailed: string; unsupported: string; refused: string
+  summaryTooLarge: string; summaryFailed: string; summaryNoContent: string; askTooLarge: string; askFailed: string; unsupported: string; refused: string
   generalFailed: string; generalUnsupported: string; generalUnknown: string; generalRefused: string
   evidenceTooLarge: string; unconfirmed: string; whichPerson(labels: readonly string[]): string; limitedHistory(n: number): string
   atLimit(n: number): string; moreTime: string; moreMessages: string; sampleScope(scanned: number, shown: number): string; exampleInsufficient: string
@@ -22,6 +22,7 @@ const notices: Record<UiLanguage, ReplyText> = {
   en: {
     summaryTooLarge: "That window is too large to summarize safely. Try a smaller message count or time range.",
     summaryFailed: "I couldn't retrieve or summarize these messages. Check the service configuration and try again.",
+    summaryNoContent: "I read the messages, but couldn't write a summary this time.",
     askTooLarge: "That question window is too large to check safely. Try a smaller count or shorter time range.",
     evidenceTooLarge: "Too many relevant passages to compare in one answer. Ask about a more specific person, event or date.",
     unconfirmed: "I couldn't verify an answer from the available context.",
@@ -39,6 +40,7 @@ const notices: Record<UiLanguage, ReplyText> = {
   tr: {
     summaryTooLarge: "Bu aralık özetlenemeyecek kadar büyük. Daha az mesaj veya daha kısa bir süre deneyin.",
     summaryFailed: "Mesajları alamadım veya özetleyemedim. Ayarları kontrol edip tekrar deneyin.",
+    summaryNoContent: "Mesajları okudum, ama bu sefer bir özet yazamadım.",
     askTooLarge: "Bu aralık tek seferde incelenemeyecek kadar büyük. Daha az mesaj veya daha kısa bir süre deneyin.",
     evidenceTooLarge: "İlgili mesajlar tek bir yanıtta karşılaştırılamayacak kadar uzun. Soruda kişiyi, olayı veya tarihi biraz daha belirtir misiniz?",
     unconfirmed: "Eldeki bilgilerle bu sorunun yanıtını doğrulayamadım.",
@@ -56,6 +58,7 @@ const notices: Record<UiLanguage, ReplyText> = {
   sv: {
     summaryTooLarge: "Intervallet är för stort för att sammanfatta. Försök med färre meddelanden eller kortare tid.",
     summaryFailed: "Meddelandena kunde inte hämtas eller sammanfattas. Kontrollera inställningarna och försök igen.",
+    summaryNoContent: "Jag läste meddelandena, men kunde inte skriva en sammanfattning den här gången.",
     askTooLarge: "Intervallet är för stort att granska. Försök med färre meddelanden eller en kortare tidsperiod.",
     evidenceTooLarge: "För många relevanta avsnitt för ett enda svar. Precisera personen, händelsen eller datumet.", unconfirmed: "Jag kunde inte bekräfta ett svar utifrån den tillgängliga informationen.",
     whichPerson: labels => sameNames(labels) ? "Flera deltagare använder det namnet. Kan du citera ett meddelande eller ge en detalj?" :
@@ -72,6 +75,7 @@ const notices: Record<UiLanguage, ReplyText> = {
   es: {
     summaryTooLarge: "El intervalo es demasiado grande para resumirlo. Prueba con menos mensajes o un periodo más corto.",
     summaryFailed: "No se pudieron obtener o resumir los mensajes. Revisa la configuración e inténtalo de nuevo.",
+    summaryNoContent: "Leí los mensajes, pero esta vez no pude escribir un resumen.",
     askTooLarge: "El intervalo es demasiado grande para revisarlo. Prueba con menos mensajes o un periodo más corto.",
     evidenceTooLarge: "Hay demasiados pasajes relevantes para compararlos en una respuesta. Especifica la persona, el hecho o la fecha.", unconfirmed: "No pude confirmar una respuesta con la información disponible.",
     whichPerson: labels => sameNames(labels) ? "Varias personas usan ese nombre. ¿Puedes citar un mensaje o dar algún detalle?" :
@@ -88,7 +92,7 @@ const notices: Record<UiLanguage, ReplyText> = {
 }
 const neutral: ReplyText = {
   evidenceTooLarge: "🔎 💬↓ 🔎", unconfirmed: "⚠ 🔎 🔎", whichPerson: labels => sameNames(labels) ? "👤? 💬?" : `👤? ${choices(labels)}`, limitedHistory: n => `⚠ 🕒 ≤ ${n} 💬.`,
-  summaryTooLarge: "⚠ 💬↓ 📝", summaryFailed: "⚠ 📝", askTooLarge: "⚠ 💬↓ 🔎", askFailed: "⚠ 🔎",
+  summaryTooLarge: "⚠ 💬↓ 📝", summaryFailed: "⚠ 📝", summaryNoContent: "💬 ✓ · 📝 ✗", askTooLarge: "⚠ 💬↓ 🔎", askFailed: "⚠ 🔎",
   unsupported: "⛔ 🔎", refused: "⛔ 🖥 · 💬 ✓", generalFailed: "⚠ 💬", generalUnsupported: "⛔ 💬", generalUnknown: "❔ 🌐", generalRefused: "⛔ 🖥", atLimit: n => `≤ ${n} 💬`, moreTime: "↗ 🕒", moreMessages: "↗ 💬",
   sampleScope: (scanned, shown) => `🔎 ${scanned} 💬 · 🧾 ${shown} 💬`, exampleInsufficient: "⚠ 🧾? 🔎"
 }
