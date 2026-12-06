@@ -111,7 +111,7 @@ const report = Effect.fn("ChatLasso.report")(function*(
       continue
     }
     const body = messageBody(item)
-    if (isControlText(body) || publicUtterance(persona.botName, item) !== undefined || item.isDirect || item.chatId !== anchorMessage.chatId || item.threadId !== anchorMessage.threadId || item.id === anchorMessage.id ||
+    if (isControlText(body) || publicUtterance(persona.botName, item) !== undefined || item.isDirect !== anchorMessage.isDirect || item.chatId !== anchorMessage.chatId || item.threadId !== anchorMessage.threadId || item.id === anchorMessage.id ||
         item.fromSelf || item.selfOrigin === "bot" || !item.text.trim() || Option.isNone(DateTime.make(item.timestamp))) continue
     unique.set(item.id, item)
   }
