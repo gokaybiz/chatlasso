@@ -2,19 +2,22 @@ import test from "node:test"
 import assert from "node:assert/strict"
 import { createRequire } from "node:module"
 import { Effect, Exit, Fiber } from "effect"
-import { makeTeleprotoTransport } from "../src/adapters/msgplatforms/telegram/teleproto.ts"
+import { makeTeleprotoTransport, loginTelegramAccount } from "../src/adapters/msgplatforms/telegram/transport.ts"
 
 const require = createRequire(import.meta.url)
 const sdk = require("teleproto")
-const auth = { apiId: 12345, apiHash: "a".repeat(32), token: "987654:fake-test-token-not-a-real-credential", botId: "987654" }
+const auth = { apiId: 12345, apiHash: "a".repeat(32) }
+const profile = { accountId: "987654", session: "fixture-session" }
 
-function clientFor(getMe = async () => new sdk.Api.User({ id: 987654, bot: true })) {
+function clientFor(getMe = async () => new sdk.Api.User({ id: 987654, bot: false })) {
   const client = new sdk.TelegramClient(new sdk.sessions.StringSession(""), auth.apiId, auth.apiHash, {
     baseLogger: new sdk.Logger("none"), catchUp: false, channelGapBackfill: 0,
     connectionRetries: 0, requestRetries: 0, autoReconnect: false
   })
-  const calls = { starts: [], sends: [], destroyed: 0 }
+  const calls = { starts: [], connects: 0, sends: [], destroyed: 0 }
   client.start = async params => { calls.starts.push(params) }
+  client.connect = async () => { calls.connects++; return true }
+  client.isUserAuthorized = async () => true
   client.getMe = getMe
   client.sendMessage = async (peer, params) => {
     calls.sends.push({ peer, params })
@@ -33,17 +36,17 @@ const update = () => new sdk.Api.UpdateNewMessage({
   pts: 1, ptsCount: 1
 })
 
-test("verified bot receives real SDK updates and uses session-bound native send; interruption cleans up", async () => {
+test("verified user receives actual TL events and session-bound native sends; interruption cleans up", async () => {
   const { client, calls } = clientFor()
   let received, ready
   const transport = makeTeleprotoTransport(() => client)
-  const fiber = Effect.runFork(transport(auth, {
+  const fiber = Effect.runFork(transport(auth, profile, {
     ready: account => { ready = account },
     receive: (raw, send) => { received = { raw, send } }
   }))
   await waitFor(() => ready !== undefined)
-  assert.equal(ready, auth.botId)
-  assert.deepEqual(calls.starts, [{ botAuthToken: auth.token }])
+  assert.equal(ready, profile.accountId)
+  assert.equal(calls.connects, 1); assert.deepEqual(calls.starts, [])
   await client.updates.dispatch(update())
   await waitFor(() => received !== undefined)
   assert.equal(received.raw.className, "UpdateNewMessage")
@@ -69,24 +72,25 @@ test("passive listener authenticates but registers no message subscription", asy
   const names = [], on = client.updates.on.bind(client.updates)
   client.updates.on = (target, handler) => { names.push(target); return on(target, handler) }
   let ready
-  const fiber = Effect.runFork(makeTeleprotoTransport(() => client)(auth, { ready: account => { ready = account } }))
+  const fiber = Effect.runFork(makeTeleprotoTransport(() => client)(auth, profile, { ready: account => { ready = account } }))
   await waitFor(() => ready !== undefined)
   await client.updates.dispatch(update())
   await Effect.runPromise(Fiber.interrupt(fiber))
-  assert.equal(ready, auth.botId)
+  assert.equal(ready, profile.accountId)
   assert.deepEqual(names, ["connectionState"])
   assert.equal(calls.destroyed, 1)
 })
 
-test("failed authentication and mismatched account are sanitized and destroy the client", async t => {
+test("bots, deleted users, mismatched identities and revoked sessions fail sanitized and destroy", async t => {
   for (const [label, getMe] of [
     ["login failure", async () => { throw new Error("secret details and user data") }],
-    ["non-bot", async () => new sdk.Api.User({ id: 987654, bot: false })],
-    ["wrong bot", async () => new sdk.Api.User({ id: 987655, bot: true })]
+    ["bot account", async () => new sdk.Api.User({ id: 987654, bot: true })],
+    ["wrong human account", async () => new sdk.Api.User({ id: 987655, bot: false })],
+    ["deleted user", async () => new sdk.Api.User({ id: 987654, bot: false, deleted: true })]
   ]) await t.test(label, async () => {
     const { client, calls } = clientFor(getMe)
     let ready = false
-    const exit = await Effect.runPromiseExit(makeTeleprotoTransport(() => client)(auth, {
+    const exit = await Effect.runPromiseExit(makeTeleprotoTransport(() => client)(auth, profile, {
       ready: () => { ready = true }, receive: () => assert.fail("must not register before auth")
     }))
     assert.equal(Exit.isFailure(exit), true)
@@ -94,23 +98,28 @@ test("failed authentication and mismatched account are sanitized and destroy the
     assert.equal(calls.destroyed, 1)
     assert.equal(String(exit.cause).includes("secret details"), false)
   })
+  const { client, calls } = clientFor()
+  client.isUserAuthorized = async () => false
+  await assert.rejects(Effect.runPromise(makeTeleprotoTransport(() => client)(auth, profile, { ready: () => assert.fail("revoked session") })))
+  assert.equal(calls.destroyed, 1)
 })
 
-test("interrupted login cannot start a second RPC after the client is destroyed", async () => {
+test("interrupting the interactive login destroys client and never publishes an unverified profile", async () => {
   const started = Promise.withResolvers(), proceed = Promise.withResolvers()
-  let identities = 0
-  const { client, calls } = clientFor(async () => { identities++; return new sdk.Api.User({ id: 987654, bot: true }) })
+  const { client, calls } = clientFor()
   client.start = async () => { started.resolve(); await proceed.promise }
-  const task = Effect.runFork(makeTeleprotoTransport(() => client)(auth, { ready: () => assert.fail("not connected") }))
-  await started.promise; await Effect.runPromise(Fiber.interrupt(task)); proceed.resolve(); await tick()
-  assert.equal(identities, 0); assert.equal(calls.destroyed, 1)
+  client.session.save = () => "should-not-be-saved"
+  const task = Effect.runFork(loginTelegramAccount(auth, () => ({ phoneNumber: async () => "+15550001111", phoneCode: async () => "12345", onError: async () => false }), () => client))
+  await started.promise
+  await Effect.runPromise(Fiber.interrupt(task)); proceed.resolve(); await tick()
+  assert.equal(calls.destroyed, 1)
 })
 
 test("send failures and disconnects surface sanitized errors and clean up", async () => {
   const { client, calls } = clientFor()
   client.sendMessage = async () => { throw new Error("private message metadata") }
   let ready, received
-  const fiber = Effect.runFork(makeTeleprotoTransport(() => client)(auth, {
+  const fiber = Effect.runFork(makeTeleprotoTransport(() => client)(auth, profile, {
     ready: () => { ready = true }, receive: (raw, send) => { received = { raw, send } }
   }))
   await waitFor(() => ready)

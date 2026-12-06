@@ -6,7 +6,7 @@ import { jidNormalizedUser, type BaileysEventMap, type WAMessageKey } from "@whi
 import type { ChatMessage, HistoryPage, HistoryQuery } from "../../../core/bot.js"
 import { MAX_MESSAGES } from "../../../core/conversation/windows.js"
 import { isControlText } from "../../../core/message.js"
-import type { Socket } from "./socket.js"
+import type { Socket } from "./transport.js"
 import { participantTag, unlinkedTag } from "./messages.js"
 
 const PAGE_SIZE = 128

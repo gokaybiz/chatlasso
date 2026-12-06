@@ -1,6 +1,6 @@
 import { Effect } from "effect"
 import { createHash } from "node:crypto"
-import { DisconnectReason, generateMessageIDV2, isJidGroup, jidDecode, jidNormalizedUser, useMultiFileAuthState, type BaileysEventMap, type WAMessage } from "@whiskeysockets/baileys"
+import { DisconnectReason, isJidGroup, jidDecode, jidNormalizedUser, useMultiFileAuthState, type BaileysEventMap, type WAMessage } from "@whiskeysockets/baileys"
 import qrcode from "qrcode-terminal"
 import { chmod, mkdir } from "node:fs/promises"
 import { whatsAppProfile } from "./profile.js"
@@ -14,17 +14,11 @@ import { readPersona } from "../../../core/interaction/persona.js"
 import { HistoryStore, readHistory } from "./history.js"
 import { makeWhatsAppParser } from "./messages.js"
 export { makeWhatsAppParser } from "./messages.js"
-import { connect, type Socket } from "./socket.js"
+import { connect, type Socket } from "./transport.js"
+import { pairingPhone, requireAllowedGroups, type WhatsAppOptions } from "./config.js"
+import { makeWhatsAppReply } from "./delivery.js"
 
-export interface WhatsAppOptions {
-  readonly stateDir?: string
-  /** Optional public handle. Validated if supplied; not part of the outgoing reply prefix. */
-  readonly botName?: string
-  /** Exact WhatsApp group IDs. Direct chats are not supported. */
-  readonly allowedChats?: readonly string[]
-  /** Optional alternative to a QR; international digits without '+' or separators. */
-  readonly pairingPhone?: string
-}
+export type { WhatsAppOptions } from "./config.js"
 interface Runtime {
   readonly connect: typeof connect
   readonly auth: typeof useMultiFileAuthState
@@ -99,15 +93,8 @@ export function makeWhatsAppDriver(options: WhatsAppOptions = {}, overrides: Par
   async function listen(mode: Mode, emit: (message: ChatMessage) => void, signal: AbortSignal, onConnected?: () => void, isTrackedReply?: (chatId: string, threadId: string, nativeParentId: string) => boolean, isNameAddress?: (text: string) => boolean): Promise<Chats> {
     let chats: Chats = []
     const setup = mode === "setup"
-    const phone = setup ? options.pairingPhone : undefined
-    if (phone !== undefined && !/^[1-9]\d{6,14}$/.test(phone)) throw new Error("Pairing requires setup and an international phone number (digits only)")
-    if (mode === "start" || mode === "listen-only") {
-      // Reject stale untyped callers rather than treating a wildcard request as consent.
-      if ("allowAllChats" in options && options.allowAllChats) throw new Error("Wildcard access is not supported. Configure exact group IDs in WHATSAPP_ALLOWED_CHATS.")
-      if (!allowed.size || [...allowed].some(id => !isJidGroup(id))) {
-        throw new Error("WHATSAPP_ALLOWED_CHATS must contain only explicit WhatsApp group IDs (@g.us).")
-      }
-    }
+    const phone = setup ? pairingPhone(options.pairingPhone) : undefined
+    if (mode === "start" || mode === "listen-only") requireAllowedGroups(options, allowed)
     await mkdir(accountDir, { recursive: true, mode: 0o700 })
     await chmod(accountDir, 0o700)
     await mkdir(authDir, { recursive: true, mode: 0o700 })
@@ -259,15 +246,6 @@ export function makeWhatsAppDriver(options: WhatsAppOptions = {}, overrides: Par
       const namespace = `whatsapp:${memoryDigest("namespace", live.accountId)}`
       return { namespace, author: memoryDigest("author", live.accountId, authorJid) }
     },
-    reply: (request, text, onNativeId) => Effect.tryPromise({
-      try: async () => {
-        const { raw, live } = receipt(request)
-        const messageId = generateMessageIDV2(live.socket.user?.id)
-        // Reserve before send: an echo can beat its acknowledgement, or the acknowledgement can be lost.
-        if (live.store.reserveId(request.chatId, messageId, Date.now()) === undefined) throw new Error("WhatsApp reply ID reservation failed")
-        onNativeId?.(messageId)
-        await live.socket.sendMessage(request.chatId, { text: `🤖 ${attribution.outgoing(request.chatId, text)}`, linkPreview: null }, { quoted: raw, messageId })
-      }, catch: () => new Error("WhatsApp reply unavailable")
-    })
+    reply: makeWhatsAppReply(receipt, attribution)
   }
 }

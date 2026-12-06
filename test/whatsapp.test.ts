@@ -19,7 +19,7 @@ import { WhatsAppAttribution } from "../src/adapters/msgplatforms/whatsapp/attri
 import { activityReport } from "../src/core/evidence/activity.js"
 import { makeWhatsAppParser, participantTag } from "../src/adapters/msgplatforms/whatsapp/messages.js"
 import { HistoryStore, readHistory } from "../src/adapters/msgplatforms/whatsapp/history.js"
-import type { Socket } from "../src/adapters/msgplatforms/whatsapp/socket.js"
+import type { Socket } from "../src/adapters/msgplatforms/whatsapp/transport.js"
 
 const me = { id: "1111:4@s.whatsapp.net", lid: "9999:4@lid", name: "Fixture bot" }
 const parseLive = makeWhatsAppParser(me, false), parseHistorical = makeWhatsAppParser(me, true)

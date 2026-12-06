@@ -1,12 +1,16 @@
 import { Effect } from "effect"
 import type { ChatMessage } from "../../../core/message.js"
 import { groupId, messageId, threadOf } from "./messages.js"
-import type { NativeMessage, Send } from "./native.js"
+import type { NativeMessage, Send, SendParams } from "./native.js"
 
-/** Telegram won't split long sends. Preserve every UTF-16 unit without dividing a surrogate pair. */
+const marker = "🤖 "
+const limit = 4096
+
+/** Telegram counts UTF-16 code units; keep the robot marker on every part and never divide a surrogate pair. */
 function* chunks(text: string) {
+  const bodyLimit = limit - marker.length
   for (let start = 0; start < text.length;) {
-    let end = Math.min(start + 4096, text.length)
+    let end = Math.min(start + bodyLimit, text.length)
     if (end < text.length && /[\uD800-\uDBFF]/u.test(text[end - 1]!) && /[\uDC00-\uDFFF]/u.test(text[end]!)) end--
     yield text.slice(start, end)
     start = end
@@ -17,12 +21,17 @@ function* chunks(text: string) {
 export const sendReply = (native: NativeMessage, send: Send, text: string, target: ChatMessage, onId?: (id: string) => void) =>
   Effect.gen(function*() {
     const peer = native.peerId, chat = groupId(peer)
-    if (!peer || !chat || chat !== target.chatId || String(native.id) !== target.id || !text.trim())
+    if (!peer || !chat || chat !== target.chatId || String(native.id) !== target.id ||
+        threadOf(chat, native.replyTo)?.threadId !== target.threadId || native.message !== target.text || !text.trim())
       return yield* Effect.fail(new Error("Invalid Telegram reply target or body."))
-    const top = target.threadId.startsWith("topic:") ? Number(target.threadId.slice(6)) : undefined
+    const topic = target.threadId.startsWith("topic:") ? Number(target.threadId.slice(6)) : undefined
+    // A root reply is already in its topic; topMsgId is only needed for a non-root topic reply.
+    const top = topic !== undefined && topic !== native.id ? topic : undefined
+    const quote = originalQuote(native)
     let id: number | undefined
-    for (const message of chunks(text)) {
-      const sent = yield* Effect.tryPromise({ try: () => send(peer, { message, replyTo: native.id, ...(top === undefined ? {} : { topMsgId: top }),
+    for (const part of chunks(text)) {
+      const sent = yield* Effect.tryPromise({ try: () => send(peer, { message: marker + part, replyTo: native.id,
+        ...(top === undefined ? {} : { topMsgId: top }), ...quote,
         formattingEntities: [], linkPreview: false }), catch: () => new Error("Telegram reply delivery failed.") })
       // UpdateShortSentMessage can omit the header. If the server does return one, it must agree with the RPC target.
       const branch = sent?.replyTo && threadOf(chat, sent.replyTo)
@@ -33,3 +42,29 @@ export const sendReply = (native: NativeMessage, send: Send, text: string, targe
     }
     if (id !== undefined) onId?.(String(id))
   })
+
+// Telegram matches quoted text AND these formatting entities against the original.
+const quoteStyles = new Set(["MessageEntityBold", "MessageEntityItalic", "MessageEntityUnderline", "MessageEntityStrike",
+  "MessageEntitySpoiler", "MessageEntityCustomEmoji", "MessageEntityFormattedDate"])
+
+function originalQuote(native: NativeMessage): Pick<SendParams, "quoteText" | "quoteOffset" | "quoteEntities"> {
+  const source = native.message
+  if (!source) return {}
+  let bytes = 0, end = 0
+  for (const ch of source) {
+    const size = Buffer.byteLength(ch, "utf8")
+    if (bytes + size > 1024) break
+    bytes += size; end += ch.length
+  }
+  const styles = native.entities?.filter(e => quoteStyles.has(e.className)) ?? []
+  // Never send a clipped custom emoji, re-create styling, or change SDK objects. Shorten the prefix
+  // if it bisects a range; if no exact styled prefix fits, replyTo still gives a native preview.
+  for (const e of [...styles].sort((a, b) => b.offset - a.offset)) {
+    if (!Number.isSafeInteger(e.offset) || e.offset < 0 || !Number.isSafeInteger(e.length) || e.length <= 0 ||
+        e.offset + e.length > source.length) return {}
+    if (e.offset < end && e.offset + e.length > end) end = e.offset
+  }
+  if (!end) return {}
+  const quoteEntities = styles.filter(e => e.offset < end)
+  return { quoteText: source.slice(0, end), quoteOffset: 0, ...(quoteEntities.length ? { quoteEntities } : {}) }
+}

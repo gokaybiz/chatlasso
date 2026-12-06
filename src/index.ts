@@ -9,8 +9,8 @@ import { MAX_RATE_LIMIT, type RateLimitOptions } from "./core/runtime/rate-limit
 
 const help = `ChatLasso — default driver: WhatsApp (Baileys)
   npm start -- --session-info  show the WhatsApp session path and credential-file presence (offline)
-  npm start -- --setup    link once in a private terminal; exits after a successful connection
-  npm start -- --list-chats  show linked group names and IDs privately, without reading chat history
+  npm start -- --setup    authenticate the selected messaging account in a private terminal
+  npm start -- --list-chats  show available group names and IDs privately; this does not authorize them
   npm start               use the saved account (.env is loaded by npm start)
   CHAT_LISTEN_ONLY=1 npm start  connect without archiving, summarizing, or posting messages
   npm run demo            exercise a sample feed without credentials

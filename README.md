@@ -47,6 +47,16 @@ The npm package is now `chat-lasso`. When upgrading from `chat-summarizer`, chan
 
 A public name and a provider with `planIntent` are required for an active listener. Missing either stops startup, rather than enabling a different interface. The name is case-insensitive, starts with an ASCII letter, and may contain letters, digits and underscores (up to 32 characters). `MOOD` is optional: `diplomatic`, `friendly`, `playful`, `quirky`, `cynical` or `direct`. It changes prose, not evidence requirements. WhatsApp replies start with `🤖 `, not the bot’s name. The adapter reserves outgoing message IDs before sending to suppress echoes, including after a restart; the emoji is only for readers.
 
+## Configure Telegram
+
+Telegram uses **one user account** for setup, group discovery, listening and replies. Select `./dist/adapters/msgplatforms/telegram/index.js` with `CHAT_DRIVER_MODULE` and set your Telegram application’s `TELEGRAM_API_ID` and `TELEGRAM_API_HASH`. In a private terminal:
+
+1. Run `npm start -- --setup`. Enter your phone number and login code when prompted; Telegram may also require your 2FA password or email verification. Keep the saved session private: it grants access to your account.
+2. Run `npm start -- --list-chats` using the same profile. Copy the intended group IDs into `TELEGRAM_ALLOWED_GROUPS`, with the exact consenting user IDs for each. Listing a group does **not** authorize it.
+3. Set `AI_BOT_NAME` and start the listener. It replies from that same account with `🤖 ` and a native quote of the incoming message. DMs are not enabled by signing in.
+
+See the [Telegram setup and privacy notes](src/adapters/msgplatforms/telegram/README.md) before connecting a live account.
+
 ## Usage limits
 
 Each sender can start **20 bot requests per rolling five minutes**. The first excess request gets a local wait notice if it is still relevant; excess requests never reach the model. Repeated attempts stay silent, even when individual slots reopen. A new burst can trigger another notice only after five minutes without an over-limit attempt. This does not delay recovery: each accepted message frees one slot five minutes later. Bare-handle help is free. An accepted summary or answer can finish all its normal steps: there is no shared usage quota, mid-job cutoff or permanent ban.

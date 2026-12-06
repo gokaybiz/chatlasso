@@ -1,29 +1,52 @@
 import type { Effect } from "effect"
 import type { Credentials } from "./config.js"
+import type { TelegramProfile } from "./profile.js"
+import type { UserAuthParams } from "teleproto/client/methods/auth.js"
 
 // The small part of teleproto 1.236.0 used at the optional SDK boundary. TL longs are big-integer values.
 export interface Peer { readonly className: string; readonly userId?: unknown; readonly chatId?: unknown; readonly channelId?: unknown }
 export interface Entity {
-  readonly className: string; readonly id?: unknown; readonly bot?: boolean; readonly megagroup?: boolean; readonly broadcast?: boolean
-  readonly firstName?: string; readonly lastName?: string
+  readonly className: string; readonly id?: unknown; readonly bot?: boolean; readonly deleted?: boolean; readonly megagroup?: boolean; readonly broadcast?: boolean
+  readonly firstName?: string; readonly lastName?: string; readonly title?: string; readonly left?: boolean; readonly deactivated?: boolean
 }
+export interface Dialog { readonly entity?: Entity; readonly isGroup?: boolean }
 export interface ReplyHeader {
   readonly className: string; readonly forumTopic?: boolean; readonly replyToMsgId?: number; readonly replyToTopId?: number
   readonly replyToPeerId?: Peer; readonly replyToScheduled?: boolean
 }
+/** Structural view of an SDK message entity. Keep the actual TL instance when quoting its original range. */
+export interface MessageEntity { readonly className: string; readonly offset: number; readonly length: number }
 export interface NativeMessage {
   readonly className: string; readonly id: number; readonly date: number; readonly message?: string
   readonly peerId?: Peer; readonly fromId?: Peer; readonly sender?: Entity; readonly chat?: Entity
   readonly replyTo?: ReplyHeader; readonly post?: boolean; readonly out?: boolean; readonly fwdFrom?: unknown; readonly viaBotId?: unknown
-  readonly noforwards?: boolean; readonly ttlPeriod?: number
+  readonly noforwards?: boolean; readonly ttlPeriod?: number; readonly entities?: readonly MessageEntity[]
 }
 export interface RawUpdate { readonly className: string; readonly missed?: boolean; readonly message?: NativeMessage }
-export interface SendParams { readonly message: string; readonly replyTo: number; readonly topMsgId?: number; readonly formattingEntities: []; readonly linkPreview: false }
+export interface SendParams {
+  readonly message: string; readonly replyTo: number; readonly topMsgId?: number
+  readonly quoteText?: string; readonly quoteOffset?: 0; readonly quoteEntities?: readonly MessageEntity[]
+  readonly formattingEntities: []; readonly linkPreview: false
+}
 export type Send = (peer: Peer, params: SendParams) => Promise<NativeMessage | undefined>
+export interface TelegramClient {
+  start(params: UserAuthParams): Promise<void>
+  connect(): Promise<boolean>
+  isUserAuthorized(): Promise<boolean>
+  getMe(): Promise<Entity>
+  iterDialogs(params: { ignoreMigrated: true }): AsyncIterable<Dialog>
+  readonly session: { save(): string }
+  readonly sendMessage: Send
+  destroy(): Promise<void>
+  updates: {
+    on(names: ["newMessage", "newChannelMessage"], handler: (update: RawUpdate) => void): () => void
+    on(name: "connectionState", handler: (update: { readonly state: number }) => void): () => void
+  }
+}
 export interface Handlers {
-  /** Only after bot login and matching getMe().id. */
+  /** Only after real user login and matching getMe().id. */
   readonly ready: (account: string) => void
   /** Absent in passive mode: don't even register a message callback. */
   readonly receive?: (update: RawUpdate, send: Send) => void
 }
-export type ServeTelegram = (auth: Credentials, handlers: Handlers) => Effect.Effect<void, Error>
+export type ServeTelegram = (auth: Credentials, profile: TelegramProfile, handlers: Handlers) => Effect.Effect<void, Error>

@@ -2,10 +2,11 @@
 import assert from "node:assert/strict"
 import { createRequire } from "node:module"
 import { mkdtemp, rm } from "node:fs/promises"
+import { chmodSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { setImmediate as tick } from "node:timers/promises"
-import { test } from "node:test"
+import { after, test } from "node:test"
 import { pathToFileURL } from "node:url"
 
 // Use the SDK and Effect runtime from the installation under test, not a second copy from the checkout.
@@ -17,21 +18,27 @@ const { Api, TelegramClient, Logger, sessions, utils } = require("teleproto")
 const load = path => import(new URL(`${path}.${compiled ? "js" : "ts"}`, base))
 const { runBot } = await load("core/bot")
 const { makeTelegramDriver } = await load("adapters/msgplatforms/telegram/index")
-const { makeTeleprotoTransport } = await load("adapters/msgplatforms/telegram/teleproto")
+const { makeTeleprotoTransport } = await load("adapters/msgplatforms/telegram/transport")
 const { sendReply } = await load("adapters/msgplatforms/telegram/delivery")
-const { allowedGroups } = await load("adapters/msgplatforms/telegram/config")
+const { allowedGroups, credentials } = await load("adapters/msgplatforms/telegram/config")
 const peer = new Api.PeerChannel({ channelId: 6100n }), small = new Api.PeerChat({ chatId: 6100n })
 const user = id => new Api.PeerUser({ userId: BigInt(id) })
-const token = "801:" + "x".repeat(32)
-const env = { TELEGRAM_API_ID: "77", TELEGRAM_API_HASH: "f".repeat(32), TELEGRAM_BOT_TOKEN: token,
-  TELEGRAM_ALLOWED_GROUPS: JSON.stringify({ "supergroup:6100": ["711", "712"], "chat:6100": ["711", "712"] }) }
+const stateDirs = new Set()
+const envFor = stateDir => ({ TELEGRAM_API_ID: "77", TELEGRAM_API_HASH: "f".repeat(32), CHAT_SUMMARIZER_STATE_DIR: stateDir,
+  TELEGRAM_ALLOWED_GROUPS: JSON.stringify({ "supergroup:6100": ["711", "712"], "chat:6100": ["711", "712"] }) })
+after(async () => { await Promise.all([...stateDirs].map(dir => rm(dir, { recursive: true, force: true }))) })
 const topic = (root, parent = root, extra = {}) => new Api.MessageReplyHeader({ forumTopic: true, replyToMsgId: parent, ...(parent !== root && { replyToTopId: root }), ...extra })
 
 function wire() {
+  const stateDir = mkdtempSync(join(tmpdir(), "chat-lasso-telegram-test-")); stateDirs.add(stateDir)
+  const profileDir = join(stateDir, "telegram-account-default"); mkdirSync(profileDir, { mode: 0o700 }); chmodSync(profileDir, 0o700)
+  writeFileSync(join(profileDir, "session.json"), JSON.stringify({ accountId: "801", session: "fixture-session" }), { mode: 0o600 })
+  const env = envFor(stateDir)
   const client = new TelegramClient(new sessions.StringSession(""), 77, env.TELEGRAM_API_HASH, { baseLogger: new Logger("none"), catchUp: false })
-  const me = new Api.User({ id: 801n, bot: true, firstName: "Fixture" }), sent = []
+  const me = new Api.User({ id: 801n, bot: false, firstName: "Fixture" }), sent = []
   const attached = Promise.withResolvers()
-  client.start = async params => { assert.equal(params.botAuthToken, token) }
+  client.connect = async () => true
+  client.isUserAuthorized = async () => true
   client.getMe = async () => me
   const on = client.updates.on.bind(client.updates)
   client.updates.on = (...args) => { const off = on(...args); attached.resolve(); return off }
@@ -84,7 +91,7 @@ test("real SDK dispatch → admission → host-only scope → anchored observed 
     await w.push(21, "@Kordon /run"); await w.push(22, "@Gokai talk", { header: topic(8) }) // public name is configurable
     await w.push(22, "@Kordon talk", { header: topic(11, 900, { replyToPeerId: small }) })
     await w.push(23, "@KoRdOn talk")
-    const standalone = await sent(w, 1); assert.equal(standalone.params.message, "Twenty."); assert.equal(standalone.params.replyTo, 23)
+    const standalone = await sent(w, 1); assert.equal(standalone.params.message, "🤖 Twenty."); assert.equal(standalone.params.replyTo, 23)
     assert.equal(reads.length, 0); assert.deepEqual(plans, ["talk"])
     await w.push(24, "Other topic.", { header: topic(8) }); await w.push(25, "Other room.", { to: small, header: null })
     await w.push(27, "Bring the scores."); await w.push(28, "Rehearse on Sunday.")
@@ -99,7 +106,8 @@ test("real SDK dispatch → admission → host-only scope → anchored observed 
     assert.deepEqual(transcripts[0].map(r => r.text), ["Bring the scores.", "Rehearse on Sunday."])
     assert(!JSON.stringify(transcripts[0]).includes("supergroup:")); assert.equal(transcripts[0][0].speaker, "Ari")
     assert.equal(answer.params.replyTo, 502); assert.equal(answer.params.topMsgId, 7); assert.equal(answer.params.linkPreview, false)
-    assert.deepEqual(answer.params.formattingEntities, []); assert.match(answer.params.message, /^The room agreed to rehearse\./)
+    assert.deepEqual(answer.params.formattingEntities, []); assert.match(answer.params.message, /^🤖 The room agreed to rehearse\./)
+    assert.equal(answer.params.quoteText, "2"); assert.equal(answer.params.quoteOffset, 0)
   })
 })
 
@@ -108,7 +116,7 @@ test("receipt identity is native, not a label; time bounds are exclusive and for
   await using(w, w.driver.run(m => seen.push(m)), async () => {
     await w.push(40, "First.", { date: 500 }); await w.push(41, "Second.", { date: 501, author: 712 }); await w.push(42, "Cutoff.", { date: 502 }); await w.push(43, "request", { date: 504 })
     const [a, b,, root] = seen; assert.equal(a.speaker, b.speaker); assert.notEqual(a.speakerKey, b.speakerKey)
-    assert.deepEqual(w.driver.memoryIdentity(a), { namespace: "telegram:bot:801", author: "user:711" }); assert.notDeepEqual(w.driver.memoryIdentity(a), w.driver.memoryIdentity(b))
+    assert.deepEqual(w.driver.memoryIdentity(a), { namespace: "telegram:user:801", author: "user:711" }); assert.notDeepEqual(w.driver.memoryIdentity(a), w.driver.memoryIdentity(b))
     assert.equal(w.driver.memoryIdentity({ ...a }), undefined)
     const page = await Effect.runPromise(w.driver.history(root, { limit: 1, since: 500000, until: 502000 }))
     assert.deepEqual(page.messages.map(m => m.id), ["41"]); assert.equal(page.complete, false)
@@ -122,7 +130,7 @@ test("one authenticated sender spends the same allowance across rooms, another s
   await using(w, runBot(w.driver, provider, { botName: "Kordon", defaultLanguage: "en", rateLimit: { userRequests: 1 } }), async () => {
     await w.push(40, "@Kordon hi"); await sent(w, 1)
     await w.push(41, "@Kordon hi", { to: small, header: null }); assert.match((await sent(w, 2)).params.message, /limit/u)
-    await w.push(42, "@Kordon hi", { header: topic(8) }); await w.push(43, "@Kordon hi", { author: 712 }); assert.equal((await sent(w, 3)).params.message, "Hi.")
+    await w.push(42, "@Kordon hi", { header: topic(8) }); await w.push(43, "@Kordon hi", { author: 712 }); assert.equal((await sent(w, 3)).params.message, "🤖 Hi.")
     assert.deepEqual(plans, ["hi", "hi"])
   })
 })
@@ -130,7 +138,7 @@ test("one authenticated sender spends the same allowance across rooms, another s
 test("explicit notes use the actual account, room, topic and author, even when two users have the same display name", { timeout: 8000 }, async () => {
   const { makeSqliteMemory } = await load("adapters/storage/sqlite-memory")
   const dir = await mkdtemp(join(tmpdir(), "chat-lasso-notes-")), memory = makeSqliteMemory(dir), w = wire()
-  const note = "red kite", scope = { namespace: "telegram:bot:801", chatId: "supergroup:6100", threadId: "topic:7" }
+  const note = "red kite", scope = { namespace: "telegram:user:801", chatId: "supergroup:6100", threadId: "topic:7" }
   const plans = { "please remember red kite": "remember", "please forget red kite": "forget", "which note did we save?": "recall" }
   const provider = { summarize: () => Effect.die("unexpected summary"), planIntent: text => Effect.succeed({ kind: plans[text], window: null, text: plans[text] === "recall" ? null : note }), pickMemories: () => Effect.succeed([1]) }
   try { await using(w, runBot(w.driver, provider, { botName: "Kordon", memory }), async () => {
@@ -138,23 +146,88 @@ test("explicit notes use the actual account, room, topic and author, even when t
     await w.push(61, "@Kordon please forget red kite", { author: 712 }); await sent(w, 2)
     assert.deepEqual(await Effect.runPromise(memory.list(scope)), [note])
     await w.push(62, "@Kordon which note did we save?", { header: topic(8) }); assert(!((await sent(w, 3)).params.message.includes(note)))
-    await w.push(63, "@Kordon which note did we save?", { author: 712 }); assert.equal((await sent(w, 4)).params.message, "• red kite")
+    await w.push(63, "@Kordon which note did we save?", { author: 712 }); assert.equal((await sent(w, 4)).params.message, "🤖 • red kite")
     await w.push(64, "@Kordon please forget red kite"); await sent(w, 5)
     assert.deepEqual(await Effect.runPromise(memory.list(scope)), [])
   }) } finally { await rm(dir, { recursive: true, force: true }) }
 })
 
 test("chunked native send preserves all text and publishes only the last confirmed ID; a failed/wrong-room send cannot register it", async () => {
-  const original = new Api.Message({ id: 88, date: 800, peerId: peer }), target = { chatId: "supergroup:6100", threadId: "topic:7", id: "88" }
+  const original = new Api.Message({ id: 88, date: 800, peerId: peer, replyTo: topic(7), message: "question" })
+  const target = { chatId: "supergroup:6100", threadId: "topic:7", id: "88", text: "question" }
   const text = "a".repeat(4095) + "🧶" + "b".repeat(20), parts = [], ids = []
   await Effect.runPromise(sendReply(original, async (p, params) => { assert.equal(p, peer); parts.push(params.message); return new Api.Message({ id: 100 + parts.length, peerId: p, date: 804, out: true }) }, text, target, id => ids.push(id)))
-  assert.equal(parts.join(""), text); assert(parts.every(p => p.length <= 4096 && p.isWellFormed())); assert.deepEqual(ids, ["102"])
+  assert.equal(parts.map(p => { assert(p.startsWith("🤖 ")); return p.slice(3) }).join(""), text); assert(parts.every(p => p.length <= 4096 && p.isWellFormed())); assert.deepEqual(ids, ["102"])
   for (const fail of [async () => { throw Error("native details") }, async () => new Api.Message({ id: 103, peerId: small, date: 804 }),
     async () => new Api.Message({ id: 103, peerId: peer, replyTo: topic(9, 88), date: 804, out: true })]) {
     await assert.rejects(Effect.runPromise(sendReply(original, fail, "text", target, id => ids.push(id))))
   } assert.deepEqual(ids, ["102"])
 })
 
-test("wildcards, positive DM keys, unbounded authors and unsafe IDs do not authorize a listener", () => {
-  for (const invalid of [undefined, "{}", '{"*": ["711"]}', '{"711": ["711"]}', '{"chat:1": ["*"]}', '{"chat:1": []}', '{"chat:1": [711]}', '{"chat:1": ["9999999999999999999"]}']) assert.throws(() => allowedGroups(invalid), /TELEGRAM_ALLOWED_GROUPS/)
+test("phone setup persists one verified user session; a new driver reopens it for metadata-only group listing", async () => {
+  const stateDir = mkdtempSync(join(tmpdir(), "chat-lasso-telegram-setup-")); stateDirs.add(stateDir)
+  const env = envFor(stateDir), calls = []; let lastClient
+  const prompts = {
+    phoneNumber: async () => "+15550001111", phoneCode: async fromApp => { calls.push(["code", fromApp]); return "12345" },
+    password: async hint => { calls.push(["password", hint]); return "private password" },
+    emailAddress: async () => "private@example.test", emailVerification: async () => "67890", onError: async () => false
+  }
+  const clientFor = (_auth, session) => {
+    calls.push(["session", session])
+    const client = new TelegramClient(new sessions.StringSession(""), 77, env.TELEGRAM_API_HASH, { baseLogger: new Logger("none") })
+    client.start = async params => { await params.phoneNumber(); await params.phoneCode(true); await params.password("hint"); await params.emailAddress(); await params.emailVerification({}); }
+    client.getMe = async () => new Api.User({ id: 801n, bot: false, firstName: "Fixture" })
+    client.connect = async () => true; client.isUserAuthorized = async () => true
+    client.session.save = () => "persisted-user-session"
+    const registered = [], originalOn = client.updates.on.bind(client.updates)
+    client.updates.on = (target, handler) => { registered.push(target); return originalOn(target, handler) }
+    client.iterDialogs = async function* () {
+      yield { entity: new Api.Chat({ id: 64n, title: "Alpha", left: false }) }
+      yield { entity: new Api.Channel({ id: 64n, title: "Beta", megagroup: true, broadcast: false, left: false }) }
+      yield { entity: new Api.Channel({ id: 65n, title: "News", megagroup: false, broadcast: true }) }
+      yield { entity: new Api.ChatForbidden({ id: 66n, title: "Forbidden" }) }
+      yield { entity: new Api.User({ id: 712n, firstName: "Direct" }) }
+      yield { message: { message: "PRIVATE BODY" }, entity: new Api.Chat({ id: 67n, title: "Left", left: true }) }
+    }
+    client.destroy = async () => {}
+    client.registered = registered
+    lastClient = client
+    return client
+  }
+  const setupDriver = makeTelegramDriver(env, undefined, clientFor, () => prompts)
+  await Effect.runPromise(setupDriver.setup)
+  const profilePath = join(stateDir, "telegram-account-default", "session.json")
+  const { stat, readFile } = await import("node:fs/promises")
+  assert.equal((await stat(profilePath)).mode & 0o777, 0o600)
+  const saved = JSON.parse(await readFile(profilePath, "utf8")); assert.deepEqual(saved, { accountId: "801", session: "persisted-user-session" })
+  const before = calls.length
+  const reopened = makeTelegramDriver(env, undefined, clientFor, () => assert.fail("must not prompt again"))
+  assert.deepEqual(await Effect.runPromise(reopened.listChats), [{ id: "chat:64", name: "Alpha" }, { id: "supergroup:64", name: "Beta" }])
+  assert.deepEqual(calls.slice(before), [["session", "persisted-user-session"]])
+  assert.equal(JSON.stringify(calls).includes("private password"), false)
+  const activeCalls = calls.length, activeDriver = makeTelegramDriver(env, undefined, clientFor)
+  const stop = new AbortController(), live = Effect.runPromise(activeDriver.run(() => {}), { signal: stop.signal })
+  for (let i = 0; i < 100 && !calls.slice(activeCalls).some(call => call[0] === "session"); i++) await tick()
+  await new Promise(resolve => setTimeout(resolve, 5))
+  stop.abort(); await assert.rejects(live)
+  assert.deepEqual(calls.slice(activeCalls), [["session", "persisted-user-session"]])
+  assert.deepEqual(lastClient.registered, ["connectionState", ["newMessage", "newChannelMessage"]])
+  const denied = makeTelegramDriver({ ...env, TELEGRAM_ALLOWED_GROUPS: "{}" }, () => Effect.die("connected despite no grants"))
+  await assert.rejects(Effect.runPromise(denied.run(() => {})), /TELEGRAM_ALLOWED_GROUPS/u)
+  const missing = makeTelegramDriver({ ...env, CHAT_SUMMARIZER_STATE_DIR: join(stateDir, "missing") }, undefined, clientFor)
+  await assert.rejects(Effect.runPromise(missing.listChats), /--setup/u)
+  const badDir = mkdtempSync(join(tmpdir(), "chat-lasso-telegram-rejected-")); stateDirs.add(badDir)
+  const rejected = makeTelegramDriver(envFor(badDir), undefined, (api, session) => {
+    const client = clientFor(api, session); client.getMe = async () => new Api.User({ id: 801n, bot: true }); return client
+  }, () => prompts)
+  await assert.rejects(Effect.runPromise(rejected.setup), /authentication failed/u)
+  await assert.rejects(readFile(join(badDir, "telegram-account-default", "session.json")), { code: "ENOENT" })
+})
+
+test("only valid app credentials and exact nonempty group/author grants are accepted", async () => {
+  assert.deepEqual(await Effect.runPromise(credentials({ TELEGRAM_API_ID: "77", TELEGRAM_API_HASH: "f".repeat(32), TELEGRAM_BOT_TOKEN: "ignored" })), { apiId: 77, apiHash: "f".repeat(32) })
+  for (const invalid of [{ TELEGRAM_API_ID: "0", TELEGRAM_API_HASH: "f".repeat(32) }, { TELEGRAM_API_ID: "2147483648", TELEGRAM_API_HASH: "f".repeat(32) }, { TELEGRAM_API_ID: "77", TELEGRAM_API_HASH: "secret" }])
+    await assert.rejects(Effect.runPromise(credentials(invalid)), /TELEGRAM_API_ID/)
+  for (const invalid of [undefined, "{}", '{"*": ["711"]}', '{"711": ["711"]}', '{"chat:1": ["*"]}', '{"chat:1": []}', '{"chat:1": [711]}', '{"chat:1": ["9999999999999999999"]}'])
+    await assert.rejects(Effect.runPromise(allowedGroups(invalid)), /TELEGRAM_ALLOWED_GROUPS/)
 })
