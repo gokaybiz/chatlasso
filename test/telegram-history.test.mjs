@@ -56,6 +56,9 @@ async function fixture(mode, root) {
     assert(wire.includes(req.peer.getBytes())); assert(wire.includes(req.fromId.getBytes()))
     const author = Number(req.fromId.userId)
     traces.push([req.peer.className, String(req.peer.channelId ?? req.peer.userId), author, req.topMsgId ?? null, req.offsetId, req.limit, req.maxDate])
+    if (mode === "unavailable") throw Error("offline remote unavailable")
+    if (mode === "dm-wire") return new Api.messages.Messages({ users: actors, chats: [], topics: [], messages: [
+      native(9,"Earlier direct original.",{peerId:dm,fromId:undefined,replyTo:undefined,date:99})] })
     if (mode === "mismatch") activeAccount = 802
     if (mode === "interrupt") { gate.resolve(); await release.promise }
     return new Api.messages.Messages({ users: actors, chats: [forum], topics: [],
@@ -92,6 +95,9 @@ async function fixture(mode, root) {
       await push(native(20,"@Kordon recap 2")); await push(native(1021,"2",{replyTo:header(7,1020)}))
       await push(native(1022,"@Kordon recap 2")); await until(1)
       await push(native(1023,"@Kordon recap 3")); await until(2)
+    } else if (mode === "dm-wire" || mode === "unavailable") {
+      const opts = mode === "dm-wire" ? {peerId:dm,fromId:undefined,replyTo:undefined} : {replyTo:undefined}
+      await push(native(14,"Local original.",opts)); await push(native(60,"@Kordon recap 2",opts)); await until(1)
     } else if (mode === "wire") {
       await push(native(60,"@Kordon recap 3",{date:101})); await until(1)
       const calendar = await Effect.runPromise(driver.history(requests.get("60"),{since:99000,until:100000,limit:4}))
@@ -139,6 +145,13 @@ if (process.argv[2] === "--history-fixture") {
     assert.deepEqual(r.traces.slice(0,2).map(p=>p.slice(0,6)),[["InputPeerChannel","6100",711,7,60,3],["InputPeerChannel","6100",712,7,60,3]])
     assert(r.traces.some(p=>p[4]===57)); assert(r.traces.some(p=>p[6]===100)); assert(r.traces.length<12)
     assert(r.traces.every(p=>p[0]==="InputPeerChannel"&&p[1]==="6100"&&[711,712].includes(p[2])&&p[3]===7&&p[4]<=60&&p[5]<=4))
+  })
+  test("private backfill is one exact peer+author; unavailable forum-General searches retain only locally known originals",async t=>{
+    const dm=await run(await profile(t),"dm-wire"), partial=await run(await profile(t),"unavailable")
+    assert.deepEqual(dm.traces,[["InputPeerUser","711",711,null,60,2,0]])
+    assert.deepEqual(dm.pages,[{ids:["9","14"],complete:false}]); assert.deepEqual(dm.sends[0].slice(0,4),["711",null,60,"@Kordon recap 2"])
+    assert.deepEqual(partial.pages,[{ids:["14"],complete:false}]); assert.deepEqual(partial.traces.map(p=>p.slice(0,4)),[
+      ["InputPeerChannel","6100",711,1],["InputPeerChannel","6100",712,1]])
   })
   test("losing the account or interrupting an in-flight Telegram read cannot archive its late result, plan a replay or deliver",async t=>{
     const {DatabaseSync}=await import("node:sqlite")

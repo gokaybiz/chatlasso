@@ -96,7 +96,8 @@ export async function readTelegramHistory(store: TelegramHistory, root: ChatMess
   const scope = AbortSignal.any([signal, reader.lifetime]), budget = AbortSignal.any([scope, AbortSignal.timeout(q.limit > 1000 ? 45_000 : 10_000)])
   // Visit authors in rounds from the same frozen cutoff, not just the first author who fills the count.
   const cursors = [...authors].map(author => ({ author, offset: Number(root.id), found: 0 }))
-  for (let pages = 0; cursors.length && pages < MAX_PAGES && !budget.aborted; pages++) {
+  const maxPages = Math.min(MAX_PAGES, (Math.ceil(q.limit / PAGE_SIZE) + 4) * cursors.length)
+  for (let pages = 0; cursors.length && pages < maxPages && !budget.aborted; pages++) {
     const cursor = cursors.shift()!, take = Math.min(PAGE_SIZE, q.limit - cursor.found)
     let rows: readonly NativeMessage[]
     try { rows = await whileActive(reader.page(cursor.author, cursor.offset, take, q.until, budget), budget) }
