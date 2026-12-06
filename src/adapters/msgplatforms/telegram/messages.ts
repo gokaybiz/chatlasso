@@ -40,10 +40,15 @@ export function directThreadOf(chat: string, id: number, header?: ReplyHeader) {
   return { threadId: chat, replyToId: String(header.replyToMsgId) }
 }
 
+/** A DM may omit fromId: in an incoming admitted DM the native other endpoint is the author. */
+export const peerAuthor = (m: NativeMessage) => authorId(m) ?? (!m.fromId ? userPeerId(m.peerId)?.slice(5) : undefined)
+export const speakerKey = (secret: Uint8Array, account: string, chat: string, author: string) =>
+  createHmac("sha256", secret).update(JSON.stringify([account, chat, author])).digest("hex")
+
 export function parseTelegram(update: RawUpdate, account: string, grants: Grants, secret: Uint8Array, directChats: ReadonlySet<string> = new Set()): UnifiedData | undefined {
   if (!(update.className === "UpdateNewMessage" || update.className === "UpdateNewChannelMessage") || update.missed !== false) return
   const m = update.message
-  if (m?.className !== "Message" || m.out || m.post || m.fwdFrom || m.viaBotId || m.noforwards || m.ttlPeriod ||
+  if (m?.className !== "Message" || m.out || m.post || m.fwdFrom || m.viaBotId || m.noforwards || m.ttlPeriod || m.editDate || m.fromScheduled ||
       !messageId(m.id) || !Number.isSafeInteger(m.date) || m.date < 0 || !Number.isSafeInteger(m.date * 1000)) return
   const chat = groupId(m.peerId), author = authorId(m)
   if (!chat) {
@@ -56,7 +61,7 @@ export function parseTelegram(update: RawUpdate, account: string, grants: Grants
     const thread = directThreadOf(`user:${peer}`, m.id, m.replyTo)
     if (!thread || typeof m.message !== "string" || !m.message.trim()) return
     const name = [m.sender?.firstName ?? m.chat?.firstName, m.sender?.lastName ?? m.chat?.lastName].filter(s => typeof s === "string").join(" ").replace(/[\p{C}\s]+/gu, " ").trim().slice(0, 100)
-    const key = createHmac("sha256", secret).update(JSON.stringify([account, `user:${peer}`, peer])).digest("hex")
+    const key = speakerKey(secret, account, `user:${peer}`, peer)
     return { chatId: `user:${peer}`, ...thread, id: String(m.id), sequence: m.id, timestamp: m.date * 1000,
       speakerName: name || null, speaker: name || "👤", speakerKey: key, senderHash: key.slice(0, 8), text: m.message,
       historical: false, fromSelf: false, isDirect: true, mentionsSelf: false }
@@ -70,7 +75,7 @@ export function parseTelegram(update: RawUpdate, account: string, grants: Grants
   const user = m.sender?.className === "User" && longId(m.sender.id) === author ? m.sender : undefined
   if (m.sender && (!user || user.bot || user.deleted || user.self || user.support)) return
   const name = [user?.firstName, user?.lastName].filter(s => typeof s === "string").join(" ").replace(/[\p{C}\s]+/gu, " ").trim().slice(0, 100)
-  const key = createHmac("sha256", secret).update(JSON.stringify([account, chat, author])).digest("hex")
+  const key = speakerKey(secret, account, chat, author)
   return { chatId: chat, ...thread, id: String(m.id), sequence: m.id, timestamp: m.date * 1000, speakerName: name || null,
     speaker: name || "👤", speakerKey: key, senderHash: key.slice(0, 8), text: m.message,
     historical: false, fromSelf: false, isDirect: false, mentionsSelf: false }

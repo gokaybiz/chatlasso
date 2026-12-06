@@ -1,8 +1,8 @@
 import { createRequire } from "node:module"
 import { Effect } from "effect"
-import { longId } from "./messages.js"
-import type { Credentials } from "./config.js"
-import type { Dialog, Entity, ServeTelegram, TelegramClient } from "./native.js"
+import { directThreadOf, groupId, longId, messageId, threadOf, userPeerId } from "./messages.js"
+import { humanId, type Credentials } from "./config.js"
+import type { Dialog, Entity, HistoryReader, NativeMessage, Peer, ServeTelegram, TelegramClient } from "./native.js"
 import type { TelegramProfile } from "./profile.js"
 import type { UserAuthParams } from "teleproto/client/methods/auth.js"
 
@@ -70,6 +70,36 @@ export function withTelegramClient<A>(auth: Credentials, profile: TelegramProfil
   }))
 }
 
+const inputId = (p: Peer) => p.className === "InputPeerUser" ? `user:${longId(p.userId)}` :
+  p.className === "InputPeerChannel" ? `supergroup:${longId(p.channelId)}` : p.className === "InputPeerChat" ? `chat:${longId(p.chatId)}` : undefined
+
+/** Each iterator is at most one SDK page. The source peer is the original TL object, never a username/phone lookup. */
+async function readNativePage(client: TelegramClient, original: NativeMessage, author: string, offsetId: number, limit: number,
+  until: number | undefined, check: () => void, verify: () => Promise<void>): Promise<readonly NativeMessage[]> {
+  check()
+  const to = original.peerId, group = groupId(to), chat = group ?? userPeerId(to)
+  if (!to || !chat || !humanId(author) || (!group && chat !== `user:${author}`) || !messageId(offsetId) || offsetId > original.id ||
+      !Number.isSafeInteger(limit) || limit < 1 || limit > 100) throw new Error("Invalid Telegram history scope.")
+  const thread = group ? threadOf(group, original.replyTo) : directThreadOf(chat, original.id, original.replyTo)
+  if (!thread) throw new Error("Invalid Telegram history topic.")
+  const top = thread.threadId.startsWith("topic:") ? Number(thread.threadId.slice(6)) : original.chat?.forum || original.replyTo?.forumTopic ? 1 : undefined
+  await verify(); check()
+  const peer = await client.getInputEntity(to); check()
+  if (inputId(peer) !== chat) throw new Error("Telegram history peer unavailable.")
+  const sender = group ? await client.getInputEntity(BigInt(author)) : peer
+  check()
+  if (inputId(sender) !== `user:${author}`) throw new Error("Telegram history sender unavailable.")
+  const rows: NativeMessage[] = []
+  for await (const row of client.iterMessages(peer, { fromUser: sender, offsetId, limit,
+    ...(top === undefined ? {} : { topMsgId: top }), ...(until === undefined ? {} : { offsetDate: Math.ceil(until / 1000) }) })) {
+    check()
+    rows.push(row)
+    if (rows.length === limit) break
+  }
+  check(); await verify(); check()
+  return rows
+}
+
 /** Injectable only at the SDK boundary, so offline tests use the real local update dispatcher. */
 export function makeTeleprotoTransport(createClient: CreateTelegramClient = loadClient): ServeTelegram {
   return (auth, profile, handlers) => Effect.scoped(Effect.gen(function*() {
@@ -85,28 +115,51 @@ export function makeTeleprotoTransport(createClient: CreateTelegramClient = load
     let account: string
     try { account = verifyTelegramUser(me, profile.accountId) } catch { return yield* Effect.fail(authError()) }
 
-    let live = true
-    const stops: Array<() => void> = []
+    const session = new AbortController(), stops: Array<() => void> = []
+    let pendingPages = 0
     yield* Effect.callback<never, Error>(resume => {
+      const stop = (error: Error) => {
+        if (session.signal.aborted) return
+        session.abort()
+        resume(Effect.fail(error))
+      }
+      const verify = async () => {
+        const user = await client.getMe()
+        try { verifyTelegramUser(user, account) }
+        catch { const error = authenticationError(); stop(error); throw error }
+      }
       try {
         stops.push(client.updates.on("connectionState", ({ state }) => {
-          if (live && (state === -1 || state === 0)) { live = false; resume(Effect.fail(new Error("Telegram connection was lost."))) }
+          if (state === -1 || state === 0) stop(new Error("Telegram connection was lost."))
         }))
         const receive = handlers.receive
         if (receive) stops.push(client.updates.on(["newMessage", "newChannelMessage"], update => {
-          const to = update.message?.peerId, id = update.message?.id
-          if (!live || !to) return
-          receive(update, async (peer, params) => {
-            if (!live) throw new Error("Telegram session is closed.")
-            if (peer !== to || params.replyTo !== id) throw new Error("Invalid Telegram reply target.")
-            try { return await client.sendMessage(to, params) }
-            catch { throw new Error("Telegram message delivery failed.") }
-          })
+          const native = update.message, to = native?.peerId, id = native?.id
+          if (session.signal.aborted || !native || !to) return
+          const history: HistoryReader = { lifetime: session.signal, async page(author, offset, limit, until, signal) {
+            // Even if an SDK request never settles, later turns cannot accumulate unbounded abandoned RPCs.
+            if (pendingPages >= 4) throw new Error("Telegram history is busy.")
+            pendingPages++
+            try { return await readNativePage(client, native, author, offset, limit, until,
+              () => { session.signal.throwIfAborted(); signal.throwIfAborted() }, verify) }
+            finally { pendingPages-- }
+          } }
+          try {
+            receive(update, async (peer, params) => {
+              if (session.signal.aborted) throw new Error("Telegram session is closed.")
+              if (peer !== to || params.replyTo !== id) throw new Error("Invalid Telegram reply target.")
+              try {
+                const sent = await client.sendMessage(to, params)
+                session.signal.throwIfAborted()
+                return sent
+              } catch { throw new Error("Telegram message delivery failed.") }
+            }, history)
+          } catch { stop(new Error("Could not process Telegram update.")) }
         }))
         handlers.ready(account)
-      } catch { resume(Effect.fail(new Error("Could not start the Telegram subscription."))) }
+      } catch { stop(new Error("Could not start the Telegram subscription.")) }
     }).pipe(Effect.ensuring(Effect.sync(() => {
-      live = false
+      session.abort()
       for (const stop of stops.reverse()) { try { stop() } catch { /* destroy also removes remaining SDK handlers */ } }
     })))
   }))

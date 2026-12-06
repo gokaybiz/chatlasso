@@ -1,0 +1,119 @@
+import type { StatementSync } from "node:sqlite"
+import { MAX_MESSAGES } from "../../../core/conversation/windows.js"
+import { isControlText, type ChatMessage } from "../../../core/message.js"
+import type { HistoryPage, HistoryQuery } from "../../../core/ports/capabilities.js"
+import { openHistoryDatabase } from "../../storage/sqlite-history.js"
+import { directThreadOf, groupId, messageId, peerAuthor, speakerKey, threadOf, userPeerId } from "./messages.js"
+import type { HistoryReader, NativeMessage } from "./native.js"
+
+export class TelegramHistory {
+  private readonly db
+  private readonly insert: StatementSync
+  private readonly sent: StatementSync
+  private readonly original: StatementSync
+  private readonly window: StatementSync
+  constructor(directory: string, private readonly account: string, private readonly secret: Uint8Array,
+    private readonly addressed?: (text: string) => boolean) {
+    this.db = openHistoryDatabase(directory, account)
+    try {
+      this.db.exec(`CREATE TABLE IF NOT EXISTS events(peer TEXT NOT NULL,thread TEXT NOT NULL,id INTEGER NOT NULL,ts INTEGER NOT NULL,
+        role TEXT NOT NULL,author TEXT,name TEXT,body TEXT,parent INTEGER,PRIMARY KEY(peer,id));
+        CREATE INDEX IF NOT EXISTS event_window ON events(peer,thread,ts DESC,id DESC) WHERE role='original';
+        CREATE INDEX IF NOT EXISTS event_parent ON events(peer,thread,parent) WHERE parent IS NOT NULL;`)
+      this.insert = this.db.prepare("INSERT OR IGNORE INTO events(peer,thread,id,ts,role,author,name,body,parent) VALUES(?,?,?,?,?,?,?,?,?)")
+      this.sent = this.db.prepare("SELECT 1 FROM events WHERE peer=? AND thread=? AND id=? AND role='sent'")
+      this.db.function("is_addressed", { deterministic: true }, body => typeof body === "string" && this.addressed?.(body) ? 1 : 0)
+      this.original = this.db.prepare("SELECT 1 FROM events WHERE peer=? AND thread=? AND id=? AND author=? AND role='original' AND NOT is_addressed(body)")
+      this.window = this.db.prepare(`SELECT id,ts,author,name,body,parent FROM events WHERE peer=? AND thread=? AND role='original'
+        AND author IN (SELECT value FROM json_each(?)) AND id<? AND ts<=? AND (? IS NULL OR ts>=?) AND (? IS NULL OR ts<?)
+        AND NOT is_addressed(body) ORDER BY ts DESC,id DESC LIMIT ?`)
+    } catch (error) { this.db.close(); throw error }
+  }
+  remember(m: ChatMessage, author: string, tracked = false) {
+    const control = tracked || isControlText(m.text) || this.addressed?.(m.text) ||
+      (m.replyToId !== undefined && this.sent.get(m.chatId, m.threadId, Number(m.replyToId)) !== undefined)
+    const { changes } = this.insert.run(m.chatId, m.threadId, Number(m.id), m.timestamp, control ? "control" : "original",
+      control ? null : author, control ? null : m.speakerName ?? null, control ? null : m.text, m.replyToId ? Number(m.replyToId) : null)
+    return changes === 1 ? control ? "control" : "original" : undefined
+  }
+  hasOriginal(m: ChatMessage, author: string) {
+    return this.original.get(m.chatId, m.threadId, Number(m.id), author) !== undefined
+  }
+  markSent(m: ChatMessage, id: string) {
+    if (this.insert.run(m.chatId, m.threadId, Number(id), m.timestamp, "sent", null, null, null, null).changes !== 1)
+      throw new Error("Conflicting outgoing Telegram message ID.")
+    // A native update may have arrived before its parent's send acknowledgement. It is not evidence.
+    this.db.prepare("UPDATE events SET role='control',author=NULL,name=NULL,body=NULL WHERE peer=? AND thread=? AND parent=? AND role='original'")
+      .run(m.chatId, m.threadId, Number(id))
+  }
+  select(root: ChatMessage, q: HistoryQuery, authors: ReadonlySet<string>): HistoryPage {
+    const rows = this.window.all(root.chatId, root.threadId, JSON.stringify([...authors]), Number(root.id), root.timestamp,
+      q.since ?? null, q.since ?? null, q.until ?? null, q.until ?? null, q.limit)
+    return { complete: false, messages: rows.reverse().map(row => {
+      const name = typeof row.name === "string" ? row.name : null
+      const key = speakerKey(this.secret, this.account, root.chatId, String(row.author))
+      return { chatId: root.chatId, threadId: root.threadId, id: String(row.id), sequence: Number(row.id), timestamp: Number(row.ts),
+        isDirect: root.isDirect, historical: true, fromSelf: false, mentionsSelf: false, text: String(row.body),
+        speaker: name || "👤", speakerName: name, speakerKey: key, senderHash: key.slice(0, 8), ...(row.parent === null ? {} : { replyToId: String(row.parent) }) }
+    }) }
+  }
+  close() { this.db.close() }
+}
+
+/** An in-flight SDK call is not cancellable. Never wait beyond the caller/session/deadline or consume a late result. */
+function whileActive<A>(promise: Promise<A>, signal: AbortSignal): Promise<A> {
+  return new Promise((resolve, reject) => {
+    const stop = () => reject(new Error("Telegram history read ended."))
+    signal.addEventListener("abort", stop, { once: true })
+    if (signal.aborted) stop()
+    void promise.then(resolve, reject).finally(() => signal.removeEventListener("abort", stop))
+  })
+}
+
+/** Filter headers before touching a returned body, even if an SDK search returns a non-matching row. */
+function inScope(m: NativeMessage, author: string, root: ChatMessage, q: HistoryQuery) {
+  if (m.className !== "Message" || !messageId(m.id) || m.id >= Number(root.id) || peerAuthor(m) !== author ||
+      !Number.isSafeInteger(m.date) || m.date * 1000 > root.timestamp || (q.since !== undefined && m.date * 1000 < q.since) ||
+      (q.until !== undefined && m.date * 1000 >= q.until)) return false
+  const group = groupId(m.peerId), peer = group ?? userPeerId(m.peerId)
+  if (peer !== root.chatId || root.isDirect !== !group) return false
+  return (group ? threadOf(group, m.replyTo) : directThreadOf(peer, m.id, m.replyTo))?.threadId === root.threadId
+}
+
+const MAX_PAGES = 240, PAGE_SIZE = 100, MAX_AUTHORS = 32
+export async function readTelegramHistory(store: TelegramHistory, root: ChatMessage, query: HistoryQuery, authors: ReadonlySet<string>,
+  reader: HistoryReader | undefined, signal: AbortSignal, check: () => void, parse: (m: NativeMessage) => ChatMessage | undefined): Promise<HistoryPage> {
+  const q = { ...query, limit: Math.min(query.limit, MAX_MESSAGES + (query.since === undefined ? 0 : 1)) }
+  check()
+  const select = () => store.select(root, q, authors)
+  const cached = select()
+  if (!reader || cached.messages.length === q.limit || authors.size > MAX_AUTHORS) return cached
+  const scope = AbortSignal.any([signal, reader.lifetime]), budget = AbortSignal.any([scope, AbortSignal.timeout(q.limit > 1000 ? 45_000 : 10_000)])
+  // Visit authors in rounds from the same frozen cutoff, not just the first author who fills the count.
+  const cursors = [...authors].map(author => ({ author, offset: Number(root.id), found: 0 }))
+  for (let pages = 0; cursors.length && pages < MAX_PAGES && !budget.aborted; pages++) {
+    const cursor = cursors.shift()!, take = Math.min(PAGE_SIZE, q.limit - cursor.found)
+    let rows: readonly NativeMessage[]
+    try { rows = await whileActive(reader.page(cursor.author, cursor.offset, take, q.until, budget), budget) }
+    catch { continue } // Unavailable sender/page: retain known authorized originals. Never widen the search.
+    scope.throwIfAborted(); check()
+    if (budget.aborted) break
+    let oldest = cursor.offset, passedSince = false
+    for (const m of rows.slice(0, take)) {
+      if (!messageId(m.id) || m.id >= oldest) continue
+      oldest = m.id
+      if (!inScope(m, cursor.author, root, q)) {
+        if (q.since !== undefined && Number.isSafeInteger(m.date) && m.date * 1000 < q.since) passedSince = true
+        continue
+      }
+      const record = parse(m)
+      if (record) {
+        const saved = store.remember(record, cursor.author)
+        if (saved === "original" || saved === undefined && store.hasOriginal(record, cursor.author)) cursor.found++
+      }
+    }
+    if (!passedSince && rows.length === take && oldest < cursor.offset && cursor.found < q.limit) cursors.push({ ...cursor, offset: oldest })
+  }
+  scope.throwIfAborted(); check()
+  return select()
+}

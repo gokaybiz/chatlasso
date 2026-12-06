@@ -8,7 +8,7 @@ export interface Peer { readonly className: string; readonly userId?: unknown; r
 export interface Entity {
   readonly className: string; readonly id?: unknown; readonly bot?: boolean; readonly deleted?: boolean; readonly megagroup?: boolean; readonly broadcast?: boolean
   readonly firstName?: string; readonly lastName?: string; readonly title?: string; readonly left?: boolean; readonly deactivated?: boolean
-  readonly self?: boolean; readonly support?: boolean; readonly migratedTo?: unknown
+  readonly self?: boolean; readonly support?: boolean; readonly migratedTo?: unknown; readonly forum?: boolean
 }
 export interface Dialog { readonly entity?: Entity; readonly isGroup?: boolean }
 export interface ReplyHeader {
@@ -21,7 +21,7 @@ export interface NativeMessage {
   readonly className: string; readonly id: number; readonly date: number; readonly message?: string
   readonly peerId?: Peer; readonly fromId?: Peer; readonly sender?: Entity; readonly chat?: Entity
   readonly replyTo?: ReplyHeader; readonly post?: boolean; readonly out?: boolean; readonly fwdFrom?: unknown; readonly viaBotId?: unknown
-  readonly noforwards?: boolean; readonly ttlPeriod?: number; readonly entities?: readonly MessageEntity[]
+  readonly editDate?: number; readonly fromScheduled?: boolean; readonly noforwards?: boolean; readonly ttlPeriod?: number; readonly entities?: readonly MessageEntity[]
 }
 export interface RawUpdate { readonly className: string; readonly missed?: boolean; readonly message?: NativeMessage }
 export interface SendParams {
@@ -36,6 +36,8 @@ export interface TelegramClient {
   isUserAuthorized(): Promise<boolean>
   getMe(): Promise<Entity>
   iterDialogs(params: { ignoreMigrated: true }): AsyncIterable<Dialog>
+  getInputEntity(entity: Peer | bigint): Promise<Peer>
+  iterMessages(entity: Peer, params: { limit: number; offsetId: number; offsetDate?: number; fromUser: Peer; topMsgId?: number }): AsyncIterable<NativeMessage>
   readonly session: { save(): string }
   readonly sendMessage: Send
   destroy(): Promise<void>
@@ -44,10 +46,14 @@ export interface TelegramClient {
     on(name: "connectionState", handler: (update: { readonly state: number }) => void): () => void
   }
 }
+/** The transport binds each page reader to one verified connection and one actual incoming peer/topic. */
+export interface HistoryReader {
+  readonly lifetime: AbortSignal
+  page(author: string, offsetId: number, limit: number, until: number | undefined, signal: AbortSignal): Promise<readonly NativeMessage[]>
+}
 export interface Handlers {
-  /** Only after real user login and matching getMe().id. */
   readonly ready: (account: string) => void
   /** Absent in passive mode: don't even register a message callback. */
-  readonly receive?: (update: RawUpdate, send: Send) => void
+  readonly receive?: (update: RawUpdate, send: Send, history?: HistoryReader) => void
 }
 export type ServeTelegram = (auth: Credentials, profile: TelegramProfile, handlers: Handlers) => Effect.Effect<void, Error>

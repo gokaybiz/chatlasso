@@ -18,7 +18,7 @@ function* chunks(text: string) {
 }
 
 /** Each part replies to the actual incoming message. Only a fully delivered reply can open one continuation. */
-export const sendReply = (native: NativeMessage, send: Send, text: string, target: ChatMessage, onId?: (id: string) => void) =>
+export const sendReply = (native: NativeMessage, send: Send, text: string, target: ChatMessage, onId?: (id: string) => void, onConfirmedPart?: (id: string) => void) =>
   Effect.gen(function*() {
     const peer = native.peerId, group = groupId(peer), chat = group ?? userPeerId(peer)
     if (!peer || !chat || chat !== target.chatId || String(native.id) !== target.id || native.message !== target.text || !text.trim())
@@ -41,6 +41,7 @@ export const sendReply = (native: NativeMessage, send: Send, text: string, targe
           sent.replyTo && (branch?.threadId !== target.threadId || branch.replyToId !== target.id))
         return yield* Effect.fail(new Error("Telegram did not confirm the outgoing message."))
       id = sent.id
+      onConfirmedPart?.(String(id))
     }
     if (id !== undefined) onId?.(String(id))
   })

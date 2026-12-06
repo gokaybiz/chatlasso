@@ -6,13 +6,14 @@ import { makeChatDriver } from "../../../core/driver.js"
 import { allowedGroups, credentials, humanId, selectionGrants, type Credentials } from "./config.js"
 import { privateAuthPrompts } from "./auth.js"
 import { sendReply } from "./delivery.js"
-import { authorId, longId, parseTelegram, userPeerId } from "./messages.js"
-import type { RawUpdate, Send, ServeTelegram, TelegramClient } from "./native.js"
+import { longId, parseTelegram, peerAuthor } from "./messages.js"
+import { readTelegramHistory, TelegramHistory } from "./history.js"
+import type { HistoryReader, NativeMessage, RawUpdate, Send, ServeTelegram, TelegramClient } from "./native.js"
 import { loginTelegramAccount, makeTeleprotoTransport, serveTeleproto, withTelegramClient, type CreateTelegramClient } from "./transport.js"
-import { readTelegramProfile, saveTelegramProfile, telegramProfileExists, type TelegramProfile } from "./profile.js"
+import { readTelegramProfile, saveTelegramProfile, telegramProfile, telegramProfileExists, type TelegramProfile } from "./profile.js"
 import type { UserAuthParams } from "teleproto/client/methods/auth.js"
 
-interface Receipt { readonly update: RawUpdate; readonly account: string; readonly send: Send }
+interface Receipt { readonly update: RawUpdate; readonly author: string; readonly send: Send; readonly history?: HistoryReader }
 const closed = () => Effect.fail(new Error("Telegram request has no active listener."))
 type Chats = readonly { readonly id: string; readonly name: string }[]
 const setupPrompt = (signal: AbortSignal) => privateAuthPrompts(signal)
@@ -97,26 +98,57 @@ export function makeTelegramDriver(env: NodeJS.ProcessEnv = process.env, supplie
       const grants = selected?.groups ?? (yield* allowedGroups(env.TELEGRAM_ALLOWED_GROUPS))
       const directChats = selected?.directs ?? new Set<string>()
       const secret = randomBytes(32)
-      let account: string | undefined
+      let archive: TelegramHistory | undefined
+      const account = profile.accountId, session = new AbortController()
+      const parse = (update: RawUpdate) => parseTelegram(update, account, grants, secret, directChats)
+      const historical = (native: NativeMessage) => parse({ className: native.peerId?.className === "PeerChannel" ? "UpdateNewChannelMessage" : "UpdateNewMessage",
+        missed: false, message: native })
+      const live = (r: Receipt) => archive !== undefined && !session.signal.aborted && !r.history?.lifetime.aborted &&
+        r.update.message !== undefined && peerAuthor(r.update.message) === r.author
       const driver = makeChatDriver<Receipt>({
-        allowedChats: [...grants.keys()], allowedDirectChats: [...directChats], history: { kind: "observed" },
+        allowedChats: [...grants.keys()], allowedDirectChats: [...directChats],
         subscribe: receive => serve(auth, profile, {
           ready: id => {
-            if (id !== profile.accountId) throw new Error("Telegram account changed after selection.")
-            account = id
+            if (id !== account || archive) throw new Error("Telegram account changed after selection.")
+            archive = new TelegramHistory(telegramProfile(stateDir).accountDir, account, secret, addressed)
           },
-          receive: (update, send) => { if (current === driver && account) receive({ update, send, account }) }
+          receive: (update, send, history) => {
+            if (current !== driver || !archive || session.signal.aborted || history?.lifetime.aborted) return
+            const m = parse(update), author = update.message && peerAuthor(update.message)
+            if (!m || !author) return
+            const parent = m.replyToId
+            if (archive.remember(m, author, !!parent && tracked?.(m.chatId, m.threadId, parent)) === undefined) return
+            receive({ update, send, author, history })
+          }
         }),
-        normalize: receipt => parseTelegram(receipt.update, receipt.account, grants, secret, directChats),
-        memoryIdentity: receipt => {
-          const author = authorId(receipt.update.message) ?? userPeerId(receipt.update.message?.peerId)?.slice(5)
-          return author ? { namespace: `telegram:user:${receipt.account}`, author: `user:${author}` } : undefined
-        },
-        delivery: { kind: "native", providesReplyIds: true,
-          reply: (receipt, text, target, onId) => sendReply(receipt.update.message!, receipt.send, text, target, onId) }
+        normalize: r => live(r) ? parse(r.update) : undefined,
+        memoryIdentity: r => live(r) ? { namespace: `telegram:user:${account}`, author: `user:${r.author}` } : undefined,
+        history: { kind: "platform", read: (r, root, q) => Effect.tryPromise({
+          try: signal => {
+            const store = archive
+            const check = () => {
+              signal.throwIfAborted()
+              const m = live(r) && parse(r.update)
+              if (!store || archive !== store || current !== driver || !m || m.id !== root.id || m.chatId !== root.chatId ||
+                  m.threadId !== root.threadId || m.isDirect !== root.isDirect || m.timestamp !== root.timestamp || m.text !== root.text)
+                throw new Error("Telegram history receipt expired.")
+            }
+            if (!store) throw new Error("Telegram archive is not open.")
+            const authors = root.isDirect ? new Set([r.author]) : grants.get(root.chatId)
+            if (!authors?.has(r.author)) throw new Error("Telegram history scope changed.")
+            return readTelegramHistory(store, root, q, authors, r.history, AbortSignal.any([signal, session.signal]), check, historical)
+          }, catch: () => new Error("Telegram history unavailable.")
+        }) },
+        delivery: { kind: "native", providesReplyIds: true, reply: (r, text, target, onId) =>
+          sendReply(r.update.message!, r.send, text, target, onId, id => {
+            if (!live(r) || !archive) throw new Error("Telegram delivery receipt expired.")
+            archive.markSent(target, id)
+          }) }
       })
       current = driver
-      yield* driver.run(emit, tracked, addressed)
+      yield* driver.run(emit, tracked, addressed).pipe(Effect.ensuring(Effect.sync(() => {
+        session.abort(); archive?.close(); archive = undefined
+      })))
     })),
     history: (request, query) => Effect.suspend(() => current?.history(request, query) ?? closed()),
     reply: (request, text, onId) => Effect.suspend(() => current?.reply(request, text, onId) ?? closed()),

@@ -40,6 +40,8 @@ function wire() {
   client.connect = async () => true
   client.isUserAuthorized = async () => true
   client.getMe = async () => me
+  // Cache-miss tests have a separate real TL search fixture. This one must never reach an RPC.
+  client.invoke = async () => { throw Error("offline fixture has no older pages") }
   const on = client.updates.on.bind(client.updates)
   client.updates.on = (...args) => { const off = on(...args); attached.resolve(); return off }
   let next = 400
@@ -70,7 +72,7 @@ async function sent(w, n) {
   assert.equal(w.sent.length, n); await tick(); return w.sent[n - 1]
 }
 
-test("real SDK dispatch → admission → host-only scope → anchored observed history → native topic reply", { timeout: 8000 }, async () => {
+test("real SDK dispatch → admission → host-only scope → anchored account history → native topic reply", { timeout: 8000 }, async () => {
   const w = wire(), plans = [], reads = [], transcripts = []
   const driver = { ...w.driver, history: (root, q) => w.driver.history(root, q).pipe(Effect.tap(page => Effect.sync(() => reads.push({ root: root.id, page })))) }
   const provider = { planIntent: utterance => { plans.push(utterance); return Effect.succeed({ kind: utterance === "recap" ? "summary" : "chat", window: null, text: null }) },
