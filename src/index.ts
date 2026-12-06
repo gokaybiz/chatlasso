@@ -5,6 +5,7 @@ import { pathToFileURL } from "node:url"
 import { makeCodexProvider } from "./adapters/llms/codex.js"
 import { MAX_MESSAGES, runBot, type ChatDriver, type SummaryProvider } from "./core/bot.js"
 import { readPersona } from "./core/persona.js"
+import { MAX_RATE_LIMIT, type RateLimitOptions } from "./core/rate-limit.js"
 
 const help = `Chat Summarizer — default driver: WhatsApp (Baileys)
   npm start -- --session-info  show the WhatsApp session path and credential-file presence (offline)
@@ -21,6 +22,7 @@ State: ~/.chat-summarizer/account-default/; override the parent directory with C
 AI_BOT_NAME is required for active operation. Address the public @handle in an allowed group, e.g. @Gokai catch me up on the last week.
 Fresh chat does not read history. Notes are shared within the current account/group/thread; only their author can remove them.
 The notes database is under CHAT_SUMMARIZER_STATE_DIR/memory/ (default ~/.chat-summarizer/memory/).
+Model-capable turns and provider calls are rate-limited per sender and across this listener. Configure CHAT_RATE_USER_REQUESTS, CHAT_RATE_USER_CALLS and CHAT_RATE_TOTAL_CALLS (defaults: 10, 40, 120 per rolling ten minutes).
 MOOD optionally sets the writing voice: diplomatic, friendly, playful, quirky, cynical, direct.
 CHAT_DEFAULT_LANGUAGE selects the fallback (e.g. tr). Chat-grounded replies use the majority language; standalone answers use the question’s language.
 The only built-in model backend is Codex CLI (gpt-6-luna, medium reasoning by default; CODEX_MODEL and CODEX_BIN override it). Its reply-only profile requires codex-cli 0.169.0 and a bundled model that supports medium reasoning; unsupported profiles fail before sending chat data. CHAT_MODEL_TRANSPORT is retained only to reject stale non-codex settings; custom model plugins are selected independently with CHAT_PROVIDER_MODULE.
@@ -70,6 +72,18 @@ function isProvider(value: unknown): value is SummaryProvider {
     (value.pickMemories === undefined || Predicate.isFunction(value.pickMemories)) &&
     (value.windowReasoner === undefined || (Predicate.isObject(value.windowReasoner) &&
       Predicate.isFunction(value.windowReasoner.plan) && Predicate.isFunction(value.windowReasoner.write) && Predicate.isFunction(value.windowReasoner.check)))
+}
+
+function rateLimitOptions(): RateLimitOptions {
+  const options: { userRequests?: number; userCalls?: number; totalCalls?: number } = {}
+  const keys = { userRequests: "CHAT_RATE_USER_REQUESTS", userCalls: "CHAT_RATE_USER_CALLS", totalCalls: "CHAT_RATE_TOTAL_CALLS" } as const
+  for (const key of ["userRequests", "userCalls", "totalCalls"] as const) {
+    const raw = process.env[keys[key]]
+    if (raw === undefined) continue
+    if (!/^[1-9]\d*$/u.test(raw) || Number(raw) > MAX_RATE_LIMIT) throw new Error(`${keys[key]} must be a positive decimal integer no greater than ${MAX_RATE_LIMIT}.`)
+    options[key] = Number(raw)
+  }
+  return options
 }
 
 function validateModelTransport(): void {
@@ -128,12 +142,13 @@ export async function main(args = process.argv.slice(2)): Promise<void> {
         if (timeLimit !== undefined && (!/^\d+$/.test(timeLimit) || !Number.isSafeInteger(maxMonthMessages) || !maxMonthMessages || maxMonthMessages > MAX_MESSAGES)) {
           throw new Error(`CHAT_MAX_TIME_MESSAGES must be a positive decimal integer no greater than ${MAX_MESSAGES}.`)
         }
+        const rateLimit = rateLimitOptions()
         const provider = await selectProvider()
         if (!provider.planIntent) throw new Error("Active routing requires a provider with planIntent.")
         const memory = driver.memoryIdentity
           ? (await import("./adapters/storage/sqlite-memory.js")).makeSqliteMemory(join(resolve(process.env.CHAT_SUMMARIZER_STATE_DIR ?? join(homedir(), ".chat-summarizer")), "memory"))
           : undefined
-        await Effect.runPromise(runBot(driver, provider, { ...persona, ...(memory ? { memory } : {}), defaultLanguage: process.env.CHAT_DEFAULT_LANGUAGE, maxMonthMessages }), { signal: stop.signal })
+        await Effect.runPromise(runBot(driver, provider, { ...persona, rateLimit, ...(memory ? { memory } : {}), defaultLanguage: process.env.CHAT_DEFAULT_LANGUAGE, maxMonthMessages }), { signal: stop.signal })
       }
     }
   } catch (error) { if (!stop.signal.aborted) throw error } finally {

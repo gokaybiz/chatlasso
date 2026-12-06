@@ -27,6 +27,8 @@ import { languageCode, questionLanguage, selectLanguage, type LanguageContext } 
 export type { ParticipantHint } from "./participants.js"
 import type { WindowReasoner, WindowScope } from "./window-reasoning.js"
 import type { IntentPlan } from "./intent.js"
+import type { RateLimitOptions } from "./rate-limit.js"
+export type { RateLimitOptions } from "./rate-limit.js"
 import type { LinkReader } from "./link-reader.js"
 export type { LinkReader } from "./link-reader.js"
 import type { MemoryIdentity, MemoryQuery, MemoryStore } from "./memory.js"
@@ -107,6 +109,8 @@ export interface SummaryProvider {
   pickMemories?(input: MemoryQuery, language?: LanguageContext): Effect.Effect<readonly number[], Error>
 }
 export interface BotOptions extends BotPersona {
+  /** Positive limits per rolling ten minutes, owned by this runBot listener. */
+  readonly rateLimit?: RateLimitOptions
   /** Optional explicit-URL reader. Never made available as a model tool. */
   readonly linkReader?: LinkReader
   readonly memory?: MemoryStore
