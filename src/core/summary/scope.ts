@@ -1,5 +1,5 @@
 import { DateTime, Option } from "effect"
-import { parseWindow, timeSince, type MessageWindow } from "./windows.js"
+import { parseWindow, timeSince, type MessageWindow } from "../conversation/windows.js"
 
 export type SummaryWindow = MessageWindow | { readonly kind: "dates"; readonly since: number; readonly until: number }
 export type SummarySlot =

@@ -1,5 +1,5 @@
-import { addressedText } from "./bot-name.js"
-import { asksBotIdentity } from "./bot-disclosure.js"
+import { addressedText } from "./interaction/bot-name.js"
+import { asksBotIdentity } from "./interaction/bot-disclosure.js"
 import { isControlText, MAX_UTTERANCE_CHARS, messageBody, type UnifiedData } from "./message.js"
 
 export type Route<Target> =

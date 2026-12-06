@@ -13,10 +13,10 @@ import {
   type Contact, type WAMessage, type WAMessageKey
 } from "@whiskeysockets/baileys"
 import { runBot, type ChatMessage } from "../src/core/bot.js"
-import { addressedText } from "../src/core/bot-name.js"
+import { addressedText } from "../src/core/interaction/bot-name.js"
 import { makeWhatsAppDriver } from "../src/adapters/msgplatforms/whatsapp/index.js"
 import { WhatsAppAttribution } from "../src/adapters/msgplatforms/whatsapp/attribution.js"
-import { activityReport } from "../src/core/activity.js"
+import { activityReport } from "../src/core/evidence/activity.js"
 import { makeWhatsAppParser, participantTag } from "../src/adapters/msgplatforms/whatsapp/messages.js"
 import { HistoryStore, readHistory } from "../src/adapters/msgplatforms/whatsapp/history.js"
 import type { Socket } from "../src/adapters/msgplatforms/whatsapp/socket.js"

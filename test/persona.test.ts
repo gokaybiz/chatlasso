@@ -4,7 +4,7 @@ import assert from "node:assert/strict"
 import { Effect } from "effect"
 import { type BotOptions, type ChatDriver, type ChatMessage, type LanguageContext } from "../src/core/bot.js"
 import { makeModelProvider } from "../src/core/model.js"
-import { readPersona } from "../src/core/persona.js"
+import { readPersona } from "../src/core/interaction/persona.js"
 
 const fx = intentFixture()
 

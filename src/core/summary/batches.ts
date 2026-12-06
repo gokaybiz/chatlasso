@@ -1,9 +1,9 @@
 import { Effect, Schema } from "effect"
-import type { SummaryProvider } from "./bot.js"
-import type { TranscriptRecord } from "./questions.js"
-import type { LanguageContext } from "./language.js"
-import { MAX_MESSAGES } from "./windows.js"
-import { hasSummaryContent, SummarySchema, type Summary } from "./summary-content.js"
+import type { SummaryProvider } from "../ports/capabilities.js"
+import type { TranscriptRecord } from "../evidence/questions.js"
+import type { LanguageContext } from "../i18n/language.js"
+import { MAX_MESSAGES } from "../conversation/windows.js"
+import { hasSummaryContent, SummarySchema, type Summary } from "./content.js"
 
 const decodeSummary = Schema.decodeUnknownEffect(SummarySchema, { onExcessProperty: "error" })
 

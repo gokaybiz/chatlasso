@@ -1,7 +1,7 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
 import { Effect } from "effect"
-import { DISPATCH_CAPACITY, DISPATCH_WORKERS, DispatchQueue } from "../src/core/dispatch-queue.js"
+import { DISPATCH_CAPACITY, DISPATCH_WORKERS, DispatchQueue } from "../src/core/runtime/dispatch-queue.js"
 
 const within = async (promise: Promise<void>) => {
   let timer: ReturnType<typeof setTimeout> | undefined

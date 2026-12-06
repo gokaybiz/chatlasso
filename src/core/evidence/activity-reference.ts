@@ -1,4 +1,4 @@
-import { uiLanguage } from "./language.js"
+import { uiLanguage } from "../i18n/language.js"
 
 export interface ActivityIntent { readonly topics: boolean; readonly top: number }
 export interface ActivityRow {

@@ -1,0 +1,42 @@
+import { choices, sameNames } from "../format.js"
+import type { LocaleCopy } from "./types.js"
+
+export const tr = {
+  interaction: {
+    help: name => `Bu grupta @${name} diye seslen. Örneğin: “@${name} son haftayı özetler misin?” veya “Hangi tarihte anlaştık?” Geçmişi okumadan sohbet edebilir ya da kısa bir notu kaydetmemi, hatırlatmamı veya unutmamı isteyebilirsin. Notlar bu konuşmada paylaşılır; kendi notunu silmek için tam metnini yaz.`,
+    clarify:"Ne yapmamı istersin? Belirli bir mesaj aralığını veya kayıtlı bir notu kastediyorsan hangisi olduğunu söyler misin?",
+    summaryScope: (slot, name, replyIdsGuaranteed) => (slot.missing === "end" ? `${slot.start} tarihinden hangi güne kadar özetleyeyim (UTC, YYYY-MM-DD)?` :
+      slot.missing === "start" ? `Bitiş tarihi ${slot.end}. Hangi günden başlayayım (UTC, YYYY-MM-DD)?` :
+      "Tabii. Ne kadar geriye gideyim? Mesela “son iki gün” ya da “son 50 mesaj” diyebilirsin.") +
+      (replyIdsGuaranteed ? "" : ` Yanıtla özelliğini kullanabilir veya aralığın tamamını belirterek @${name} diye yeniden isteyebilirsin.`),
+    failed:"Bu isteği tamamlayamadım.", unavailable:"Bu istek için kayıtlı notlara erişilemiyor.",
+    added:"Bu konuşmanın notlarına kaydettim.", duplicate:"Bu notu zaten kaydetmişsin.", full:"Bu konuşmanın notları dolu. Önce kendi notlarından birini silebilirsin.",
+    removed:"Notunu sildim.", notOwned:"Kaydettiğin notlar arasında bu metni bulamadım.", noNotes:"Burada eşleşen bir not bulamadım."
+  },
+  reply: {
+    summaryTooLarge: "Bu aralık özetlenemeyecek kadar büyük. Daha az mesaj veya daha kısa bir süre deneyin.",
+    summaryFailed: "Mesajları alamadım veya özetleyemedim. Ayarları kontrol edip tekrar deneyin.",
+    summaryNoContent: "Mesajları okudum, ama bu sefer bir özet yazamadım.",
+    askTooLarge: "Bu aralık tek seferde incelenemeyecek kadar büyük. Daha az mesaj veya daha kısa bir süre deneyin.",
+    evidenceTooLarge: "İlgili mesajlar tek bir yanıtta karşılaştırılamayacak kadar uzun. Soruda kişiyi, olayı veya tarihi biraz daha belirtir misiniz?",
+    unconfirmed: "Eldeki bilgilerle bu sorunun yanıtını doğrulayamadım.",
+    whichPerson: labels => sameNames(labels) ? "Bu adı kullanan birden fazla katılımcı var. Bir mesajından alıntı yapabilir veya bir ayrıntı verebilir misin?" :
+      `Hangi katılımcıyı kastediyorsunuz? Aşağıdaki adlardan birini yazın: ${choices(labels)}`,
+    limitedHistory: n => `Bu aralıktaki son ${n} mesaj kapsamda; daha eski mesajlar aranmadı.`,
+    askFailed: "Bu mesajlarda yanıtı kontrol edemedim. Lütfen tekrar deneyin.",
+    unsupported: "Bu özet sağlayıcısı soru yanıtlamayı desteklemiyor.",
+    refused: "Dosya açamam, komut çalıştıramam veya sohbet dışında işlem yapamam. Yalnızca konuşmada geçenleri yanıtlayabilirim.",
+    generalFailed: "Soruyu yanıtlayamadım. Lütfen tekrar deneyin.", generalUnsupported: "Bu sağlayıcı sohbet geçmişinden bağımsız soruları desteklemiyor.",
+    generalUnknown: "Emin değilim. Güncel bilgiyi buradan doğrulayamıyorum.", generalRefused: "Soru yanıtlayabilirim ama dosya açamam, komut çalıştıramam veya internette arama yapamam.",
+    atLimit: n => `Mesaj sınırına (${n}) ulaşıldı.`, moreTime: "Daha geniş bir zaman aralığıyla tekrar deneyin:", moreMessages: "Daha fazla mesajla tekrar deneyin:",
+    sampleScope: (scanned, shown) => `Erişilebilen ${scanned} mesaj tarandı; bu yanıt seçilen ${shown} mesajdan örnekler içerir, tüm mesajları karşılaştırmaz.`, exampleInsufficient: "Seçilen örnekler güvenilir bir karşılaştırma için yeterli değil. Kişiyi, olayı veya zamanı biraz daha belirtir misiniz?"
+  },
+  grounded: {
+    discussionAbsent: count => `İncelediğim ${count} mesajda bu konuyla ilgili bir konuşmaya rastlamadım.`,
+    missing: (q, count) => `İncelediğim ${count} mesajda “${q}” sorusunun yanıtını bulamadım.`,
+    unverified: (q, count) => `Baktığım ${count} mesajdan “${q}” sorusuna doğrulanabilir bir yanıt çıkaramadım.`
+  },
+  summary: { title: "Sohbet özeti", included: "İncelenen mesaj", events: "Olaylar", people: "Katılımcılar", topics: "Konular", agreement: "Uzlaşı", open: "Açık kalanlar", empty: "Bu aralıkta incelenecek mesaj yok." },
+  activity: { title: "Katılım", messages: "mesaj", topics: "Konu örnekleri (mesajlardan; kişisel ilgi alanı çıkarımı değil)", other: "Diğer", unknown: "Göndereni belli olmayan", sparse: "tekrarlanan ifade yok", example: "ör.", unknownName: "Adı görünmeyen katılımcı" },
+  quota: { notice: (seconds: number) => `Biraz hızlı gittik. ${seconds} saniye sonra yeniden deneyebilirsin.` }
+} satisfies LocaleCopy

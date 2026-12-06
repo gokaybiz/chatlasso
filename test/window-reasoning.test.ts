@@ -1,8 +1,8 @@
 import { test } from "node:test"
 import assert from "node:assert/strict"
 import { Effect } from "effect"
-import { answerQuestion, type TranscriptRecord } from "../src/core/questions.js"
-import { windowBatches, type WindowScope, type WindowPacket, type WindowReasoner, type WindowFrame } from "../src/core/window-reasoning.js"
+import { answerQuestion, type TranscriptRecord } from "../src/core/evidence/questions.js"
+import { windowBatches, type WindowScope, type WindowPacket, type WindowReasoner, type WindowFrame } from "../src/core/evidence/window-reasoning.js"
 
 const scope: WindowScope = { window: { kind: "time", amount: 7, unit: "days" }, start: "2025-01-01T00:00:00.000Z", end: "2025-01-08T00:00:00.000Z", available: 2, complete: true }
 const messages: TranscriptRecord[] = [

@@ -1,10 +1,10 @@
 import { Effect, Schema } from "effect"
-import type { MessageWindow } from "./windows.js"
+import type { MessageWindow } from "../conversation/windows.js"
 import type { DialogueContext, TranscriptRecord } from "./questions.js"
 import type { ParticipantHint } from "./participants.js"
 import type { ActivityIntent } from "./activity-reference.js"
-import type { LanguageContext } from "./language.js"
-import { MAX_ANSWER_CHARS } from "./reply-text.js"
+import type { LanguageContext } from "../i18n/language.js"
+import { MAX_ANSWER_CHARS } from "../conversation/reply.js"
 import { omitInventedOrdinals, omitSourceMarkers } from "./source-markers.js"
 
 export interface WindowScope {

@@ -1,7 +1,7 @@
 import { test } from "node:test"
 import assert from "node:assert/strict"
 import { Effect } from "effect"
-import { addressedText } from "../src/core/bot-name.js"
+import { addressedText } from "../src/core/interaction/bot-name.js"
 import { makeChatDriver } from "../src/core/driver.js"
 import { runBot, type ChatMessage } from "../src/core/bot.js"
 

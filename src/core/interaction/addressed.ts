@@ -1,12 +1,12 @@
 import { Effect } from "effect"
-import type { ChatMessage, SummaryProvider } from "./bot.js"
+import type { ChatMessage } from "../message.js"
+import type { SummaryProvider } from "../ports/capabilities.js"
 import { intentInput, resolveIntent, type AskIntent } from "./intent.js"
-import type { LanguageContext } from "./language.js"
-import { MAX_NOTE_CHARS, MAX_NOTES, selectedNotes, type MemoryIdentity, type MemoryStore } from "./memory.js"
-import { mentionText } from "./mention-text.js"
-import { replyText } from "./reply-text.js"
+import type { LanguageContext } from "../i18n/language.js"
+import { MAX_NOTE_CHARS, MAX_NOTES, selectedNotes, type MemoryIdentity, type MemoryStore } from "../ports/memory.js"
+import { mentionText, replyText } from "../i18n/catalog.js"
 import { countText } from "./count-text.js"
-import { decideSummaryScope, needsScope, numericScopeLiteral, type SummarySlot, type SummaryDecision } from "./summary-scope.js"
+import { decideSummaryScope, needsScope, numericScopeLiteral, type SummarySlot, type SummaryDecision } from "../summary/scope.js"
 
 type Action = AskIntent | SummaryDecision | { readonly kind: "chat" } | { readonly kind: "reply"; readonly text: string }
 const reply = (text: string): Action => ({ kind: "reply", text })

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict"
 import test from "node:test"
-import { countText } from "../src/core/count-text.js"
-import { resolveIntent } from "../src/core/intent.js"
+import { countText } from "../src/core/interaction/count-text.js"
+import { resolveIntent } from "../src/core/interaction/intent.js"
 
 test("Unicode text counters use graphemes and word-like segments", () => {
   assert.equal(countText("countCharacters", "👩‍💻!"), 2)

@@ -1,6 +1,7 @@
 import { Schema } from "effect"
-import type { ChatDriver, ChatMessage } from "./bot.js"
-import { uiLanguage } from "./language.js"
+import type { ChatDriver } from "../ports/capabilities.js"
+import type { ChatMessage } from "../message.js"
+import { copyFor } from "../i18n/catalog.js"
 
 export const RATE_WINDOW_MS = 5 * 60_000
 export const MAX_RATE_LIMIT = 10_000
@@ -62,10 +63,5 @@ export class ListenerRateLimit {
 
 export function quotaNotice(language: string, seconds: number): string | undefined {
   if (seconds <= 0) return // The queued notice is stale; don't replace it with a recovery announcement.
-  switch (uiLanguage(language)) {
-    case "tr": return `Biraz hızlı gittik. ${seconds} saniye sonra yeniden deneyebilirsin.`
-    case "es": return `Has alcanzado tu límite temporal. Vuelve a intentarlo en ${seconds} s.`
-    case "sv": return `Du har nått din tillfälliga gräns. Försök igen om ${seconds} s.`
-    default: return `You've reached your message limit. Try again in ${seconds} s.`
-  }
+  return copyFor(language).quota.notice(seconds)
 }

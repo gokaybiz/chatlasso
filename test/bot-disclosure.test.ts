@@ -2,7 +2,7 @@ import { intentFixture } from "./intent-fixtures.js"
 import { test } from "node:test"
 import assert from "node:assert/strict"
 import { Effect } from "effect"
-import { asksBotIdentity, assertsBotIdentity } from "../src/core/bot-disclosure.js"
+import { asksBotIdentity, assertsBotIdentity } from "../src/core/interaction/bot-disclosure.js"
 import { type ChatDriver } from "../src/core/bot.js"
 
 const fx = intentFixture()

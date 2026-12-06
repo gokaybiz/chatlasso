@@ -4,7 +4,7 @@ import assert from "node:assert/strict"
 import { Effect } from "effect"
 import { makeModelProvider } from "../src/core/model.js"
 import { type ChatMessage, type SummaryProvider } from "../src/core/bot.js"
-import type { WindowFrame, WindowPacket } from "../src/core/window-reasoning.js"
+import type { WindowFrame, WindowPacket } from "../src/core/evidence/window-reasoning.js"
 
 const fx = intentFixture()
 

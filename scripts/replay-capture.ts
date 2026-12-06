@@ -7,7 +7,7 @@ import { Effect } from "effect"
 import { MAX_MESSAGES, runBot, type ChatMessage, type SummaryProvider } from "../src/core/bot.js"
 import { makeChatDriver } from "../src/core/driver.js"
 import { makeWhatsAppParser } from "../src/adapters/msgplatforms/whatsapp/messages.js"
-import { addressedText } from "../src/core/bot-name.js"
+import { addressedText } from "../src/core/interaction/bot-name.js"
 import { messageBody, isControlText } from "../src/core/message.js"
 
 const invalid = () => new Error("Expected one bounded single-group native NDJSON capture.")

@@ -4,8 +4,8 @@ import assert from "node:assert/strict"
 import { Effect } from "effect"
 import { type ChatMessage, type SummaryProvider } from "../src/core/bot.js"
 import { makeModelProvider } from "../src/core/model.js"
-import { answerQuestion, type TranscriptRecord } from "../src/core/questions.js"
-import { batchStarts, evidenceRecords, questionWireInput } from "../src/core/question-context.js"
+import { answerQuestion, type TranscriptRecord } from "../src/core/evidence/questions.js"
+import { batchStarts, evidenceRecords, questionWireInput } from "../src/core/evidence/question-context.js"
 
 const fx = intentFixture()
 

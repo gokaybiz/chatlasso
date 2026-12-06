@@ -5,7 +5,7 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { Effect } from "effect"
 import { makeSqliteMemory } from "../src/adapters/storage/sqlite-memory.js"
-import { MAX_NOTE_CHARS } from "../src/core/memory.js"
+import { MAX_NOTE_CHARS } from "../src/core/ports/memory.js"
 
 const run = <A>(effect: Effect.Effect<A, Error>) => Effect.runPromise(effect)
 

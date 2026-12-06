@@ -1,9 +1,10 @@
 import { Effect, Exit } from "effect"
-import type { ChatDriver, ChatMessage } from "./bot.js"
+import type { ChatDriver } from "../ports/capabilities.js"
+import type { ChatMessage } from "../message.js"
 import type { MessageWindow } from "./windows.js"
 import type { StoredTurn } from "./dialogue.js"
-import type { ActivitySnapshot } from "./activity-reference.js"
-import type { SummarySlot } from "./summary-scope.js"
+import type { ActivitySnapshot } from "../evidence/activity-reference.js"
+import type { SummarySlot } from "../summary/scope.js"
 
 export type AskOrigin =
   | { readonly kind: "grounded"; readonly root: ChatMessage; readonly question: string; readonly window: MessageWindow; readonly language: string; readonly turns: readonly StoredTurn[]; readonly activity?: ActivitySnapshot }

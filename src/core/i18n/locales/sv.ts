@@ -1,0 +1,41 @@
+import { choices, sameNames } from "../format.js"
+import type { LocaleCopy } from "./types.js"
+
+export const sv = {
+  interaction: {
+    help: name => `Skriv @${name} i gruppen. Prova ”@${name} sammanfatta senaste veckan”. Du kan också fråga om samtalet, chatta utan historik eller be mig spara, hitta eller glömma en kort anteckning. Anteckningarna delas här. Upprepa den exakta texten för att ta bort din anteckning.`,
+    clarify:"Vad vill du att jag ska göra? Ange gärna vilka meddelanden eller vilken anteckning du menar.",
+    summaryScope: (slot, name, replyIdsGuaranteed) => (slot.missing === "end" ? `Från ${slot.start} till och med vilket datum (UTC, YYYY-MM-DD)?` :
+      slot.missing === "start" ? `Slutdatum är ${slot.end}. Vilket är startdatumet (UTC, YYYY-MM-DD)?` :
+      "Hur många av de senaste meddelandena ska jag sammanfatta, eller vilka datum i UTC? Det går också bra att ange till exempel ”senaste veckan”.") +
+      (replyIdsGuaranteed ? "" : ` Använd Svara om det går, eller be @${name} om en ny sammanfattning och ange hela intervallet.`),
+    failed:"Jag kunde inte slutföra förfrågan.", unavailable:"Anteckningar är inte tillgängliga för den här förfrågan.",
+    added:"Sparat i samtalets anteckningar.", duplicate:"Du har redan sparat den anteckningen här.", full:"Samtalets anteckningar är fulla. Ta först bort en av dina egna.",
+    removed:"Din anteckning är borttagen.", notOwned:"Jag hittade ingen av dina anteckningar med exakt den texten.", noNotes:"Jag hittade inga matchande anteckningar här."
+  },
+  reply: {
+    summaryTooLarge: "Intervallet är för stort för att sammanfatta. Försök med färre meddelanden eller kortare tid.",
+    summaryFailed: "Meddelandena kunde inte hämtas eller sammanfattas. Kontrollera inställningarna och försök igen.",
+    summaryNoContent: "Jag läste meddelandena, men kunde inte skriva en sammanfattning den här gången.",
+    askTooLarge: "Intervallet är för stort att granska. Försök med färre meddelanden eller en kortare tidsperiod.",
+    evidenceTooLarge: "För många relevanta avsnitt för ett enda svar. Precisera personen, händelsen eller datumet.", unconfirmed: "Jag kunde inte bekräfta ett svar utifrån den tillgängliga informationen.",
+    whichPerson: labels => sameNames(labels) ? "Flera deltagare använder det namnet. Kan du citera ett meddelande eller ge en detalj?" :
+      `Vilken deltagare menar du? Ange ett av dessa visningsnamn: ${choices(labels)}`,
+    limitedHistory: n => `Bara de senaste ${n} tillgängliga meddelandena inom perioden ingår; äldre meddelanden söktes inte igenom.`,
+    askFailed: "Jag kunde inte söka efter svaret i meddelandena. Försök igen.",
+    unsupported: "Den här sammanfattningstjänsten stöder inte frågor.",
+    refused: "Jag kan inte utföra åtgärder utanför chatten. Jag kan bara svara på frågor om samtalet.",
+    generalFailed: "Jag kunde inte ge ett fristående svar. Försök igen.", generalUnsupported: "Den här leverantören stöder inte fristående frågor.",
+    generalUnknown: "Jag är inte säker och kan inte kontrollera det mot en aktuell källa.", generalRefused: "Jag kan svara på frågor men inte öppna filer, köra kommandon eller söka på nätet.",
+    atLimit: n => `Meddelandegränsen (${n}) har nåtts.`, moreTime: "Försök med en längre tidsperiod:", moreMessages: "Försök med fler meddelanden:",
+    sampleScope: (scanned, shown) => `${scanned} tillgängliga meddelanden genomsöktes; svaret använder exempel från ${shown} utvalda meddelanden och är ingen fullständig jämförelse.`, exampleInsufficient: "De utvalda exemplen räcker inte för en tillförlitlig jämförelse. Kan du precisera personen, händelsen eller tiden?"
+  },
+  grounded: {
+    discussionAbsent: count => `Jag gick igenom ${count} ${count === 1 ? "meddelande" : "meddelanden"} och hittade inget om det ämnet.`,
+    missing: (q, count) => `Jag hittade inget svar på ”${q}” bland de ${count} meddelanden jag gick igenom.`,
+    unverified: (q, count) => `Jag kunde inte bekräfta ett svar på ”${q}” utifrån de ${count} meddelanden jag gick igenom.`
+  },
+  summary: { title: "Chattsammanfattning", included: "Antal meddelanden", events: "Händelser", people: "Deltagare", topics: "Diskussioner", agreement: "Enighet", open: "Olösta frågor", empty: "Inga meddelanden fanns i intervallet." },
+  activity: { title: "Deltagande", messages: "meddelanden", topics: "Ämnesexempel från ett urval av meddelanden", other: "Övriga", unknown: "Okänd avsändare", sparse: "inget återkommande uttryck", example: "t.ex.", unknownName: "Namnlös deltagare" },
+  quota: { notice: (seconds: number) => `Du har nått din tillfälliga gräns. Försök igen om ${seconds} s.` }
+} satisfies LocaleCopy

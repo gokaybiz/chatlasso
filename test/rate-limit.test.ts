@@ -1,7 +1,7 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
 import { Effect } from "effect"
-import { ListenerRateLimit, MAX_RATE_LIMIT, quotaNotice, quotaSubject, RATE_WINDOW_MS } from "../src/core/rate-limit.js"
+import { ListenerRateLimit, MAX_RATE_LIMIT, quotaNotice, quotaSubject, RATE_WINDOW_MS } from "../src/core/runtime/rate-limit.js"
 import type { ChatDriver, ChatMessage } from "../src/core/bot.js"
 
 const never = () => Effect.die("unexpected capability")

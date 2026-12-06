@@ -1,11 +1,11 @@
 import { createHash } from "node:crypto"
-import { MAX_UTTERANCE_CHARS, type ChatMessage } from "./message.js"
+import { MAX_UTTERANCE_CHARS, type ChatMessage } from "../message.js"
 import type { AskOrigin } from "./ask-replies.js"
-import { share } from "./activity-reference.js"
-import { senderHashOf } from "./sender-privacy.js"
-import { matchParticipants, type ParticipantHint } from "./participants.js"
-import { withReplyLinks } from "./question-context.js"
-import type { AnswerInput, DialogueContext, DialogueTurn, FollowUpInput, FollowUpPlan, PriorEvidence, TranscriptRecord } from "./questions.js"
+import { share } from "../evidence/activity-reference.js"
+import { senderHashOf } from "../evidence/sender-privacy.js"
+import { matchParticipants, type ParticipantHint } from "../evidence/participants.js"
+import { withReplyLinks } from "../evidence/question-context.js"
+import type { AnswerInput, DialogueContext, DialogueTurn, FollowUpInput, FollowUpPlan, PriorEvidence, TranscriptRecord } from "../evidence/questions.js"
 
 const MAX_TURNS = 4, UTTERANCE_CHARS = 800, REPLY_CHARS = 1800
 const clip = (s: string, n: number) => s.length <= n ? s : s.slice(0, Math.floor((n - 1) / 2)) + "…" + s.slice(-Math.ceil((n - 1) / 2))

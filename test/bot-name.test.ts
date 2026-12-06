@@ -1,6 +1,6 @@
 import { test } from "node:test"
 import assert from "node:assert/strict"
-import { addressedText, parseBotName } from "../src/core/bot-name.js"
+import { addressedText, parseBotName } from "../src/core/interaction/bot-name.js"
 import { routeMessage } from "../src/core/routing.js"
 import type { UnifiedData } from "../src/core/message.js"
 

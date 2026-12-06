@@ -2,7 +2,7 @@ import { chmodSync, mkdirSync } from "node:fs"
 import { join } from "node:path"
 import { DatabaseSync } from "node:sqlite"
 import { Effect } from "effect"
-import { MAX_NOTE_CHARS, MAX_NOTES, type MemoryScope, type MemoryStore } from "../../core/memory.js"
+import { MAX_NOTE_CHARS, MAX_NOTES, type MemoryScope, type MemoryStore } from "../../core/ports/memory.js"
 
 const validKey = (value: string) => typeof value === "string" && !!value.trim() && value.length <= 512 && !value.includes("\0")
 const validScope = (scope: MemoryScope) => validKey(scope.namespace) && validKey(scope.chatId) && validKey(scope.threadId)

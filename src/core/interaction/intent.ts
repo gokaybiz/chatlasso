@@ -1,8 +1,8 @@
 import { Option, Schema } from "effect"
-import { MAX_NOTE_CHARS } from "./memory.js"
-import { MAX_UTTERANCE_CHARS } from "./message.js"
-import { decideSummaryScope, type SummaryDecision, type SummarySlot } from "./summary-scope.js"
-import { parseWindow, type MessageWindow } from "./windows.js"
+import { MAX_NOTE_CHARS } from "../ports/memory.js"
+import { MAX_UTTERANCE_CHARS } from "../message.js"
+import { decideSummaryScope, type SummaryDecision, type SummarySlot } from "../summary/scope.js"
+import { parseWindow, type MessageWindow } from "../conversation/windows.js"
 
 export const IntentPlanSchema = Schema.Struct({
   kind: Schema.Literals(["chat", "summary", "ask", "remember", "recall", "forget", "countCharacters", "countWords", "countLetter", "readLink", "help", "clarify", "refuse"]),

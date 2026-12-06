@@ -1,14 +1,6 @@
-// A search outcome is known locally. Never publish an unverified model-written explanation of why
-// something was absent. Quote the user's information question, not the rejected answer or an old turn.
-function subject(question: string) {
-  const line = question.replace(/[\p{C}\s]+/gu, " ").trim(), end = line.search(/[?？؟]/u)
-  const chars = Array.from(end > 0 ? line.slice(0, end + 1) : line)
-  return chars.length <= 160 ? chars.join("") : chars.slice(0, 159).join("") + "…"
-}
-
 // Compact UI strings for history languages outside the four full UI translations.
 // The separately displayed number is the actual scope size, not a model estimate or a citation.
-const outcomes: Readonly<Record<string, readonly [missing: string, unverified: string, discussionAbsent: string]>> = {
+export const outcomes: Readonly<Record<string, readonly [missing: string, unverified: string, discussionAbsent: string]>> = {
   af:["Ek het geen antwoord in hierdie boodskappe gevind nie.","Ek kon nie die antwoord uit hierdie boodskappe bevestig nie.","Ek het geen bespreking van dié onderwerp in hierdie boodskappe gevind nie."],
   am:["በእነዚህ መልዕክቶች ውስጥ መልስ አላገኘሁም።","ከእነዚህ መልዕክቶች መልሱን ማረጋገጥ አልቻልኩም።","በመረመርኳቸው መልዕክቶች ውስጥ ስለዚህ ጉዳይ ውይይት አላገኘሁም።"],
   ar:["لم أجد جوابًا في هذه الرسائل.","لم أتمكن من تأكيد الإجابة من هذه الرسائل.","لم أجد نقاشًا حول هذا الموضوع في الرسائل التي راجعتها."],
@@ -63,26 +55,4 @@ const outcomes: Readonly<Record<string, readonly [missing: string, unverified: s
   vi:["Mình không tìm thấy câu trả lời trong những tin nhắn này.","Mình không thể xác nhận câu trả lời từ những tin nhắn này.","Mình không thấy chủ đề này được nhắc đến trong những tin nhắn đã xem."],
   yi:["איך האָב נישט געפֿונען קיין ענטפֿער אין די דאָזיקע מעלדונגען.","איך האָב נישט געקענט באַשטעטיקן דעם ענטפֿער לויט די דאָזיקע מעלדונגען.","אין די מעלדונגען וואָס איך האָב דורכגעקוקט האָב איך נישט געפֿונען קיין דערמאָנונג פֿון דער טעמע."],
   zh:["我没有在这些消息中找到答案。","仅凭这些消息，我无法证实答案。","在我查看的消息中，没有看到有人提到这个话题。"]
-}
-
-export function groundedNotice(kind: "missing" | "unverified" | "discussionAbsent", question: string, count: number, language: string): string {
-  const phrases = Object.hasOwn(outcomes, language) ? outcomes[language] : undefined
-  if (kind === "discussionAbsent") {
-    switch (language) {
-      case "tr": return `İncelediğim ${count} mesajda bu konuyla ilgili bir konuşmaya rastlamadım.`
-      case "en": return `I found no discussion of this topic in the ${count} ${count === 1 ? "message" : "messages"} I checked.`
-      case "sv": return `Jag gick igenom ${count} ${count === 1 ? "meddelande" : "meddelanden"} och hittade inget om det ämnet.`
-      case "es": return `Revisé ${count} ${count === 1 ? "mensaje" : "mensajes"} y no encontré ninguna mención de este tema.`
-      default: return `${phrases?.[2] ?? "🔎 → ∅"} · ${count} 💬`
-    }
-  }
-  const missing = kind === "missing", q = subject(question)
-  switch (language) {
-    case "tr": return missing ? `İncelediğim ${count} mesajda “${q}” sorusunun yanıtını bulamadım.` : `Baktığım ${count} mesajdan “${q}” sorusuna doğrulanabilir bir yanıt çıkaramadım.`
-    case "en": { const unit = count === 1 ? "message" : "messages"
-      return missing ? `I couldn't find an answer to “${q}” in the ${count} ${unit} I checked.` : `I couldn't verify an answer to “${q}” from the ${count} ${unit} I checked.` }
-    case "sv": return missing ? `Jag hittade inget svar på ”${q}” bland de ${count} meddelanden jag gick igenom.` : `Jag kunde inte bekräfta ett svar på ”${q}” utifrån de ${count} meddelanden jag gick igenom.`
-    case "es": return missing ? `No encontré respuesta a «${q}» en los mensajes que revisé (${count}).` : `No pude confirmar una respuesta a «${q}» con los mensajes que revisé (${count}).`
-    default: return `“${q}”\n${phrases?.[missing ? 0 : 1] ?? (missing ? "🔎 → ∅" : "⚠ 🔎")} · ${count} 💬`
-  }
 }

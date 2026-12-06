@@ -3,9 +3,9 @@ import { test } from "node:test"
 import { Effect } from "effect"
 import { runBot, type ChatDriver, type ChatMessage, type HistoryQuery, type Summary, type SummaryProvider } from "../src/core/bot.js"
 import { makeModelProvider, type GenerateText, type ModelRequest } from "../src/core/model.js"
-import type { TranscriptRecord } from "../src/core/questions.js"
-import { hasSummaryContent } from "../src/core/summary-content.js"
-import { summarizeRecords } from "../src/core/summary-batches.js"
+import type { TranscriptRecord } from "../src/core/evidence/questions.js"
+import { hasSummaryContent } from "../src/core/summary/content.js"
+import { summarizeRecords } from "../src/core/summary/batches.js"
 import { formatWhatsAppSummary } from "../src/adapters/msgplatforms/whatsapp/format.js"
 
 const empty: Summary = { participants: [], discussions: [], events: [] }

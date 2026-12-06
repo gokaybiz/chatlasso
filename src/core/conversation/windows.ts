@@ -1,5 +1,5 @@
 import { DateTime } from "effect"
-import type { ChatMessage } from "./message.js"
+import type { ChatMessage } from "../message.js"
 
 export const MAX_MESSAGES = 20_000
 const units = ["seconds", "minutes", "hours", "days", "weeks", "months", "years"] as const

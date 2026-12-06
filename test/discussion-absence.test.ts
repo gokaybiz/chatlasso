@@ -1,7 +1,7 @@
 import { test } from "node:test"
 import assert from "node:assert/strict"
 import { Effect } from "effect"
-import { answerQuestion, type Answer, type EvidenceSelection, type PriorEvidence, type TranscriptRecord } from "../src/core/questions.js"
+import { answerQuestion, type Answer, type EvidenceSelection, type PriorEvidence, type TranscriptRecord } from "../src/core/evidence/questions.js"
 
 const window = { kind:"time" as const, max:20000, next:"8 days" }, question = "Was the diploma discussed? If so, what were the views?"
 const rows: TranscriptRecord[] = Array.from({length:30}, (_, i) => ({time:"t", speaker:"Peer", text:`Unrelated note ${i}. ` + "x".repeat(150)}))

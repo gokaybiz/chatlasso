@@ -2,10 +2,10 @@ import { intentFixture, chooseReport } from "./intent-fixtures.js"
 import { test } from "node:test"
 import assert from "node:assert/strict"
 import { Effect } from "effect"
-import { activityIntent, activityReport, activityResult } from "../src/core/activity.js"
-import { parseWindow } from "../src/core/windows.js"
+import { activityIntent, activityReport, activityResult } from "../src/core/evidence/activity.js"
+import { parseWindow } from "../src/core/conversation/windows.js"
 import { makeModelProvider, type ModelRequest } from "../src/core/model.js"
-import type { TopicInput } from "../src/core/activity-topics.js"
+import type { TopicInput } from "../src/core/evidence/activity-topics.js"
 import { type ChatDriver, type ChatMessage, type SummaryProvider, type HistoryQuery } from "../src/core/bot.js"
 
 const fx = intentFixture()

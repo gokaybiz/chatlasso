@@ -1,16 +1,10 @@
 import { detect } from "tinyld"
-import { isControlText } from "./message.js"
-import type { BotPersona } from "./persona.js"
+import { isControlText } from "../message.js"
+import type { BotPersona } from "../interaction/persona.js"
 
 export type ReplyLanguage = string
 export interface LanguageContext extends BotPersona { readonly language: ReplyLanguage }
-export type UiLanguage = "en" | "tr" | "sv" | "es"
-
-export function uiLanguage(language: string): UiLanguage | undefined {
-  switch (language) {
-    case "tr": case "sv": case "es": case "en": return language
-  }
-}
+export { uiLanguage, type UiLanguage } from "./catalog.js"
 
 /** Only an ISO-style language code may enter the trusted prompt, including for direct JS callers. */
 export function languageCode(value: unknown): string | undefined {

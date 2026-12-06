@@ -1,7 +1,7 @@
 import { Effect } from "effect"
 import { runBot, type BotOptions, type ChatDriver, type SummaryProvider } from "../src/core/bot.js"
-import type { WindowReasoner } from "../src/core/window-reasoning.js"
-import type { IntentPlan } from "../src/core/intent.js"
+import type { WindowReasoner } from "../src/core/evidence/window-reasoning.js"
+import type { IntentPlan } from "../src/core/interaction/intent.js"
 
 /** A scripted window planner can choose a local report when offered, otherwise search passages. */
 export const chooseReport: WindowReasoner = {

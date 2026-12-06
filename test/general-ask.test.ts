@@ -3,13 +3,13 @@ import assert from "node:assert/strict"
 import { Effect } from "effect"
 import { runBot, type ChatDriver, type ChatMessage, type GeneralAnswer, type SummaryProvider } from "../src/core/bot.js"
 import { addressed, withIntentPlans } from "./intent-fixtures.js"
-import { replyText } from "../src/core/reply-text.js"
+import { replyText } from "../src/core/i18n/catalog.js"
 import { makeModelProvider, type ModelRequest } from "../src/core/model.js"
-import { questionLanguage } from "../src/core/language.js"
+import { questionLanguage } from "../src/core/i18n/language.js"
 
 const command = (text: string, id = "request"): ChatMessage => ({ chatId: "fixture-room", threadId: "fixture-room", id, timestamp: Date.UTC(2025, 0, 1),
   speaker: "Fixture", text: addressed(text), fromSelf: false, isDirect: false, mentionsSelf: true, historical: false })
-const run = async (texts: string[], provider: SummaryProvider, plans: Readonly<Record<string, import("../src/core/intent.js").IntentPlan>>) => {
+const run = async (texts: string[], provider: SummaryProvider, plans: Readonly<Record<string, import("../src/core/interaction/intent.js").IntentPlan>>) => {
   const replies: string[] = [], calls: string[] = []
   const requests = texts.map((text, i) => command(text, String(i)))
   const driver: ChatDriver = {

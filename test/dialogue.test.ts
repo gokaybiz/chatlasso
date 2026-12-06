@@ -5,8 +5,8 @@ import { Effect } from "effect"
 import { type ChatDriver, type ChatMessage, type DialogueContext, type SummaryProvider } from "../src/core/bot.js"
 import { makeChatDriver } from "../src/core/driver.js"
 import { makeModelProvider } from "../src/core/model.js"
-import type { TranscriptRecord } from "../src/core/questions.js"
-import { replyText } from "../src/core/reply-text.js"
+import type { TranscriptRecord } from "../src/core/evidence/questions.js"
+import { replyText } from "../src/core/i18n/catalog.js"
 
 const fx = intentFixture()
 

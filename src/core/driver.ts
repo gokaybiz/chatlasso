@@ -1,9 +1,9 @@
 import { Effect } from "effect"
-import type { ChatDriver, ChatMessage, HistoryPage, HistoryQuery } from "./bot.js"
-import { inHistoryBounds, MAX_MESSAGES } from "./windows.js"
-import { messageBody, isControlText, platformParser, type ParsedMessage } from "./message.js"
-import { canonicalHash } from "./sender-privacy.js"
-import type { MemoryIdentity } from "./memory.js"
+import type { ChatDriver, HistoryPage, HistoryQuery } from "./ports/capabilities.js"
+import { inHistoryBounds, MAX_MESSAGES } from "./conversation/windows.js"
+import { messageBody, isControlText, platformParser, type ChatMessage, type ParsedMessage } from "./message.js"
+import { canonicalHash } from "./evidence/sender-privacy.js"
+import type { MemoryIdentity } from "./ports/memory.js"
 
 export type { PlatformParser, ParsedMessage } from "./message.js"
 export type ChatHistory<Native> =

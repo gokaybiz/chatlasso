@@ -1,7 +1,7 @@
 import type { ChatMessage } from "../../../core/bot.js"
-import { MAX_MESSAGES } from "../../../core/windows.js"
+import { MAX_MESSAGES } from "../../../core/conversation/windows.js"
 import { participantTag } from "./messages.js"
-import { redactSenderHashes } from "../../../core/sender-privacy.js"
+import { redactSenderHashes } from "../../../core/evidence/sender-privacy.js"
 
 const storedTag = / \[([0-9a-f]{8})\]$/u
 const publicName = (m: ChatMessage) => m.speakerName ?? "👤"

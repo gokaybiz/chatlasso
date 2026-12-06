@@ -1,8 +1,6 @@
 import { DateTime } from "effect"
-import type { Summary } from "./bot.js"
-import { replyText } from "./reply-text.js"
-import { uiLanguage, type UiLanguage } from "./language.js"
-import { hasSummaryContent, hasVisibleSummaryText, summaryLine } from "./summary-content.js"
+import { copyFor, replyText } from "../i18n/catalog.js"
+import { hasSummaryContent, hasVisibleSummaryText, summaryLine, type Summary } from "./content.js"
 
 export interface SummaryReport {
   readonly language: string
@@ -16,14 +14,6 @@ export interface SummaryReport {
   readonly summary: Summary | null
 }
 
-const labels = {
-  en: { title: "Chat summary", included: "Messages included", events: "Events", people: "Participants", topics: "Discussions", agreement: "Agreement", open: "Unresolved", empty: "No messages were available in this window." },
-  tr: { title: "Sohbet özeti", included: "İncelenen mesaj", events: "Olaylar", people: "Katılımcılar", topics: "Konular", agreement: "Uzlaşı", open: "Açık kalanlar", empty: "Bu aralıkta incelenecek mesaj yok." },
-  sv: { title: "Chattsammanfattning", included: "Antal meddelanden", events: "Händelser", people: "Deltagare", topics: "Diskussioner", agreement: "Enighet", open: "Olösta frågor", empty: "Inga meddelanden fanns i intervallet." },
-  es: { title: "Resumen del chat", included: "Mensajes incluidos", events: "Eventos", people: "Participantes", topics: "Debates", agreement: "Acuerdo", open: "Cuestiones pendientes", empty: "No hay mensajes disponibles en este intervalo." }
-} satisfies Record<UiLanguage, object>
-const symbols = { title: "💬", included: "💬", events: "📅", people: "👥", topics: "💭", agreement: "✓", open: "?", empty: "∅" }
-
 interface Style {
   text(value: string): string
   heading(value: string): string
@@ -33,7 +23,7 @@ const plain = (s: string) => s
 const plainStyle: Style = { text: plain, heading: plain, detail: plain }
 
 export function renderSummary(report: SummaryReport, style: Style = plainStyle): string {
-  const ui = uiLanguage(report.language), l = ui ? labels[ui] : symbols
+  const l = copyFor(report.language).summary
   const w = report.window, safe = (s: string) => style.text(summaryLine(s))
   const utc = (t: number) => DateTime.formatIso(DateTime.makeUnsafe(t))
   const scope = w.kind === "count" ? `${report.included}/${w.requestedCount}` : `${report.included} · ${utc(w.since)} → ${utc(w.before)}`

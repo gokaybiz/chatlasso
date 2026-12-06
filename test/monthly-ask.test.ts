@@ -4,7 +4,7 @@ import assert from "node:assert/strict"
 import { Effect } from "effect"
 import { type AnswerVerification, type ChatDriver, type ChatMessage, type ExampleAnswerInput } from "../src/core/bot.js"
 import { makeModelProvider } from "../src/core/model.js"
-import type { TranscriptRecord } from "../src/core/questions.js"
+import type { TranscriptRecord } from "../src/core/evidence/questions.js"
 
 const fx = intentFixture()
 

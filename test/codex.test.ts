@@ -9,8 +9,8 @@ import { join } from "node:path"
 import { Effect } from "effect"
 import { makeCodexProvider } from "../src/adapters/llms/codex.js"
 import { type ChatDriver, type ChatMessage } from "../src/core/bot.js"
-import type { SummaryReport } from "../src/core/report.js"
-import { summarizeRecords } from "../src/core/summary-batches.js"
+import type { SummaryReport } from "../src/core/summary/render.js"
+import { summarizeRecords } from "../src/core/summary/batches.js"
 
 const fx = intentFixture()
 

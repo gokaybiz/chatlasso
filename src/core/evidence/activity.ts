@@ -1,7 +1,7 @@
 import { Effect } from "effect"
-import type { ChatMessage } from "./bot.js"
+import type { ChatMessage } from "../message.js"
 import { sampledTopics, type TopicInput, type TopicReport } from "./activity-topics.js"
-import { uiLanguage } from "./language.js"
+import { copyFor } from "../i18n/catalog.js"
 import { senderHashOf } from "./sender-privacy.js"
 import { normalizedWords } from "./participants.js"
 import { share, type ActivityIntent, type ActivityRow, type ActivitySnapshot } from "./activity-reference.js"
@@ -21,13 +21,6 @@ export function activityIntent(question: string): ActivityIntent | undefined {
   return { topics, top: requested ? Math.max(1, Math.min(10, Number(requested))) : 10 }
 }
 
-const labels = {
-  tr: { title: "Katılım", messages: "mesaj", topics: "Konu örnekleri (mesajlardan; kişisel ilgi alanı çıkarımı değil)", other: "Diğer", unknown: "Göndereni belli olmayan", sparse: "tekrarlanan ifade yok", example: "ör." },
-  en: { title: "Participation", messages: "messages", topics: "Topic examples from sampled messages, not personal interests", other: "Others", unknown: "Unattributed", sparse: "no recurring phrase", example: "e.g." },
-  sv: { title: "Deltagande", messages: "meddelanden", topics: "Ämnesexempel från ett urval av meddelanden", other: "Övriga", unknown: "Okänd avsändare", sparse: "inget återkommande uttryck", example: "t.ex." },
-  es: { title: "Participación", messages: "mensajes", topics: "Ejemplos de temas en una muestra de mensajes", other: "Resto", unknown: "Sin remitente identificado", sparse: "sin expresión repetida", example: "p. ej." }
-}
-const symbols = { title: "👥", messages: "💬", topics: "💬 ≤48 / 👤", other: "…", unknown: "👤?", sparse: "—", example: "💬" }
 const inline = (s: string, limit: number) => s.slice(0, limit).replace(/[\p{C}\s]+/gu, " ").replace(/[*_`~@]/gu, "").trim()
 const stop = new Set(normalizedWords("the and for that this with from have were they them their about into what which when where who how you your are was has had not but all can will just today said discuss ile için gibi daha veya olan olarak konu konular hangi nedir nasıl bir bu şu ve da de mi ne kim çok var yok diye sonra önce evet hayır bence zaten böyle şöyle şöyleki şimdi biraz bugün kadar hakkında konuşalım konuşuyoruz benim senin bizim sizin değil bunu buna yine aynı yani mesaj abi tamam güzel ben sen biz siz ama hem için att och det den med som till inte har finns para por una uno las los del que con como hoy"))
 type Phrase = { term: string; count: number; example: string }
@@ -88,9 +81,9 @@ export const activityResult = Effect.fn("ChatSummarizer.activity")(function*(int
     groups.set(key, { key, label: displayName(m), senderHash: senderHashOf(m), count: 1, seen: 0, sampled: 0, excerpts: [], phrases: new Map() })
   }
   const sorted = [...groups.values()].sort((a, b) => b.count - a.count || (a.label ?? "").localeCompare(b.label ?? "", "en") || a.key.localeCompare(b.key, "en"))
-  const ranked = sorted.slice(0, intent.top), total = messages.length, code = uiLanguage(language), ui = code ? labels[code] : symbols
+  const ranked = sorted.slice(0, intent.top), total = messages.length, ui = copyFor(language).activity
   const amount = (count: number) => `${count} (${share(count, total, language)})`
-  const unknownName = code ? ({ tr: "Adı görünmeyen katılımcı", en: "Unnamed participant", sv: "Namnlös deltagare", es: "Participante sin nombre" })[code] : "👤"
+  const unknownName = ui.unknownName
   const rows: ActivityRow[] = []
   const prevalence = intent.topics ? collectPhrases(messages, ranked, language) : undefined
   const themes = prevalence && describe ? yield* sampledTopics(ranked.map(g => g.excerpts), maxChars, describe) : undefined

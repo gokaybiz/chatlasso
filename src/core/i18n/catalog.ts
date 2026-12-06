@@ -1,0 +1,21 @@
+import { Schema } from "effect"
+import { en } from "./locales/en.js"
+import { tr } from "./locales/tr.js"
+import { sv } from "./locales/sv.js"
+import { es } from "./locales/es.js"
+import { neutralCopy } from "./locales/neutral.js"
+import type { LocaleCopy, ReplyCopy } from "./locales/types.js"
+
+const UiLanguageSchema = Schema.Literals(["en", "tr", "sv", "es"])
+export type UiLanguage = typeof UiLanguageSchema.Type
+const isUiLanguage = Schema.is(UiLanguageSchema)
+export const uiLanguage = (language: string) => isUiLanguage(language) ? language : undefined
+const locales = { en, tr, sv, es } satisfies Record<UiLanguage, LocaleCopy>
+export const localeCopy = (language: string): LocaleCopy | undefined => isUiLanguage(language) ? locales[language] : undefined
+
+// Unknown languages use symbols for reports and replies, but English for interaction and cooldown notices.
+// A language with only grounded-outcome translations is handled by groundedNotice.
+const fallback = { ...neutralCopy, interaction: en.interaction, quota: en.quota }
+export const copyFor = (language: string) => localeCopy(language) ?? fallback
+export const mentionText = (language: string) => copyFor(language).interaction
+export const replyText = (language: string): ReplyCopy => copyFor(language).reply

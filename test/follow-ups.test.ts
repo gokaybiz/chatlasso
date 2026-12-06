@@ -2,7 +2,7 @@ import { intentFixture, chooseReport } from "./intent-fixtures.js"
 import { test } from "node:test"
 import assert from "node:assert/strict"
 import { Effect } from "effect"
-import { AskReplies } from "../src/core/ask-replies.js"
+import { AskReplies } from "../src/core/conversation/ask-replies.js"
 import { type ChatDriver, type ChatMessage, type SummaryProvider } from "../src/core/bot.js"
 import { makeModelProvider } from "../src/core/model.js"
 

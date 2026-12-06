@@ -4,8 +4,8 @@ import { homedir } from "node:os"
 import { pathToFileURL } from "node:url"
 import { makeCodexProvider } from "./adapters/llms/codex.js"
 import { MAX_MESSAGES, runBot, type ChatDriver, type SummaryProvider } from "./core/bot.js"
-import { readPersona } from "./core/persona.js"
-import { MAX_RATE_LIMIT, type RateLimitOptions } from "./core/rate-limit.js"
+import { readPersona } from "./core/interaction/persona.js"
+import { MAX_RATE_LIMIT, type RateLimitOptions } from "./core/runtime/rate-limit.js"
 
 const help = `Chat Summarizer — default driver: WhatsApp (Baileys)
   npm start -- --session-info  show the WhatsApp session path and credential-file presence (offline)

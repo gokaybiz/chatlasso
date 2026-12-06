@@ -1,8 +1,8 @@
 import assert from "node:assert/strict"
 import test from "node:test"
 import { Effect } from "effect"
-import { resolveIntent as resolve } from "../src/core/intent.js"
-import { selectedNotes } from "../src/core/memory.js"
+import { resolveIntent as resolve } from "../src/core/interaction/intent.js"
+import { selectedNotes } from "../src/core/ports/memory.js"
 import { makeModelProvider, type ModelRequest } from "../src/core/model.js"
 
 const resolveIntent = (proposal: unknown, utterance: string, max: number) => resolve(proposal, utterance, max, Date.UTC(2025, 2, 7))

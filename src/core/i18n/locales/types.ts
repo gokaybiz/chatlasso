@@ -1,0 +1,33 @@
+import type { SummarySlot } from "../../summary/scope.js"
+
+export interface InteractionCopy {
+  help: (name: string) => string
+  summaryScope: (slot: SummarySlot, name: string, replyIdsGuaranteed?: boolean) => string
+  clarify: string; failed: string; unavailable: string; added: string; duplicate: string; full: string; removed: string; notOwned: string; noNotes: string
+}
+export interface ReplyCopy {
+  summaryTooLarge: string; summaryFailed: string; summaryNoContent: string; askTooLarge: string; askFailed: string; unsupported: string; refused: string
+  generalFailed: string; generalUnsupported: string; generalUnknown: string; generalRefused: string
+  evidenceTooLarge: string; unconfirmed: string; whichPerson(labels: readonly string[]): string; limitedHistory(n: number): string
+  atLimit(n: number): string; moreTime: string; moreMessages: string; sampleScope(scanned: number, shown: number): string; exampleInsufficient: string
+}
+export interface GroundedCopy {
+  missing(question: string, count: number): string
+  unverified(question: string, count: number): string
+  discussionAbsent(count: number): string
+}
+export interface SummaryCopy {
+  title: string; included: string; events: string; people: string; topics: string; agreement: string; open: string; empty: string
+}
+export interface ActivityCopy {
+  title: string; messages: string; topics: string; other: string; unknown: string; sparse: string; example: string; unknownName: string
+}
+export interface QuotaCopy { notice(seconds: number): string }
+export interface LocaleCopy {
+  readonly interaction: InteractionCopy
+  readonly reply: ReplyCopy
+  readonly grounded: GroundedCopy
+  readonly summary: SummaryCopy
+  readonly activity: ActivityCopy
+  readonly quota: QuotaCopy
+}

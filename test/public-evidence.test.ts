@@ -2,12 +2,12 @@ import { intentFixture } from "./intent-fixtures.js"
 import { test } from "node:test"
 import assert from "node:assert/strict"
 import { Effect } from "effect"
-import { activityReport } from "../src/core/activity.js"
+import { activityReport } from "../src/core/evidence/activity.js"
 import { type ChatDriver, type ChatMessage } from "../src/core/bot.js"
 import { makeModelProvider } from "../src/core/model.js"
-import { answerQuestion, type TranscriptRecord } from "../src/core/questions.js"
-import { omitInventedOrdinals } from "../src/core/source-markers.js"
-import { groundedNotice } from "../src/core/question-notices.js"
+import { answerQuestion, type TranscriptRecord } from "../src/core/evidence/questions.js"
+import { omitInventedOrdinals } from "../src/core/evidence/source-markers.js"
+import { groundedNotice } from "../src/core/i18n/grounded.js"
 
 const fx = intentFixture()
 

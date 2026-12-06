@@ -1,0 +1,42 @@
+import { choices, sameNames } from "../format.js"
+import type { LocaleCopy } from "./types.js"
+
+export const en = {
+  interaction: {
+    help: name => `Address @${name} in this group. Try “@${name} catch me up on the last week” or ask what the group decided. You can chat without reading history, or ask me to remember, recall or forget a short note. Saved notes are shared in this conversation; to remove your note, repeat its exact text.`,
+    clarify:"What would you like me to do? If you mean a particular set of messages or a saved note, please say which.",
+    summaryScope: (slot, name, replyIdsGuaranteed) => (slot.missing === "end" ? `Starting on ${slot.start}, through which UTC date (YYYY-MM-DD)?` :
+      slot.missing === "start" ? `Ending on ${slot.end}, what is the first UTC date (YYYY-MM-DD)?` :
+      "How many recent messages should I summarize, or which UTC days? A duration like “1 week” also works.") +
+      (replyIdsGuaranteed ? "" : ` Use Reply if supported, or send @${name} a new summary request with the full scope.`),
+    failed:"I couldn't complete that request.", unavailable:"Saved notes are not available for this request.",
+    added:"Saved to this conversation’s notes.", duplicate:"You already saved that note here.", full:"This conversation’s notes are full. You can forget one of your notes first.",
+    removed:"Removed your note.", notOwned:"I couldn't find that exact note among the ones you saved here.", noNotes:"I found no matching saved notes here."
+  },
+  reply: {
+    summaryTooLarge: "That window is too large to summarize safely. Try a smaller message count or time range.",
+    summaryFailed: "I couldn't retrieve or summarize these messages. Check the service configuration and try again.",
+    summaryNoContent: "I read the messages, but couldn't write a summary this time.",
+    askTooLarge: "That question window is too large to check safely. Try a smaller count or shorter time range.",
+    evidenceTooLarge: "Too many relevant passages to compare in one answer. Ask about a more specific person, event or date.",
+    unconfirmed: "I couldn't verify an answer from the available context.",
+    whichPerson: labels => sameNames(labels) ? "More than one participant uses that name. Can you quote a message or add a detail?" :
+      `Which participant do you mean? Use one of these display names: ${choices(labels)}`,
+    limitedHistory: n => `Only the latest ${n} available messages in this period are in scope; older messages were not searched.`,
+    askFailed: "I couldn't check these messages for an answer. Please try again.",
+    unsupported: "Question answering is not supported by this summary provider.",
+    refused: "I can’t perform actions outside this chat; I can only answer questions about the conversation.",
+    generalFailed: "I couldn't provide a standalone answer. Please try again.", generalUnsupported: "Standalone questions are not supported by this provider.",
+    generalUnknown: "I don't know for sure, and I can't check live sources.", generalRefused: "I can answer questions, but I can't perform outside actions like opening files or running commands.",
+    atLimit: n => `The message limit (${n}) has been reached.`, moreTime: "Try a longer time range:", moreMessages: "Try a larger message count:",
+    sampleScope: (scanned, shown) => `I scanned ${scanned} accessible messages; this answer uses examples from ${shown} selected messages, not an exhaustive comparison.`, exampleInsufficient: "These selected examples aren't enough to compare reliably. Could you narrow the person, event or time?"
+  },
+  grounded: {
+    discussionAbsent: count => `I found no discussion of this topic in the ${count} ${count === 1 ? "message" : "messages"} I checked.`,
+    missing: (q, count) => `I couldn't find an answer to “${q}” in the ${count} ${count === 1 ? "message" : "messages"} I checked.`,
+    unverified: (q, count) => `I couldn't verify an answer to “${q}” from the ${count} ${count === 1 ? "message" : "messages"} I checked.`
+  },
+  summary: { title: "Chat summary", included: "Messages included", events: "Events", people: "Participants", topics: "Discussions", agreement: "Agreement", open: "Unresolved", empty: "No messages were available in this window." },
+  activity: { title: "Participation", messages: "messages", topics: "Topic examples from sampled messages, not personal interests", other: "Others", unknown: "Unattributed", sparse: "no recurring phrase", example: "e.g.", unknownName: "Unnamed participant" },
+  quota: { notice: (seconds: number) => `You've reached your message limit. Try again in ${seconds} s.` }
+} satisfies LocaleCopy

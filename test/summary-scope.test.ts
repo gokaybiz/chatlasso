@@ -2,7 +2,7 @@ import assert from "node:assert/strict"
 import { test } from "node:test"
 import { Effect } from "effect"
 import { runBot, type ChatDriver, type ChatMessage, type HistoryQuery, type IntentPlan, type SummaryProvider, type SummaryReport } from "../src/core/bot.js"
-import { decideSummaryScope } from "../src/core/summary-scope.js"
+import { decideSummaryScope } from "../src/core/summary/scope.js"
 
 const day = (n: number) => Date.UTC(2025, 2, n)
 const cutoff = day(7) + 12 * 3_600_000

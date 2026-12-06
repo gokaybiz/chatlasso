@@ -3,8 +3,8 @@ import { test } from "node:test"
 import assert from "node:assert/strict"
 import { Effect } from "effect"
 import { type ChatMessage, type SummaryProvider } from "../src/core/bot.js"
-import { answerQuestion, type AnswerVerification, type TranscriptRecord } from "../src/core/questions.js"
-import { fitDialogue } from "../src/core/dialogue.js"
+import { answerQuestion, type AnswerVerification, type TranscriptRecord } from "../src/core/evidence/questions.js"
+import { fitDialogue } from "../src/core/conversation/dialogue.js"
 import { makeModelProvider } from "../src/core/model.js"
 
 const fx = intentFixture()
