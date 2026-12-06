@@ -400,7 +400,7 @@ test("a live linked owner may use the callsign, while a synchronous callsign ech
   assert.equal(sent.length, 1)
   assert.equal(sent[0]![0], room)
   assert.equal(sent[0]![2]!.quoted.key.id, owner.key.id)
-  assert.equal(sent[0]![1].text, "🤖 Gokai: 2+2 is 4.")
+  assert.equal(sent[0]![1].text, "🤖 2+2 is 4.")
 })
 
 test("history resolves missing push names only through a stable observed group participant tag", async t => {
@@ -578,11 +578,11 @@ test("WhatsApp native summary clarifications resolve count, duration and yearles
     assert.ok(requests[0]!.instructions.includes('{"kind":"summary","window":null,"text":null}'))
     assert.deepEqual(JSON.parse(requests[1]!.input), { utterance: scenario.reply, missingSummaryArgument: "scope" })
     assert.equal(requests[1]!.operation, "planIntent")
-    assert.equal(sent[0]!.body, "🤖 Gokai: Tabii. Ne kadar geriye gideyim? Mesela “son iki gün” ya da “son 50 mesaj” diyebilirsin.")
+    assert.equal(sent[0]!.body, "🤖 Tabii. Ne kadar geriye gideyim? Mesela “son iki gün” ya da “son 50 mesaj” diyebilirsin.")
     assert.deepEqual(sent.map(send => send.target), [`request-${index}`, replyId])
     assert.deepEqual(reads.map(read => read.anchor), [`request-${index}`])
     assert.deepEqual(summarizeInputs, [scenario.expected])
-    assert.equal(sent[1]!.body.includes("Fixture recap."), true)
+    assert.match(sent[1]!.body, /^🤖 Fixture recap\.\n/)
     if (index === 0) assert.deepEqual(reads[0]!.query, { limit: 3 })
     if (index === 1) assert.deepEqual(reads[0]!.query, { limit: 20_001, since: seconds(2026, 11, 30, 12) * 1000 })
     if (index === 2) assert.deepEqual(reads[0]!.query, { limit: 20_001, since: seconds(2026, 12, 1) * 1000, until: seconds(2026, 12, 4) * 1000 })

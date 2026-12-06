@@ -43,7 +43,7 @@ To use the library in another ESM project, run `npm install <git-url>#<commit>` 
 
 4. Use only a group whose members consent to archiving and model processing. With no other listener using the profile, `npm start` starts the compiled bot. To connect **without** collecting history, loading a model or replying, use `CHAT_LISTEN_ONLY=1 npm start`. Stop with Ctrl+C. Rebuild after source changes; a running process does not reload them.
 
-A public name and a provider with `planIntent` are required for an active listener. Missing either stops startup, rather than enabling a different interface. The name is case-insensitive, starts with an ASCII letter, and may contain letters, digits and underscores (up to 32 characters). `MOOD` is optional: `diplomatic`, `friendly`, `playful`, `quirky`, `cynical` or `direct`. It changes prose, not evidence requirements. The WhatsApp adapter marks its messages with 🤖 for readers and reserves outgoing IDs before sending to suppress echoes, including on restart.
+A public name and a provider with `planIntent` are required for an active listener. Missing either stops startup, rather than enabling a different interface. The name is case-insensitive, starts with an ASCII letter, and may contain letters, digits and underscores (up to 32 characters). `MOOD` is optional: `diplomatic`, `friendly`, `playful`, `quirky`, `cynical` or `direct`. It changes prose, not evidence requirements. WhatsApp replies start with `🤖 `, not the bot’s name. The adapter reserves outgoing message IDs before sending to suppress echoes, including after a restart; the emoji is only for readers.
 
 ## How routing works
 

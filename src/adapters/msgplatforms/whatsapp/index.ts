@@ -18,7 +18,7 @@ import { connect, type Socket } from "./socket.js"
 
 export interface WhatsAppOptions {
   readonly stateDir?: string
-  /** Public name in the automated message signature. Never used to authenticate replies. */
+  /** Optional public handle. Validated if supplied; not part of the outgoing reply prefix. */
   readonly botName?: string
   /** Exact WhatsApp group IDs. Direct chats are not supported. */
   readonly allowedChats?: readonly string[]
@@ -79,8 +79,7 @@ function memoryAuthor(raw: WAMessage, request: ChatMessage, account: string) {
 
 export function makeWhatsAppDriver(options: WhatsAppOptions = {}, overrides: Partial<Runtime> = {}): ChatDriver & { readonly setup: Effect.Effect<void, Error>; readonly listChats: Effect.Effect<Chats, Error> } {
   const runtime = { ...defaults, ...overrides }
-  const { botName } = readPersona({ botName: options.botName })
-  const signature = botName ? `🤖 ${botName}: ` : "🤖 "
+  readPersona({ botName: options.botName })
   const allowed = new Set(options.allowedChats)
   const permits = (chat: string) => isJidGroup(chat) && allowed.has(chat)
   const { accountDir, authDir } = whatsAppProfile(options.stateDir)
@@ -267,7 +266,7 @@ export function makeWhatsAppDriver(options: WhatsAppOptions = {}, overrides: Par
         // Reserve before send: an echo can beat its acknowledgement, or the acknowledgement can be lost.
         if (live.store.reserveId(request.chatId, messageId, Date.now()) === undefined) throw new Error("WhatsApp reply ID reservation failed")
         onNativeId?.(messageId)
-        await live.socket.sendMessage(request.chatId, { text: signature + attribution.outgoing(request.chatId, text), linkPreview: null }, { quoted: raw, messageId })
+        await live.socket.sendMessage(request.chatId, { text: `🤖 ${attribution.outgoing(request.chatId, text)}`, linkPreview: null }, { quoted: raw, messageId })
       }, catch: () => new Error("WhatsApp reply unavailable")
     })
   }
