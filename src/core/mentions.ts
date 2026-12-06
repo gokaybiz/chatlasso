@@ -5,6 +5,7 @@ import type { LanguageContext } from "./language.js"
 import { MAX_NOTE_CHARS, MAX_NOTES, selectedNotes, type MemoryIdentity, type MemoryStore } from "./memory.js"
 import { mentionText } from "./mention-text.js"
 import { replyText } from "./reply-text.js"
+import { countText } from "./count-text.js"
 import { decideSummaryScope, needsScope, numericScopeLiteral, type SummarySlot, type SummaryDecision } from "./summary-scope.js"
 
 type Action = AskIntent | SummaryDecision | { readonly kind: "chat" } | { readonly kind: "reply"; readonly text: string }
@@ -36,6 +37,12 @@ export const addressedAction = Effect.fn("ChatSummarizer.addressedAction")(funct
   const intent = resolveIntent(raw, utterance, max, message.timestamp)
   if (!intent) return reply(ui.clarify)
   switch (intent.kind) {
+    case "countCharacters": case "countWords": case "countLetter": {
+      if (!message.text.includes(intent.text)) return reply(ui.clarify)
+      const count = countText(intent.kind, intent.text, intent.kind === "countLetter" ? intent.needle : undefined, context.language)
+      return reply(String(count))
+    }
+    case "readLink": return reply(ui.clarify)
     case "chat": return { kind: "chat" }
     case "ask": case "summary": case "summary-needs-input": return intent
     case "help": return reply(ui.help(context.botName!))
