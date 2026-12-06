@@ -26,6 +26,8 @@ import { languageCode, questionLanguage, selectLanguage, type LanguageContext } 
 export type { ParticipantHint } from "./participants.js"
 import type { WindowReasoner, WindowScope } from "./window-reasoning.js"
 import type { IntentPlan } from "./intent.js"
+import type { LinkReader } from "./link-reader.js"
+export type { LinkReader } from "./link-reader.js"
 import type { MemoryIdentity, MemoryQuery, MemoryStore } from "./memory.js"
 export type { WindowReasoner, WindowScope, WindowFrame, WindowPacket, WindowDraft, WindowRoute } from "./window-reasoning.js"
 export type { LanguageContext, ReplyLanguage } from "./language.js"
@@ -104,6 +106,8 @@ export interface SummaryProvider {
   pickMemories?(input: MemoryQuery, language?: LanguageContext): Effect.Effect<readonly number[], Error>
 }
 export interface BotOptions extends BotPersona {
+  /** Optional explicit-URL reader. Never made available as a model tool. */
+  readonly linkReader?: LinkReader
   readonly memory?: MemoryStore
   /** Used when no history language is known, including for help. Defaults to English. */
   readonly defaultLanguage?: string
