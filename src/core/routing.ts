@@ -16,9 +16,13 @@ export function publicUtterance(name: string | undefined, message: UnifiedData) 
 }
 
 /** Pure admission. The host resolves the branch by exact room/thread/native parent, then confirms delivery before work. */
-export function routeMessage<Target>(message: UnifiedData, name: string, target?: Target): Route<Target> | undefined {
-  if (message.historical !== false || message.isDirect !== false ||
-      !(message.fromSelf === false && message.selfOrigin === undefined || message.fromSelf === true && message.selfOrigin === "operator")) return
+export function routeMessage<Target>(message: UnifiedData, name: string, target?: Target, allowedDirectChats: ReadonlySet<string> = new Set()): Route<Target> | undefined {
+  const direct = message.isDirect === true
+  if (message.historical !== false || (direct
+      ? !allowedDirectChats.has(message.chatId) || message.threadId !== message.chatId
+      : message.isDirect !== false) ||
+      (direct ? message.fromSelf !== false || message.selfOrigin !== undefined :
+        !(message.fromSelf === false && message.selfOrigin === undefined || message.fromSelf === true && message.selfOrigin === "operator"))) return
   const addressed = publicUtterance(name, message)
   if (addressed === undefined && target === undefined) return
   const utterance = addressed ?? messageBody(message)

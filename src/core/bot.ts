@@ -39,6 +39,7 @@ export const runBot = Effect.fn("ChatLasso.run")(function*(driver: ChatDriver, p
   const persona = yield* Effect.try({ try: () => readPersona(options),
     catch: error => error instanceof Error ? error : new Error("Invalid bot name or mood") })
   const { botName } = persona
+  const allowedDirectChats = new Set(options.allowedDirectChats ?? [])
   const defaultLanguage = languageCode(options.defaultLanguage ?? "en")
   if (!defaultLanguage) return yield* Effect.fail(new Error("Expected a language code such as en or tr"))
   const max = options.maxMessages ?? MAX_MESSAGES
@@ -63,7 +64,7 @@ export const runBot = Effect.fn("ChatLasso.run")(function*(driver: ChatDriver, p
   const replies = new AskReplies()
   const feed = driver.run(message => {
     const target = message.replyToId ? replies.lookup(message.chatId, message.threadId, message.replyToId) : undefined
-    const route = routeMessage(message, botName, target)
+    const route = routeMessage(message, botName, target, allowedDirectChats)
     if (!route) return
     const status = jobs.admit(JSON.stringify([message.chatId, message.threadId]), message.id, () => {
       if (route.kind === "help") return { message, route }

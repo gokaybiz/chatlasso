@@ -20,8 +20,9 @@ function groupUsername(value: string | undefined) {
 export const makeWhatsAppParser = (me: Contact, historical: boolean): PlatformParser<WAMessage> => raw => {
   const { remoteJid: chatId, id, fromMe } = raw.key
   const isSelf = fromMe === true
+  const direct = typeof chatId === "string" && /^[1-9]\d*@(s\.whatsapp\.net|lid)$/u.test(chatId)
   const timestamp = Number(raw.messageTimestamp) * 1000
-  if (!id || !chatId || !isJidGroup(chatId) || !Number.isSafeInteger(timestamp) || timestamp <= 0) return
+  if (!id || !chatId || (!isJidGroup(chatId) && !direct) || !Number.isSafeInteger(timestamp) || timestamp <= 0) return
   const outer = raw.message
   if (!outer || outer.ephemeralMessage || outer.viewOnceMessage || outer.viewOnceMessageV2 || outer.viewOnceMessageV2Extension || outer.editedMessage) return
   const content = normalizeMessageContent(outer)
@@ -35,9 +36,9 @@ export const makeWhatsAppParser = (me: Contact, historical: boolean): PlatformPa
   const mentionsSelf = payload?.contextInfo?.mentionedJid?.some(jid => aliases.has(jidNormalizedUser(jid))) ?? false
   const selfTokens = new Set([...aliases].map(jid => "@" + jidDecode(jid)?.user))
   const textWithoutSelfMention = mentionsSelf ? text.replace(/\S+/g, word => selfTokens.has(word) ? "" : word).trim() : undefined
-  const participant = isSelf ? me.id : raw.key.participant ?? raw.participant
-  // A missing participant JID is not an identity: keep such records deliberately unlinked.
-  const speakerKey = participant && jidDecode(participant)?.user && !isJidGroup(participant) ? participantTag(chatId, participant) : null
+  const participant = isSelf ? me.id : raw.key.participant ?? raw.participant ?? (direct ? chatId : undefined)
+  // In a direct conversation the authenticated remote JID is the peer identity; group sender IDs require native participant metadata.
+  const speakerKey = direct && !isSelf ? participantTag(chatId, chatId) : participant && jidDecode(participant)?.user && !isJidGroup(participant) ? participantTag(chatId, participant) : null
   const senderTag = speakerKey ?? unlinkedTag(chatId, id)
   const username = speakerKey && raw.key.participant && (!isSelf || aliases.has(jidNormalizedUser(raw.key.participant)))
     ? groupUsername(raw.key.participantUsername) : undefined
@@ -50,6 +51,6 @@ export const makeWhatsAppParser = (me: Contact, historical: boolean): PlatformPa
     ...(typeof replyToId === "string" && replyToId.trim() && replyToId !== id ? { replyToId } : {}),
     speakerKey, ...(speakerKey ? { senderHash: speakerKey } : {}), speakerName,
     speaker: (speakerName || "Participant") + " [" + senderTag + "]",
-    isDirect: false, mentionsSelf, textWithoutSelfMention
+    isDirect: direct, mentionsSelf, textWithoutSelfMention
   }
 }

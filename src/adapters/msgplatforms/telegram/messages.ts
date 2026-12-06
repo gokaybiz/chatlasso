@@ -15,6 +15,9 @@ export function groupId(peer?: Peer): GroupId | undefined {
   if (peer?.className === "PeerChat") { const id = longId(peer.chatId); if (id) return `chat:${id}` }
   if (peer?.className === "PeerChannel") { const id = longId(peer.channelId); if (id) return `supergroup:${id}` }
 }
+export function userPeerId(peer?: Peer): string | undefined {
+  if (peer?.className === "PeerUser") { const id = longId(peer.userId); if (id) return `user:${id}` }
+}
 export const authorId = (m?: NativeMessage) => m?.fromId?.className === "PeerUser" ? longId(m.fromId.userId) : undefined
 
 /** A foreign quote preview or a scheduled reply is not a local parent ID or a topic root. */
@@ -29,13 +32,28 @@ export function threadOf(chat: GroupId, header?: ReplyHeader) {
   return { threadId: top === 1 ? chat : `topic:${top}`, replyToId: parent?.toString() }
 }
 
-export function parseTelegram(update: RawUpdate, account: string, grants: Grants, secret: Uint8Array): UnifiedData | undefined {
+export function parseTelegram(update: RawUpdate, account: string, grants: Grants, secret: Uint8Array, directChats: ReadonlySet<string> = new Set()): UnifiedData | undefined {
   if (!(update.className === "UpdateNewMessage" || update.className === "UpdateNewChannelMessage") || update.missed !== false) return
   const m = update.message
   if (m?.className !== "Message" || m.out || m.post || m.fwdFrom || m.viaBotId || m.noforwards || m.ttlPeriod ||
       !messageId(m.id) || !Number.isSafeInteger(m.date) || m.date < 0 || !Number.isSafeInteger(m.date * 1000)) return
   const chat = groupId(m.peerId), author = authorId(m)
-  if (!chat || !author || author === account || !grants.get(chat)?.has(author)) return
+  if (!chat) {
+    const peer = m.peerId?.className === "PeerUser" ? longId(m.peerId.userId) : undefined
+    if (!peer || !directChats.has(`user:${peer}`) || peer === account) return
+    const from = m.fromId?.className === "PeerUser" ? longId(m.fromId.userId) : undefined
+    if (m.fromId && from !== peer) return
+    if (m.chat && (m.chat.className !== "User" || longId(m.chat.id) !== peer || m.chat.bot || m.chat.deleted)) return
+    if (m.sender && (m.sender.className !== "User" || longId(m.sender.id) !== peer || m.sender.bot || m.sender.deleted)) return
+    if (typeof m.message !== "string" || !m.message.trim() || m.replyTo && (m.replyTo.className !== "MessageReplyHeader" || m.replyTo.forumTopic || m.replyTo.replyToScheduled ||
+      m.replyTo.replyToPeerId && (m.replyTo.replyToPeerId.className !== "PeerUser" || longId(m.replyTo.replyToPeerId.userId) !== peer))) return
+    const name = [m.sender?.firstName ?? m.chat?.firstName, m.sender?.lastName ?? m.chat?.lastName].filter(s => typeof s === "string").join(" ").replace(/[\p{C}\s]+/gu, " ").trim().slice(0, 100)
+    const key = createHmac("sha256", secret).update(JSON.stringify([account, `user:${peer}`, peer])).digest("hex")
+    return { chatId: `user:${peer}`, threadId: `user:${peer}`, id: String(m.id), sequence: m.id, timestamp: m.date * 1000,
+      speakerName: name || null, speaker: name || "👤", speakerKey: key, senderHash: key.slice(0, 8), text: m.message,
+      historical: false, fromSelf: false, isDirect: true, mentionsSelf: false }
+  }
+  if (!author || author === account || !grants.get(chat)?.has(author)) return
   if (m.peerId?.className === "PeerChannel" && (m.chat?.className !== "Channel" || m.chat.megagroup !== true || m.chat.broadcast ||
       longId(m.chat.id) !== longId(m.peerId.channelId))) return
   const thread = threadOf(chat, m.replyTo)

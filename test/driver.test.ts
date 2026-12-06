@@ -2,15 +2,16 @@ import { test } from "node:test"
 import assert from "node:assert/strict"
 import { Effect } from "effect"
 import { addressedText } from "../src/core/interaction/bot-name.js"
+import { routeMessage } from "../src/core/routing.js"
 import { makeChatDriver } from "../src/core/driver.js"
 import { runBot, type ChatMessage } from "../src/core/bot.js"
 
-type Event = { id: string; room: string; thread?: string; text: string; timestamp: number; self?: boolean; direct?: boolean }
+type Event = { id: string; room: string; thread?: string; text: string; timestamp: number; self?: boolean; direct?: boolean; historical?: boolean }
 const event = (id: string, text: string, extra: Partial<Event> = {}): Event => ({ id, room: "#ok", thread: undefined,
   text, timestamp: Number(id) || 1, ...extra })
 const normalize = (raw: Event) => ({ chatId: raw.room, ...(raw.thread ? { threadId: raw.thread } : {}), id: raw.id,
   timestamp: raw.timestamp, speaker: raw.self ? "operator" : "peer", text: raw.text,
-  fromSelf: raw.self ?? false, ...(raw.self ? { selfOrigin: "operator" as const } : {}), isDirect: raw.direct ?? false, historical: false })
+  fromSelf: raw.self ?? false, ...(raw.self ? { selfOrigin: "operator" as const } : {}), isDirect: raw.direct ?? false, historical: raw.historical ?? false })
 test("observed text profile defaults to channel thread, scopes and bounds process-local history, and sends plain text", async () => {
   const messages: Event[] = [event("1", "older"), event("2", "later"), event("3", "/help")]
   let destination: unknown
@@ -28,6 +29,53 @@ test("observed text profile defaults to channel thread, scopes and bounds proces
   assert.deepEqual(destination, [{ chatId: "#ok", threadId: "#ok" }, "reply"])
   await assert.rejects(Effect.runPromise(driver.reply({ ...emitted[2]! }, "forged")), /not admitted/)
   await assert.rejects(Effect.runPromise(driver.history({ ...emitted[2]!, chatId: "#private" }, { limit: 1 })), /not admitted/)
+})
+
+test("direct admission is opt-in, exact, kind-separated, and preserves native receipt checks", async () => {
+  const events = [
+    event("1", "private history", { room: "user:42", direct: true }),
+    event("2", "another peer", { room: "user:7", direct: true }),
+    event("3", "wrong thread", { room: "user:42", thread: "group:42", direct: true }),
+    event("4", "group impostor", { room: "user:42", direct: false }),
+    event("5", "own outgoing", { room: "user:42", direct: true, self: true }),
+    event("6", "replayed direct", { room: "user:42", direct: true, historical: true })
+  ]
+  const base = { subscribe: (emit: (event: Event) => void) => Effect.sync(() => events.forEach(emit)), normalize,
+    history: { kind: "platform" as const, read: (native: Event) => Effect.succeed({ messages: [], complete: native.id === "1" }) },
+    delivery: { kind: "native" as const, reply: (native: Event) => Effect.sync(() => { assert.equal(native.id, "1") }) } }
+  const denied = makeChatDriver<Event>({ ...base, allowedChats: ["group:42"] })
+  const noDirect: ChatMessage[] = []
+  await Effect.runPromise(denied.run(message => noDirect.push(message)))
+  assert.deepEqual(noDirect, [], "legacy/group allowlists do not opt in direct traffic")
+
+  const selected = makeChatDriver<Event>({ ...base, allowedChats: ["group:42"], allowedDirectChats: ["user:42"] })
+  const received: ChatMessage[] = []
+  await Effect.runPromise(selected.run(message => received.push(message)))
+  assert.deepEqual(received.map(message => message.id), ["1"])
+  assert.equal((await Effect.runPromise(selected.history(received[0]!, { limit: 3 }))).complete, true)
+  await Effect.runPromise(selected.reply(received[0]!, "reply"))
+  await assert.rejects(Effect.runPromise(selected.reply({ ...received[0]!, isDirect: false }, "forged")), /not admitted/)
+  assert.equal(routeMessage(received[0]!, "Gokai"), undefined, "a selected peer still needs an original handle or delivered continuation")
+  assert.equal(routeMessage(received[0]!, "Gokai", undefined, new Set(["user:42"])), undefined)
+  const addressed = { ...received[0]!, text: "@Gokai hello" }
+  assert.equal(routeMessage(addressed, "Gokai", undefined, new Set(["user:42"]))?.kind, "addressed")
+  assert.equal(routeMessage(addressed, "Gokai", undefined, new Set(["user:7"])), undefined)
+})
+
+test("runBot carries the exact direct opt-in through to addressed admission and delivery", async () => {
+  const events = [
+    event("1", "ordinary private chat", { room: "user:42", direct: true }),
+    event("2", "@Gokai", { room: "user:42", direct: true }),
+    event("3", "@Gokai", { room: "user:7", direct: true }),
+    event("4", "@Gokai", { room: "user:42", direct: true, self: true })
+  ]
+  const destinations: string[] = []
+  const driver = makeChatDriver<Event>({ allowedChats: ["group:42"], allowedDirectChats: ["user:42"], normalize,
+    subscribe: emit => Effect.sync(() => events.forEach(emit)), history: { kind: "none" },
+    delivery: { kind: "text", send: (where, text) => Effect.sync(() => { destinations.push(`${where.chatId}:${text}`) }) } })
+  await Effect.runPromise(runBot(driver, { planIntent: () => Effect.die("help must not invoke a model"), summarize: () => Effect.die("help must not summarize") }, { botName: "Gokai", allowedDirectChats: ["user:42"] }))
+  assert.equal(destinations.length, 1)
+  assert.match(destinations[0]!, /^user:42:/u)
 })
 
 test("both history ports apply the exclusive calendar end before the row limit", async () => {

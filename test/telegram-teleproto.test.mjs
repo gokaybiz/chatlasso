@@ -1,8 +1,10 @@
 import test from "node:test"
 import assert from "node:assert/strict"
+import { EventEmitter } from "node:events"
 import { createRequire } from "node:module"
 import { Effect, Exit, Fiber } from "effect"
 import { makeTeleprotoTransport, loginTelegramAccount } from "../src/adapters/msgplatforms/telegram/transport.ts"
+import { privateAuthPrompts } from "../src/adapters/msgplatforms/telegram/auth.ts"
 
 const require = createRequire(import.meta.url)
 const sdk = require("teleproto")
@@ -31,6 +33,33 @@ const waitFor = async predicate => {
   for (let i = 0; i < 50; i++) { if (predicate()) return; await tick() }
   assert.fail("condition did not become true")
 }
+
+test("hidden Telegram login preserves split UTF-8, codepoint erase, and restores terminal on cancel", async () => {
+  class Input extends EventEmitter {
+    isTTY = true; isRaw = false; paused = true; modes = []
+    isPaused() { return this.paused }
+    setRawMode(value) { this.isRaw = value; this.modes.push(value); return this }
+    pause() { this.paused = true; return this }
+    resume() { this.paused = false; return this }
+  }
+  class Output { isTTY = true; text = ""; write(value) { this.text += value; return true } }
+  const input = new Input(), output = new Output(), prompts = privateAuthPrompts(undefined, input, output)
+  const read = prompts.password()
+  await tick()
+  const bytes = Buffer.from("p🔐x")
+  input.emit("data", bytes.subarray(0, 3)); input.emit("data", bytes.subarray(3))
+  input.emit("data", Buffer.from([127])); input.emit("data", Buffer.from("\n"))
+  assert.equal(await read, "p🔐"); assert(!output.text.includes("p🔐"))
+  assert.equal(input.isRaw, false); assert.equal(input.isPaused(), true); assert.deepEqual(input.modes, [true, false])
+
+  const eofInput = new Input(), eofOutput = new Output(), eof = privateAuthPrompts(undefined, eofInput, eofOutput).phoneCode()
+  await tick(); eofInput.emit("data", Buffer.from([4])); await assert.rejects(eof, /cancelled/u)
+  assert.equal(eofInput.isRaw, false); assert.equal(eofInput.isPaused(), true)
+  const controller = new AbortController(), abortedInput = new Input()
+  const aborted = privateAuthPrompts(controller.signal, abortedInput, new Output()).emailAddress()
+  await tick(); controller.abort(); await assert.rejects(aborted, /cancelled/u)
+  assert.equal(abortedInput.isRaw, false); assert.equal(abortedInput.isPaused(), true)
+})
 const update = () => new sdk.Api.UpdateNewMessage({
   message: new sdk.Api.Message({ id: 51, peerId: new sdk.Api.PeerChat({ chatId: 123456 }), fromId: new sdk.Api.PeerUser({ userId: 111 }), date: 1, message: "offline test message" }),
   pts: 1, ptsCount: 1

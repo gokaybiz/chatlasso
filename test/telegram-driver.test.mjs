@@ -187,6 +187,9 @@ test("phone setup persists one verified user session; a new driver reopens it fo
       yield { entity: new Api.Channel({ id: 65n, title: "News", megagroup: false, broadcast: true }) }
       yield { entity: new Api.ChatForbidden({ id: 66n, title: "Forbidden" }) }
       yield { entity: new Api.User({ id: 712n, firstName: "Direct" }) }
+      yield { entity: new Api.User({ id: 713n, firstName: "Bot", bot: true }) }
+      yield { entity: new Api.User({ id: 714n, firstName: "Deleted", deleted: true }) }
+      yield { entity: new Api.User({ id: 801n, firstName: "Self" }) }
       yield { message: { message: "PRIVATE BODY" }, entity: new Api.Chat({ id: 67n, title: "Left", left: true }) }
     }
     client.destroy = async () => {}
@@ -203,7 +206,10 @@ test("phone setup persists one verified user session; a new driver reopens it fo
   const before = calls.length
   const reopened = makeTelegramDriver(env, undefined, clientFor, () => assert.fail("must not prompt again"))
   assert.deepEqual(await Effect.runPromise(reopened.listChats), [{ id: "chat:64", name: "Alpha" }, { id: "supergroup:64", name: "Beta" }])
-  assert.deepEqual(calls.slice(before), [["session", "persisted-user-session"]])
+  const inventory = await Effect.runPromise(reopened.discoverChats)
+  assert.equal(inventory.account, "telegram:user:801")
+  assert(inventory.chats.some(chat => chat.id === "user:712" && chat.kind === "direct" && chat.name === "Direct"))
+  assert.deepEqual(calls.slice(before), [["session", "persisted-user-session"], ["session", "persisted-user-session"]])
   assert.equal(JSON.stringify(calls).includes("private password"), false)
   const activeCalls = calls.length, activeDriver = makeTelegramDriver(env, undefined, clientFor)
   const stop = new AbortController(), live = Effect.runPromise(activeDriver.run(() => {}), { signal: stop.signal })
@@ -222,6 +228,40 @@ test("phone setup persists one verified user session; a new driver reopens it fo
   }, () => prompts)
   await assert.rejects(Effect.runPromise(rejected.setup), /authentication failed/u)
   await assert.rejects(readFile(join(badDir, "telegram-account-default", "session.json")), { code: "ENOENT" })
+})
+
+test("account-bound selection admits only its exact human DM and group authors, and delivers to that native peer", { timeout: 8000 }, async () => {
+  const w = wire(), plans = [], selected = w.driver.withSelection({ account: "telegram:user:801", chats: [
+    { kind: "direct", id: "user:711" }, { kind: "group", id: "supergroup:6100", authors: ["711"] }
+  ] })
+  const provider = { planIntent: text => { plans.push(text); return Effect.succeed({ kind: "chat", window: null, text: null }) },
+    answerGeneral: () => Effect.succeed({ status: "answered", answer: "Private reply." }), summarize: () => Effect.die("unexpected") }
+  await using(w, runBot(selected, provider, { botName: "Kordon", defaultLanguage: "en", allowedDirectChats: ["user:711"] }), async () => {
+    await w.push(70, "@Kordon unauthorized", { to: user(712), from: user(712), header: null })
+    await w.push(71, "@Kordon self", { to: user(801), from: user(801), header: null })
+    await w.push(72, "@Kordon forged sender", { to: user(711), from: user(712), header: null })
+    await w.push(73, "@Kordon protected", { to: user(711), from: user(711), header: null, extra: { noforwards: true } })
+    await w.push(74, "@Kordon selected DM", { to: user(711), from: user(711), header: null })
+    const response = await sent(w, 1)
+    assert.equal(response.target.className, "PeerUser"); assert.equal(response.target.userId, 711n)
+    assert.equal(response.params.replyTo, 74); assert.equal(response.params.message, "🤖 Private reply.")
+    await w.push(75, "@Kordon selected group", { author: 711 })
+    const groupReply = await sent(w, 2)
+    assert.equal(groupReply.target.className, "PeerChannel"); assert.equal(groupReply.params.replyTo, 75)
+    await w.push(76, "@Kordon unauthorized author", { author: 712 })
+    await w.push(77, "@Kordon unselected group", { to: peer, header: topic(7) })
+    assert.deepEqual(plans, ["selected DM", "selected group"])
+  })
+  const missingSenderWire = wire(), missingSenderDriver = missingSenderWire.driver.withSelection({ account: "telegram:user:801", chats: [{ kind: "direct", id: "user:711" }] }), missingSenderSeen = []
+  await using(missingSenderWire, missingSenderDriver.run(message => missingSenderSeen.push(message)), async () => {
+    await missingSenderWire.push(78, "@Kordon native private peer", { to: user(711), from: null, header: null })
+    assert.deepEqual(missingSenderSeen.map(message => message.chatId), ["user:711"])
+  })
+  const emptyWire = wire(), empty = emptyWire.driver.withSelection({ account: "telegram:user:801", chats: [] }), emptySeen = []
+  await assert.rejects(Effect.runPromise(empty.run(message => emptySeen.push(message))), /explicit list/u)
+  assert.deepEqual(emptySeen, [])
+  const mismatch = wire().driver.withSelection({ account: "telegram:user:802", chats: [{ kind: "direct", id: "user:711" }] })
+  await assert.rejects(Effect.runPromise(mismatch.run(() => {})), /different account/u)
 })
 
 test("only valid app credentials and exact nonempty group/author grants are accepted", async () => {

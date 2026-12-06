@@ -1,6 +1,6 @@
 import { Effect } from "effect"
 import type { ChatMessage } from "../../../core/message.js"
-import { groupId, messageId, threadOf } from "./messages.js"
+import { groupId, messageId, threadOf, userPeerId } from "./messages.js"
 import type { NativeMessage, Send, SendParams } from "./native.js"
 
 const marker = "🤖 "
@@ -20,9 +20,13 @@ function* chunks(text: string) {
 /** Each part replies to the actual incoming message. Only a fully delivered reply can open one continuation. */
 export const sendReply = (native: NativeMessage, send: Send, text: string, target: ChatMessage, onId?: (id: string) => void) =>
   Effect.gen(function*() {
-    const peer = native.peerId, chat = groupId(peer)
-    if (!peer || !chat || chat !== target.chatId || String(native.id) !== target.id ||
-        threadOf(chat, native.replyTo)?.threadId !== target.threadId || native.message !== target.text || !text.trim())
+    const peer = native.peerId, chat = groupId(peer) ?? userPeerId(peer)
+    if (!peer || !chat || chat !== target.chatId || String(native.id) !== target.id || native.message !== target.text || !text.trim())
+      return yield* Effect.fail(new Error("Invalid Telegram reply target or body."))
+    if (groupId(peer) && threadOf(groupId(peer)!, native.replyTo)?.threadId !== target.threadId)
+      return yield* Effect.fail(new Error("Invalid Telegram reply target or body."))
+    if (userPeerId(peer) && (target.threadId !== chat || native.replyTo && (native.replyTo.className !== "MessageReplyHeader" ||
+      native.replyTo.forumTopic || native.replyTo.replyToScheduled || native.replyTo.replyToPeerId && userPeerId(native.replyTo.replyToPeerId) !== chat)))
       return yield* Effect.fail(new Error("Invalid Telegram reply target or body."))
     const topic = target.threadId.startsWith("topic:") ? Number(target.threadId.slice(6)) : undefined
     // A root reply is already in its topic; topMsgId is only needed for a non-root topic reply.
@@ -34,9 +38,9 @@ export const sendReply = (native: NativeMessage, send: Send, text: string, targe
         ...(top === undefined ? {} : { topMsgId: top }), ...quote,
         formattingEntities: [], linkPreview: false }), catch: () => new Error("Telegram reply delivery failed.") })
       // UpdateShortSentMessage can omit the header. If the server does return one, it must agree with the RPC target.
-      const branch = sent?.replyTo && threadOf(chat, sent.replyTo)
-      if (sent?.className !== "Message" || sent.out === false || groupId(sent.peerId) !== chat || !messageId(sent.id) || sent.id === native.id ||
-          sent.replyTo && (branch?.threadId !== target.threadId || branch.replyToId !== target.id))
+      const branch = sent?.replyTo && groupId(peer) ? threadOf(groupId(peer)!, sent.replyTo) : undefined
+      if (sent?.className !== "Message" || sent.out === false || (groupId(peer) ? groupId(sent.peerId) !== chat : userPeerId(sent.peerId) !== chat) || !messageId(sent.id) || sent.id === native.id ||
+          sent.replyTo && (groupId(peer) ? branch?.threadId !== target.threadId || branch.replyToId !== target.id : sent.replyTo.replyToMsgId !== native.id))
         return yield* Effect.fail(new Error("Telegram did not confirm the outgoing message."))
       id = sent.id
     }

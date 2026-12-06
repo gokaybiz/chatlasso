@@ -6,7 +6,7 @@ import { mkdir, mkdtemp, readdir, rm } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { DatabaseSync } from "node:sqlite"
-import { Effect } from "effect"
+import { Effect, Fiber } from "effect"
 import { makeModelProvider, type ModelRequest } from "../src/core/model.js"
 import {
   decodeMessageNode, DisconnectReason, generateWAMessageFromContent, proto, useMultiFileAuthState,
@@ -154,7 +154,7 @@ test("the native parser preserves owner and replay provenance without routing by
   const ownerPing: WAMessage = { ...command, key: { ...command.key, id: "owner-ping" }, message: { conversation: "@Gokai 2+2?" } }
   assert.equal(parseLive(ownerPing)?.text, "@Gokai 2+2?")
   assert.equal(parseHistorical(ownerPing)?.historical, true)
-  assert.equal(parseLive({ ...command, key: { ...command.key, remoteJid: pn } }), undefined)
+  assert.equal(parseLive({ ...command, key: { ...command.key, remoteJid: pn } })?.isDirect, true)
 })
 
 test("reply normalization keeps only native same-room stanza IDs and never quoted payloads", () => {
@@ -184,7 +184,10 @@ test("the parser strips only authenticated PN/LID mentions and handles caption t
   assert.equal(candidate("@9999 Neden?\n  Ne zaman?", [lid]).textWithoutSelfMention, "Neden?\n  Ne zaman?")
   assert.equal(candidate("@99990 recap our last three messages",[lid]).textWithoutSelfMention,"@99990 recap our last three messages")
   assert.equal(candidate("@9999 recap our last three messages",[]).mentionsSelf,false)
-  for (const chat of [pn, lid, "status@broadcast","abc@newsletter","123@broadcast"]) assert.equal(parseLive(raw("x",10,"x",chat)),undefined)
+  for (const chat of ["status@broadcast","abc@newsletter","123@broadcast"]) assert.equal(parseLive(raw("x",10,"x",chat)),undefined)
+  assert.equal(parseLive(raw("x",10,"x",pn))?.isDirect, true)
+  const lidMessage = raw("lid-direct", 10, "x", lid)
+  assert.equal(parseLive({ ...lidMessage, key: { ...lidMessage.key, participant: undefined } })?.isDirect, true)
   assert.equal(parseLive({ ...mention(), message:{ viewOnceMessage:{ message:{ imageMessage:{caption:"private"} } } } }),undefined)
 })
 
@@ -259,6 +262,95 @@ test("only allowlisted groups enter the live feed or archive, including synced h
     assert.deepEqual([room, pn, lid, foreign].map(count), [1, 0, 0, 0]) // peer ask is a replay receipt, not a second original
     assert.equal(db.reserveId(room, "ask", 200_000), undefined)
   } finally { db.close() }
+})
+
+test("the native parser recognizes exact human direct JIDs and binds the peer to the remote JID", () => {
+  const direct = (id: string, fromMe = false, participant?: string): WAMessage => ({
+    key: { remoteJid: pn, id, fromMe, ...(participant ? { participant } : {}) }, pushName: "Direct peer", messageTimestamp: 300,
+    message: { conversation: "hello" }
+  })
+  assert.equal(parseLive(direct("direct"))?.isDirect, true)
+  const remote = parseLive(direct("conflict", false, "3333@s.whatsapp.net"))!
+  assert.equal(remote.chatId, pn)
+  assert.equal(remote.speakerKey, participantTag(pn, pn))
+  assert.equal(parseLive({ ...direct("broadcast"), key: { ...direct("broadcast").key, remoteJid: "status@broadcast" } }), undefined)
+  assert.equal(parseLive({ ...direct("group"), key: { ...direct("group").key, remoteJid: room } })?.isDirect, false)
+})
+
+test("WhatsApp direct selection is exact and account-bound before native history or delivery", async t => {
+  const { root } = await profile(t, true)
+  const { sock, ev } = fakeSocket(me)
+  const received: ChatMessage[] = [], sends: Parameters<Socket["sendMessage"]>[] = []
+  sock.sendMessage = async (...args) => { sends.push(args) }
+  sock.groupFetchAllParticipating = async () => ({ [room]: { id: room, subject: "Fixture group" } })
+  let discoveryHistoryReads = 0
+  sock.fetchMessageHistory = async () => { discoveryHistoryReads++; throw new Error("discovery must not fetch message bodies") }
+  const discovery = makeWhatsAppDriver({ stateDir: root }, { connect() {
+    setImmediate(() => {
+      ev.emit("messaging-history.set", { messages: [], chats: [{ id: pn, name: "Fixture peer" }], contacts: [] })
+      ev.emit("connection.update", { connection: "open" })
+    })
+    return sock
+  } })
+  const inventory = await Effect.runPromise(discovery.discoverChats!)
+  assert.match(inventory.account!, /^whatsapp:/u)
+  assert.deepEqual(inventory.chats, [{ id: room, name: "Fixture group", kind: "group" }, { id: pn, name: "Fixture peer", kind: "direct" }])
+  assert.equal(discoveryHistoryReads, 0)
+  assert.throws(() => discovery.withSelection!({ account: inventory.account!, chats: [{ kind: "group", id: room, authors: ["1"] }] }), /without author grants/)
+  const empty = discovery.withSelection!({ account: inventory.account!, chats: [] })
+  await assert.rejects(Effect.runPromise(empty.run(() => {})), /WHATSAPP_ALLOWED_CHATS/)
+  assert.throws(() => discovery.withSelection!({ account: inventory.account!, chats: [{ kind: "group", id: pn }, { kind: "direct", id: pn }] }), /invalid conversation kind/)
+  const mismatched = discovery.withSelection!({ account: "whatsapp:wrong", chats: [{ kind: "direct", id: pn }] })
+  await assert.rejects(Effect.runPromise(mismatched.run(() => {})), /does not match the selected conversations/)
+  const direct = (id: string, sec: number, text: string, peer = pn, fromMe = false): WAMessage => ({
+    key: { remoteJid: peer, id, fromMe }, pushName: "Direct peer", messageTimestamp: sec, message: { conversation: text }
+  })
+  const old = direct("old-direct", 299, "private context")
+  const command = direct("direct-command", 300, "@Gokai hello")
+  const unselected = direct("unselected", 301, "@Gokai do not retain", "3333@s.whatsapp.net")
+  const ownOutgoing = direct("own-outgoing", 301, "@Gokai do not retain", pn, true)
+  const liveDriver = makeWhatsAppDriver({ stateDir: root, allowedChats: [room] }, { historyWaitMs: 1, connect() {
+    setImmediate(() => { ev.emit("connection.update", { connection: "open" }); notify(ev, [old, unselected, ownOutgoing, command]) })
+    return sock
+  } })
+  // Use the immutable account-bound selection rather than the original broad legacy configuration.
+  const selected = liveDriver.withSelection!({ account: inventory.account!, chats: [{ kind: "direct", id: pn }] })
+  let finish!: () => void, handlingError: unknown
+  const handled = new Promise<void>(resolve => { finish = resolve })
+  const fiber = Effect.runFork(selected.run(message => {
+    received.push(message)
+    if (message.id !== command.key.id) return
+    void Effect.runPromise(selected.history(message, { limit: 1 })).then(page => {
+      assert.deepEqual(page.messages.map(row => row.id), ["old-direct"])
+      return Effect.runPromise(selected.reply(message, "native direct reply"))
+    }).catch(error => { handlingError = error }).finally(finish)
+  }))
+  await handled
+  assert.equal(handlingError, undefined)
+  await Effect.runPromise(Fiber.interrupt(fiber))
+  assert.deepEqual(received.map(message => message.id), ["old-direct", "direct-command"])
+  assert.equal(sends.length, 1)
+  assert.equal(sends[0]![0], pn)
+  assert.equal(sends[0]![2].quoted.key.id, "direct-command")
+})
+
+test("a changed live WhatsApp account is rejected before selected traffic is retained", async t => {
+  const { root } = await profile(t, true)
+  const { sock, ev } = fakeSocket({ id: "3333@s.whatsapp.net" })
+  let connections = 0
+  const driver = makeWhatsAppDriver({ stateDir: root, allowedChats: [room] }, { connect() {
+    connections++
+    setImmediate(() => { ev.emit("connection.update", { connection: "open" }); notify(ev, [mention()]) })
+    return sock
+  } })
+  const seen: ChatMessage[] = []
+  await assert.rejects(Effect.runPromise(driver.run(message => seen.push(message))), /account identity changed/)
+  assert.equal(connections, 1)
+  assert.deepEqual(seen, [])
+  const historyFile = (await readdir(join(root, "account-default"))).find(file => file.startsWith("history-") && file.endsWith(".sqlite"))
+  assert.ok(historyFile)
+  const db = new DatabaseSync(join(root, "account-default", historyFile!))
+  try { assert.equal(Number(db.prepare("SELECT count(*) AS n FROM messages").get()!.n), 0) } finally { db.close() }
 })
 
 test("operator can discover group IDs after linking without opening a history database", async t => {

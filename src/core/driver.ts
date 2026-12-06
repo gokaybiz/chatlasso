@@ -16,6 +16,8 @@ export type ChatDelivery<Native> =
 
 export interface ChatDriverOptions<Native> extends Pick<ChatDriver, "setup" | "listChats" | "listenOnly" | "formatSummary"> {
   readonly allowedChats: readonly string[]
+  /** Exact, separately opted-in direct chat IDs. Omitted means no private chats. */
+  readonly allowedDirectChats?: readonly string[]
   /** Stop emitting and release the subscription on interruption. */
   readonly subscribe: (emit: (event: Native) => void, isTrackedReply?: (chatId: string, threadId: string, nativeParentId: string) => boolean, isNameAddress?: (text: string) => boolean) => Effect.Effect<void, Error>
   /** Pure projection of SDK metadata. It is also used to recheck the native handle before I/O. */
@@ -38,7 +40,7 @@ function scopeHistory(rows: Iterable<ChatMessage>, request: ChatMessage, query: 
       continue
     }
     const body = messageBody(m)
-    if (m.isDirect === false && m.fromSelf === false && m.selfOrigin === undefined && m.chatId === request.chatId && m.threadId === request.threadId &&
+    if (m.isDirect === request.isDirect && m.fromSelf === false && m.selfOrigin === undefined && m.chatId === request.chatId && m.threadId === request.threadId &&
       m.id !== request.id && m.text.trim() && !isControlText(body) && !isNameAddress?.(m.text)) unique.set(m.id, m)
   }
   const messages = [...unique.values()].sort((a, b) => a.timestamp - b.timestamp || (a.sequence ?? 0) - (b.sequence ?? 0)).slice(-query.limit)
@@ -47,9 +49,10 @@ function scopeHistory(rows: Iterable<ChatMessage>, request: ChatMessage, query: 
 
 /** Platform-specific authentication, raw events, and I/O remain inside the adapter. */
 export function makeChatDriver<Native>(options: ChatDriverOptions<Native>): ChatDriver {
-  const { allowedChats, subscribe, normalize, history, delivery, memoryIdentity, ...lifecycle } = options
+  const { allowedChats, allowedDirectChats = [], subscribe, normalize, history, delivery, memoryIdentity, ...lifecycle } = options
   const parse = platformParser(normalize)
   const allowed = new Set(allowedChats)
+  const allowedDirect = new Set(allowedDirectChats)
   const handles = new WeakMap<ChatMessage, { native: Native; identity?: MemoryIdentity; isNameAddress?: (text: string) => boolean }>()
   const observed = new Map<string, ChatMessage>()
   let arrival = 0
@@ -61,13 +64,15 @@ export function makeChatDriver<Native>(options: ChatDriverOptions<Native>): Chat
     let m: ChatMessage | undefined
     try { m = parse(event) } catch { return }
     // JS plugins must supply the provenance too: a missing direct/self/replay flag is not an authorized peer.
-    if (!m || m.isDirect !== false || typeof m.historical !== "boolean" || !allowed.has(m.chatId) || typeof m.chatId !== "string" || !m.chatId || typeof m.id !== "string" || !m.id ||
+    const direct = m?.isDirect === true
+    if (!m || (direct ? !allowedDirect.has(m.chatId) || allowed.has(m.chatId) || m.threadId !== m.chatId : m.isDirect !== false || !allowed.has(m.chatId) || allowedDirect.has(m.chatId)) || typeof m.historical !== "boolean" || typeof m.chatId !== "string" || !m.chatId || typeof m.id !== "string" || !m.id ||
       (m.threadId !== undefined && (typeof m.threadId !== "string" || !m.threadId)) || (m.speakerName != null && typeof m.speakerName !== "string") ||
       (m.speakerKey != null && (typeof m.speakerKey !== "string" || !m.speakerKey.trim())) ||
       (m.senderHash !== undefined && !canonicalHash(m.senderHash)) ||
       (m.textWithoutSelfMention !== undefined && typeof m.textWithoutSelfMention !== "string") || typeof m.text !== "string" || typeof m.speaker !== "string" || !Number.isSafeInteger(m.timestamp) ||
       (m.sequence !== undefined && !Number.isSafeInteger(m.sequence))) return
-    if (!(m.fromSelf === false && m.selfOrigin === undefined) && !(m.fromSelf === true && m.selfOrigin === "operator")) return
+    if (direct ? m.historical !== false || m.fromSelf !== false || m.selfOrigin !== undefined :
+      !(m.fromSelf === false && m.selfOrigin === undefined) && !(m.fromSelf === true && m.selfOrigin === "operator")) return
     return m
   }
   function identityOf(event: Native, request: ChatMessage): MemoryIdentity | undefined {
@@ -80,24 +85,24 @@ export function makeChatDriver<Native>(options: ChatDriverOptions<Native>): Chat
   }
   function sameNativeTarget(event: Native, request: ChatMessage) {
     const m = admitted(event)
-    return m !== undefined && m.chatId === request.chatId && m.threadId === request.threadId &&
+    return m !== undefined && m.chatId === request.chatId && m.threadId === request.threadId && m.isDirect === request.isDirect &&
       m.id === request.id && m.timestamp === request.timestamp && m.fromSelf === request.fromSelf && m.historical === request.historical
   }
   return {
     ...lifecycle,
     providesReplyIds: delivery.kind === "native" && delivery.providesReplyIds === true,
-    run: (emit, isTrackedReply, isNameAddress) => !allowed.size || allowed.has("*") ? Effect.fail(new Error("An explicit list of allowed groups is required")) : subscribe(event => {
+    run: (emit, isTrackedReply, isNameAddress) => (!allowed.size && !allowedDirect.size) || allowed.has("*") || allowedDirect.has("*") ? Effect.fail(new Error("An explicit list of allowed conversations is required")) : subscribe(event => {
       const m = admitted(event)
       if (!m) return
       // Only normalized scalar fields cross the boundary; never put native SDK objects in observed history.
-      const { chatId, id, replyToId, timestamp, speaker, speakerName, senderHash, text, fromSelf, selfOrigin, historical, textWithoutSelfMention } = m
+      const { chatId, id, replyToId, timestamp, speaker, speakerName, senderHash, text, fromSelf, selfOrigin, historical, isDirect, textWithoutSelfMention } = m
       const sequence = m.sequence ?? arrival + 1
       if (!Number.isSafeInteger(sequence)) return
       arrival = Math.max(arrival, sequence)
       const message: ChatMessage = Object.freeze({ chatId, threadId: m.threadId, id, timestamp, sequence, speaker, speakerName,
         ...(m.speakerKey === undefined ? {} : { speakerKey: m.speakerKey }), ...(senderHash === undefined ? {} : { senderHash }),
         ...(typeof replyToId === "string" && replyToId.trim() && replyToId !== id ? { replyToId } : {}),
-        text, fromSelf, selfOrigin, historical, isDirect: false, mentionsSelf: m.mentionsSelf === true, textWithoutSelfMention })
+        text, fromSelf, selfOrigin, historical, isDirect, mentionsSelf: m.mentionsSelf === true, textWithoutSelfMention })
       const body = messageBody(message)
       if (history.kind === "observed" && !fromSelf && text.trim() && !isControlText(body) && !isNameAddress?.(text) &&
           !(message.replyToId && isTrackedReply?.(chatId, message.threadId, message.replyToId))) {

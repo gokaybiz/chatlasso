@@ -6,6 +6,7 @@ import { chmod, mkdir } from "node:fs/promises"
 import { whatsAppProfile } from "./profile.js"
 import { setTimeout as delay } from "node:timers/promises"
 import type { ChatDriver, ChatMessage } from "../../../core/bot.js"
+import type { ChatInventory, ChatSelection } from "../../../core/ports/chat-selection.js"
 import type { MemoryIdentity } from "../../../core/ports/memory.js"
 import { formatWhatsAppSummary } from "./format.js"
 import { WhatsAppAttribution } from "./attribution.js"
@@ -60,6 +61,10 @@ function memoryJid(value: string | undefined): string | undefined {
 }
 
 function memoryAuthor(raw: WAMessage, request: ChatMessage, account: string) {
+  if (request.isDirect) {
+    if (raw.key.fromMe !== false || request.fromSelf || request.selfOrigin !== undefined || raw.key.remoteJid !== request.chatId) return
+    return memoryJid(request.chatId)
+  }
   if (raw.key.fromMe === true && request.fromSelf && request.selfOrigin === "operator") return memoryJid(account)
   if (raw.key.fromMe !== false || request.fromSelf || request.selfOrigin !== undefined) return
   const primary = memoryJid(raw.key.participant ?? raw.participant ?? undefined)
@@ -71,19 +76,24 @@ function memoryAuthor(raw: WAMessage, request: ChatMessage, account: string) {
   return primary
 }
 
-export function makeWhatsAppDriver(options: WhatsAppOptions = {}, overrides: Partial<Runtime> = {}): ChatDriver & { readonly setup: Effect.Effect<void, Error>; readonly listChats: Effect.Effect<Chats, Error> } {
+export function makeWhatsAppDriver(options: WhatsAppOptions = {}, overrides: Partial<Runtime> = {}, selection?: ChatSelection): ChatDriver & { readonly setup: Effect.Effect<void, Error>; readonly listChats: Effect.Effect<Chats, Error>; readonly discoverChats: Effect.Effect<ChatInventory, Error>; withSelection(selection: ChatSelection): ChatDriver } {
   const runtime = { ...defaults, ...overrides }
   readPersona({ botName: options.botName })
   const allowed = new Set(options.allowedChats)
-  const permits = (chat: string) => isJidGroup(chat) && allowed.has(chat)
+  const allowedDirect = new Set(selection?.chats.filter(grant => grant.kind === "direct").map(grant => grant.id))
+  const permits = (chat: string, direct: boolean) => direct
+    ? /^[1-9]\d*@(s\.whatsapp\.net|lid)$/u.test(chat) && allowedDirect.has(chat)
+    : isJidGroup(chat) && allowed.has(chat)
   const { accountDir, authDir } = whatsAppProfile(options.stateDir)
   const attribution = new WhatsAppAttribution()
   // The originating message object is the reply capability. No unbounded global raw-message cache.
   const receipts = new WeakMap<ChatMessage, { live: Live; raw: WAMessage; author?: string }>()
   let active: Live | undefined
+  let inventoryAccount: string | undefined
+  let discoveredDirects: Chats = []
   function receipt(request: ChatMessage) {
     const stored = receipts.get(request)
-    if (!stored || stored.live !== active || stored.live.signal.aborted || !permits(request.chatId) ||
+    if (!stored || stored.live !== active || stored.live.signal.aborted || !permits(request.chatId, request.isDirect) ||
         request.threadId !== request.chatId || stored.raw.key.remoteJid !== request.chatId || stored.raw.key.id !== request.id) {
       throw new Error("WhatsApp request no longer belongs to an active chat")
     }
@@ -92,9 +102,10 @@ export function makeWhatsAppDriver(options: WhatsAppOptions = {}, overrides: Par
 
   async function listen(mode: Mode, emit: (message: ChatMessage) => void, signal: AbortSignal, onConnected?: () => void, isTrackedReply?: (chatId: string, threadId: string, nativeParentId: string) => boolean, isNameAddress?: (text: string) => boolean): Promise<Chats> {
     let chats: Chats = []
+    if (mode === "list") discoveredDirects = []
     const setup = mode === "setup"
     const phone = setup ? pairingPhone(options.pairingPhone) : undefined
-    if (mode === "start" || mode === "listen-only") requireAllowedGroups(options, allowed)
+    if (mode === "start" || mode === "listen-only") requireAllowedGroups(options, allowed, allowedDirect)
     await mkdir(accountDir, { recursive: true, mode: 0o700 })
     await chmod(accountDir, 0o700)
     await mkdir(authDir, { recursive: true, mode: 0o700 })
@@ -102,6 +113,9 @@ export function makeWhatsAppDriver(options: WhatsAppOptions = {}, overrides: Par
     const { state, saveCreds } = await runtime.auth(authDir)
     const identity = state.creds.me?.id && jidNormalizedUser(state.creds.me.id)
     if (!setup && !identity) throw new Error(needsSetup)
+    const account = identity ? `whatsapp:${memoryDigest("namespace", identity)}` : undefined
+    if (selection && (!account || selection.account !== account)) throw new Error("WhatsApp account does not match the selected conversations")
+    inventoryAccount = account
     const store = mode === "start" && identity ? new HistoryStore(accountDir, identity, isNameAddress) : undefined
     let attempts = 0
     try {
@@ -133,10 +147,11 @@ export function makeWhatsAppDriver(options: WhatsAppOptions = {}, overrides: Par
             const parse = makeWhatsAppParser(me, historical || !opened)
             for (const raw of batch) {
               const chat = raw.key.remoteJid
-              if (!chat || !permits(chat)) continue
+              const direct = typeof chat === "string" && /^[1-9]\d*@(s\.whatsapp\.net|lid)$/u.test(chat)
+              if (!chat || !permits(chat, direct)) continue
               const tracked = (id: string) => isTrackedReply?.(chat, chat, id) === true
               const message = parse(raw)
-              if (!message) continue
+              if (!message || (message.isDirect && message.fromSelf)) continue
               attribution.remember(message)
               const body = messageBody(message)
               const addressed = isNameAddress?.(message.text)
@@ -154,7 +169,17 @@ export function makeWhatsAppDriver(options: WhatsAppOptions = {}, overrides: Par
           } catch { end({ kind: "fatal", reason: "Could not process WhatsApp history" }) }
         }
         const upsert = (e: BaileysEventMap["messages.upsert"]) => ingest(e.messages, e.type !== "notify" || e.requestId !== undefined)
-        const sync = (e: BaileysEventMap["messaging-history.set"]) => ingest(e.messages, true)
+        const sync = (e: BaileysEventMap["messaging-history.set"]) => {
+          if (mode === "list") {
+            for (const chat of e.chats) {
+              if (typeof chat.id === "string" && /^[1-9]\d*@(s\.whatsapp\.net|lid)$/u.test(chat.id)) {
+                discoveredDirects = [...discoveredDirects.filter(existing => existing.id !== chat.id), { id: chat.id, name: chat.name?.trim() || chat.id }]
+              }
+            }
+            return
+          }
+          ingest(e.messages, true)
+        }
         const update = (e: BaileysEventMap["connection.update"]) => {
           if (settled) return
           if (e.connection === "close") {
@@ -166,7 +191,7 @@ export function makeWhatsAppDriver(options: WhatsAppOptions = {}, overrides: Par
             if (opened) return
             opened = true
             if (setup) { persist(); end({ kind: "stop" }) }
-            else if (!socket.user?.id || jidNormalizedUser(socket.user.id) !== identity) end({ kind: "fatal", reason: "WhatsApp account identity changed. Restart after verifying the linked device." })
+            else if (!socket.user?.id || jidNormalizedUser(socket.user.id) !== identity || (selection && account !== selection.account)) end({ kind: "fatal", reason: "WhatsApp account identity changed. Restart after verifying the linked device." })
             else if (mode === "list") {
               socket.groupFetchAllParticipating().then(groups => {
                 if (settled) return
@@ -189,10 +214,8 @@ export function makeWhatsAppDriver(options: WhatsAppOptions = {}, overrides: Par
         }
         socket.ev.on("creds.update", persist)
         socket.ev.on("connection.update", update)
-        if (live) {
-          socket.ev.on("messages.upsert", upsert)
-          socket.ev.on("messaging-history.set", sync)
-        }
+        if (live) socket.ev.on("messages.upsert", upsert)
+        if (live || mode === "list") socket.ev.on("messaging-history.set", sync)
         signal.addEventListener("abort", abort, { once: true })
         if (signal.aborted) abort()
         let outcome: End
@@ -227,6 +250,24 @@ export function makeWhatsAppDriver(options: WhatsAppOptions = {}, overrides: Par
     providesReplyIds: true,
     setup: session("setup", () => {}).pipe(Effect.asVoid),
     listChats: session("list", () => {}),
+    discoverChats: session("list", () => {}).pipe(Effect.map(chats => ({
+      ...(inventoryAccount ? { account: inventoryAccount } : {}),
+      chats: [...chats.map(chat => ({ ...chat, kind: "group" as const })), ...discoveredDirects.map(chat => ({ ...chat, kind: "direct" as const }))]
+    }))),
+    withSelection: (selected: ChatSelection) => {
+      if (typeof selected.account !== "string" || !selected.account || !Array.isArray(selected.chats)) throw new Error("WhatsApp selection must include a verified account and conversation list")
+      const ids = new Set<string>()
+      const groups: string[] = [], direct: string[] = []
+      for (const grant of selected.chats) {
+        if (!grant || typeof grant.id !== "string" || !grant.id || (grant.kind !== "group" && grant.kind !== "direct")) throw new Error("WhatsApp selection contains an invalid conversation kind or address")
+        if (ids.has(grant.id) || grant.authors !== undefined) throw new Error("WhatsApp selections must be distinct conversations without author grants")
+        ids.add(grant.id)
+        if (grant.kind === "group" && isJidGroup(grant.id)) groups.push(grant.id)
+        else if (grant.kind === "direct" && /^[1-9]\d*@(s\.whatsapp\.net|lid)$/u.test(grant.id)) direct.push(grant.id)
+        else throw new Error("WhatsApp selection contains an invalid conversation kind or address")
+      }
+      return makeWhatsAppDriver({ ...options, allowedChats: groups }, overrides, selected)
+    },
     listenOnly: onConnected => session("listen-only", () => {}, onConnected).pipe(Effect.asVoid),
     run: (emit, isTrackedReply, isNameAddress) => session("start", emit, undefined, isTrackedReply, isNameAddress).pipe(Effect.asVoid),
     history: (request, query) => Effect.tryPromise({
