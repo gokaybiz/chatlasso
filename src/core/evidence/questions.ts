@@ -183,7 +183,7 @@ function windowFrame(fields: Omit<AnswerInput, "messages">, scope: WindowScope, 
   return frame(fitDialogue(fields, candidate => JSON.stringify(frame(candidate)).length <= max / 2))
 }
 export interface PriorEvidence { readonly positions: readonly number[]; readonly referenceOnly: boolean }
-export const answerQuestion = Effect.fn("ChatSummarizer.answer")(function*(
+export const answerQuestion = Effect.fn("ChatLasso.answer")(function*(
   service: QuestionService, input: AnswerInput, window: RetryWindow, maxChars: number, language: string, prior?: PriorEvidence
 ): Effect.fn.Return<QuestionReply, Error> {
   const ui = replyText(language)

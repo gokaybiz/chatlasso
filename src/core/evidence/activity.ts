@@ -66,7 +66,7 @@ function collectPhrases(messages: readonly ChatMessage[], ranked: readonly Group
 }
 
 /** The model never computes the ranking. Topic labels are optional, bounded and attributable to one speaker. */
-export const activityResult = Effect.fn("ChatSummarizer.activity")(function*(intent: ActivityIntent, messages: readonly ChatMessage[], language: string,
+export const activityResult = Effect.fn("ChatLasso.activity")(function*(intent: ActivityIntent, messages: readonly ChatMessage[], language: string,
   describe?: (input: TopicInput) => Effect.Effect<TopicReport, Error>, maxChars = 12_000) {
   const groups = new Map<string, Group>()
   let unattributed = 0

@@ -27,7 +27,7 @@ function pack<A>(items: readonly A[], size: (item: A) => number, maxChars: numbe
 }
 
 /** A full summary, null for a missing body, or undefined for a window outside the size/call budget. */
-export const summarizeRecords = Effect.fn("ChatSummarizer.batches")(function*(
+export const summarizeRecords = Effect.fn("ChatLasso.batches")(function*(
   records: readonly TranscriptRecord[], provider: SummaryProvider, maxChars: number, language: LanguageContext = { language: "en" }
 ) {
   // The budget includes merges: 16 calls per started 1,000 eligible originals, up to the shared ceiling.

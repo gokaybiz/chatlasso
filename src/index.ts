@@ -7,7 +7,7 @@ import { MAX_MESSAGES, runBot, type ChatDriver, type SummaryProvider } from "./c
 import { readPersona } from "./core/interaction/persona.js"
 import { MAX_RATE_LIMIT, type RateLimitOptions } from "./core/runtime/rate-limit.js"
 
-const help = `Chat Summarizer — default driver: WhatsApp (Baileys)
+const help = `ChatLasso — default driver: WhatsApp (Baileys)
   npm start -- --session-info  show the WhatsApp session path and credential-file presence (offline)
   npm start -- --setup    link once in a private terminal; exits after a successful connection
   npm start -- --list-chats  show linked group names and IDs privately, without reading chat history
@@ -19,7 +19,7 @@ Use CHAT_DRIVER_MODULE or CHAT_PROVIDER_MODULE for a trusted local default expor
 Set WHATSAPP_ALLOWED_CHATS to comma-separated group IDs (@g.us). DMs and unlisted groups are ignored.
 Use WHATSAPP_PAIRING_PHONE during setup for phone-code linking instead of QR (international digits only).
 State: ~/.chat-summarizer/account-default/; override the parent directory with CHAT_SUMMARIZER_STATE_DIR.
-AI_BOT_NAME is required for active operation. Address the public @handle in an allowed group, e.g. @Gokai catch me up on the last week.
+AI_BOT_NAME sets the public handle and is required for active operation. For example, with AI_BOT_NAME=Gokai, use @Gokai catch me up on the last week.
 Fresh chat does not read history. Notes are shared within the current account/group/thread; only their author can remove them.
 The notes database is under CHAT_SUMMARIZER_STATE_DIR/memory/ (default ~/.chat-summarizer/memory/).
 Each sender can start 20 bot requests per rolling five minutes (CHAT_RATE_USER_REQUESTS). The cooldown expires automatically; an accepted job runs to completion.
@@ -156,7 +156,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   try {
     await main()
   } catch (error) {
-    console.error(error instanceof Error ? error.message : "Unable to start chat summarizer")
+    console.error(error instanceof Error ? error.message : "Unable to start ChatLasso")
     process.exitCode = 1
   }
   // The command and its finalizers (including credential writes) are done. SDK timers

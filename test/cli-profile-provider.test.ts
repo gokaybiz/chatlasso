@@ -17,6 +17,14 @@ const temp = async (t: TestContext) => {
   return dir
 }
 
+test("CLI help identifies ChatLasso, not a hardcoded bot account", async t => {
+  const cwd = await temp(t)
+  const { stdout } = await cli(cwd, ["--help"], { AI_BOT_NAME: "" })
+  assert.match(stdout, /^ChatLasso — /)
+  assert.match(stdout, /AI_BOT_NAME sets the public handle/)
+  assert.deepEqual(await readdir(cwd), [])
+})
+
 test("--session-info resolves the active profile offline, without creating or reading credentials", async t => {
   const cwd = await temp(t)
   const defaults = JSON.parse((await cli(cwd, ["--session-info"])).stdout)

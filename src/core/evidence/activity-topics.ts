@@ -40,7 +40,7 @@ function publicTopicLabel(raw: string, examples: readonly string[], sampleCount:
   return label
 }
 
-export const sampledTopics = Effect.fn("ChatSummarizer.sampledTopics")(function*(samples: readonly (readonly { readonly text: string; readonly senderHash?: string }[])[], maxChars: number, describe: (input: TopicInput) => Effect.Effect<TopicReport, Error>) {
+export const sampledTopics = Effect.fn("ChatLasso.sampledTopics")(function*(samples: readonly (readonly { readonly text: string; readonly senderHash?: string }[])[], maxChars: number, describe: (input: TopicInput) => Effect.Effect<TopicReport, Error>) {
   const input = topicInput(samples, Math.min(12_000, maxChars))
   const result = new Map<number, { label: string; examples: string[] }>()
   const ids = input.examples.map(e => e.speaker)

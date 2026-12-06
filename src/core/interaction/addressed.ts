@@ -18,7 +18,7 @@ interface Services {
 }
 
 /** Even a misclassified argument can only produce a summary or another scope prompt. */
-export const fillSummaryScope = Effect.fn("ChatSummarizer.fillSummaryScope")(function*(planner: Pick<SummaryProvider, "planIntent">, slot: SummarySlot,
+export const fillSummaryScope = Effect.fn("ChatLasso.fillSummaryScope")(function*(planner: Pick<SummaryProvider, "planIntent">, slot: SummarySlot,
   utterance: string, context: LanguageContext, anchor: number, max: number, maxChars: number): Effect.fn.Return<SummaryDecision> {
   const literal = decideSummaryScope(utterance, max, anchor, slot)
   if (literal) return literal
@@ -29,7 +29,7 @@ export const fillSummaryScope = Effect.fn("ChatSummarizer.fillSummaryScope")(fun
 })
 
 /** No history or delivery capability here. Only a checked intent can reach a scoped memory function. */
-export const addressedAction = Effect.fn("ChatSummarizer.addressedAction")(function*(services: Services, message: ChatMessage,
+export const addressedAction = Effect.fn("ChatLasso.addressedAction")(function*(services: Services, message: ChatMessage,
   utterance: string, context: LanguageContext, max: number, maxChars: number): Effect.fn.Return<Action, Error> {
   const ui = mentionText(context.language), { planner, memory } = services
   if (!planner.planIntent || JSON.stringify(intentInput(utterance)).length > maxChars) return reply(ui.failed)

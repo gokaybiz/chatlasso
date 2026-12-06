@@ -34,7 +34,7 @@ export type { ChatDriver, HistoryPage, HistoryQuery, SummaryProvider, BotOptions
 
 interface Incoming { readonly message: ChatMessage; readonly route: Route<ReplyTarget>; readonly retryAt?: number }
 
-export const runBot = Effect.fn("ChatSummarizer.run")(function*(driver: ChatDriver, provider: SummaryProvider, options: BotOptions = {}) {
+export const runBot = Effect.fn("ChatLasso.run")(function*(driver: ChatDriver, provider: SummaryProvider, options: BotOptions = {}) {
   const persona = yield* Effect.try({ try: () => readPersona(options),
     catch: error => error instanceof Error ? error : new Error("Invalid bot name or mood") })
   const { botName } = persona

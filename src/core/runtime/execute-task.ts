@@ -48,7 +48,7 @@ interface TaskContext {
   readonly persona: BotPersona & { readonly botName: string }
 }
 
-const report = Effect.fn("ChatSummarizer.report")(function*(
+const report = Effect.fn("ChatLasso.report")(function*(
   { driver, provider, max, monthMax, maxChars, persona }: TaskContext, { message, task, dialogueOnly }: Job,
   followup: AskOrigin | undefined, fallback: string, privateTags: Set<string>
 ): Effect.fn.Return<ReportReply, Error> {

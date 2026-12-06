@@ -1,6 +1,6 @@
-# Chat Summarizer
+# ChatLasso
 
-In an allowed group, address the bot by its public handle:
+ChatLasso connects a group chat to a language model for conversation, summaries and shared notes. You choose the bot’s public handle with `AI_BOT_NAME`; the examples below use `Gokai`.
 
 | Message | What the bot uses |
 | --- | --- |
@@ -28,6 +28,8 @@ npm run check  # typecheck, tests and build
 The demo uses an in-memory feed and a deterministic model fixture. It needs no account or network connection.
 
 To use the library in another ESM project, run `npm install <git-url>#<commit>` with the URL of your checkout and a pinned revision. npm’s `prepare` script builds the entry points and TypeScript declarations. A source build needs development dependencies; you can prune them afterward.
+
+The npm package is now `chat-lasso`. When upgrading from `chat-summarizer`, change the package name in your dependency and imports; the subpaths are unchanged. Existing WhatsApp sessions and notes stay in their original state directory.
 
 ## Configure WhatsApp
 
@@ -65,11 +67,11 @@ raw event → platform parser → UnifiedData → routeMessage → validated int
 
 ### Write a platform or model plugin
 
-Use `makeChatDriver` from `chat-summarizer/core/driver`. Give it an explicit allowlist, `subscribe`, a pure `normalize(raw)` projection and a pair of history/delivery functions. The helper supplies channel defaults, validates events and binds effectful operations to the admitted native request. Choose `history: {kind:"platform", read}` for a scoped history API, `{kind:"observed"}` for bounded in-memory history or `{kind:"none"}`. Choose native reply or text delivery independently. A native delivery may declare `providesReplyIds: true` only when it reliably reports outgoing IDs; this changes clarification wording only and never authenticates an incoming reply. Report the actual outgoing native ID to support continuations. A platform history reader must apply the original request cutoff, inclusive `query.since` and exclusive `query.until` (when present) **before** limiting eligible rows; the core cannot recover older rows that a plugin skipped. For notes, project an authenticated platform/account namespace and author; omit the capability if your client cannot establish that identity. Never use a nickname.
+Use `makeChatDriver` from `chat-lasso/core/driver`. Give it an explicit allowlist, `subscribe`, a pure `normalize(raw)` projection and a pair of history/delivery functions. The helper supplies channel defaults, validates events and binds effectful operations to the admitted native request. Choose `history: {kind:"platform", read}` for a scoped history API, `{kind:"observed"}` for bounded in-memory history or `{kind:"none"}`. Choose native reply or text delivery independently. A native delivery may declare `providesReplyIds: true` only when it reliably reports outgoing IDs; this changes clarification wording only and never authenticates an incoming reply. Report the actual outgoing native ID to support continuations. A platform history reader must apply the original request cutoff, inclusive `query.since` and exclusive `query.until` (when present) **before** limiting eligible rows; the core cannot recover older rows that a plugin skipped. For notes, project an authenticated platform/account namespace and author; omit the capability if your client cannot establish that identity. Never use a nickname.
 
 [examples/feed.ts](examples/feed.ts) shows the whole contract on three synthetic events: parse, read observed history and reply to the original event. A custom low-level `ChatDriver` can be passed directly to `runBot(driver, provider, {botName})`. It is responsible for filtering unlisted groups and DMs **before** storing or emitting them.
 
-For a model plugin, import `makeModelProvider` from `chat-summarizer/core/model`. Its `generateText` function handles structured summary, merge, selection, answer and verification requests. Use `generateIntentText` to implement `planIntent` and `pickMemories`; the latter returns 1-based slots, not generated note text. Additional model hooks cover standalone chat, checked follow-ups, synthesis of large windows and topic descriptions. Only functions invoked by the host perform effects; generated text is never executed. The [Codex adapter](src/adapters/llms/codex.ts) validates the CLI release, bundled model and tool-free profile before forwarding input and has no unrestricted retry. Plugins run with the operator’s privileges: only load code you trust.
+For a model plugin, import `makeModelProvider` from `chat-lasso/core/model`. Its `generateText` function handles structured summary, merge, selection, answer and verification requests. Use `generateIntentText` to implement `planIntent` and `pickMemories`; the latter returns 1-based slots, not generated note text. Additional model hooks cover standalone chat, checked follow-ups, synthesis of large windows and topic descriptions. Only functions invoked by the host perform effects; generated text is never executed. The [Codex adapter](src/adapters/llms/codex.ts) validates the CLI release, bundled model and tool-free profile before forwarding input and has no unrestricted retry. Plugins run with the operator’s privileges: only load code you trust.
 
 From the checkout, try independent plugins with no accounts:
 

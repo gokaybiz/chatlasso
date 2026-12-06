@@ -1,8 +1,8 @@
 {
-  "name": "chat-summarizer",
+  "name": "chat-lasso",
   "version": "0.1.0",
   "private": true,
-  "description": "Summarize a chat feed with interchangeable drivers and structured model replies.",
+  "description": "A group-chat assistant with interchangeable messaging drivers and language model providers.",
   "files": ["dist", ".env.example"],
   "type": "module",
   "engines": { "node": ">=24" },

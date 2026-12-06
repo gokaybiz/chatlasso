@@ -89,7 +89,7 @@ export const writeChecked = Effect.fnUntraced(function*(reasoner: WindowReasoner
 })
 
 /** Transport plumbing only. All task-specific observations and the final answer are written by the model. */
-export const reasonOverWindow = Effect.fn("ChatSummarizer.reasonOverWindow")(function*(reasoner: WindowReasoner, frame: WindowFrame,
+export const reasonOverWindow = Effect.fn("ChatLasso.reasonOverWindow")(function*(reasoner: WindowReasoner, frame: WindowFrame,
   messages: readonly TranscriptRecord[], max: number): Effect.fn.Return<Outcome, Error> {
   const batches = windowBatches(frame, messages, max)
   if (!batches?.length) return { kind: "tooLarge" }
