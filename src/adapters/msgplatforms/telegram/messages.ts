@@ -1,0 +1,50 @@
+import { createHmac } from "node:crypto"
+import type { UnifiedData } from "../../../core/message.js"
+import { isTelegramId, type Grants, type GroupId } from "./config.js"
+import type { NativeMessage, Peer, RawUpdate, ReplyHeader } from "./native.js"
+
+export function longId(value: unknown): string | undefined {
+  if (value == null || typeof value === "number" && !Number.isSafeInteger(value)) return
+  const id = String(value)
+  return isTelegramId(id) ? id : undefined
+}
+export const messageId = (value: unknown): value is number =>
+  typeof value === "number" && Number.isSafeInteger(value) && value > 0 && value <= 0x7fff_ffff
+
+export function groupId(peer?: Peer): GroupId | undefined {
+  if (peer?.className === "PeerChat") { const id = longId(peer.chatId); if (id) return `chat:${id}` }
+  if (peer?.className === "PeerChannel") { const id = longId(peer.channelId); if (id) return `supergroup:${id}` }
+}
+export const authorId = (m?: NativeMessage) => m?.fromId?.className === "PeerUser" ? longId(m.fromId.userId) : undefined
+
+/** A foreign quote preview or a scheduled reply is not a local parent ID or a topic root. */
+export function threadOf(chat: GroupId, header?: ReplyHeader) {
+  if (header?.className !== "MessageReplyHeader") return { threadId: chat }
+  const local = !header.replyToScheduled && (!header.replyToPeerId || groupId(header.replyToPeerId) === chat)
+  const parent = local && messageId(header.replyToMsgId) ? header.replyToMsgId : undefined
+  if (!header.forumTopic) return { threadId: chat, replyToId: parent?.toString() }
+  // With no top ID, this is a reply directly to the topic root. General is topic 1.
+  const top = header.replyToTopId ?? parent
+  if (!local || !chat.startsWith("supergroup:") || !messageId(top)) return
+  return { threadId: top === 1 ? chat : `topic:${top}`, replyToId: parent?.toString() }
+}
+
+export function parseTelegram(update: RawUpdate, account: string, grants: Grants, secret: Uint8Array): UnifiedData | undefined {
+  if (!(update.className === "UpdateNewMessage" || update.className === "UpdateNewChannelMessage") || update.missed !== false) return
+  const m = update.message
+  if (m?.className !== "Message" || m.out || m.post || m.fwdFrom || m.viaBotId || m.noforwards || m.ttlPeriod ||
+      !messageId(m.id) || !Number.isSafeInteger(m.date) || m.date < 0 || !Number.isSafeInteger(m.date * 1000)) return
+  const chat = groupId(m.peerId), author = authorId(m)
+  if (!chat || !author || author === account || !grants.get(chat)?.has(author)) return
+  if (m.peerId?.className === "PeerChannel" && (m.chat?.className !== "Channel" || m.chat.megagroup !== true || m.chat.broadcast ||
+      longId(m.chat.id) !== longId(m.peerId.channelId))) return
+  const thread = threadOf(chat, m.replyTo)
+  if (!thread || typeof m.message !== "string" || !m.message.trim()) return
+  const user = m.sender?.className === "User" && longId(m.sender.id) === author ? m.sender : undefined
+  if (user?.bot) return
+  const name = [user?.firstName, user?.lastName].filter(s => typeof s === "string").join(" ").replace(/[\p{C}\s]+/gu, " ").trim().slice(0, 100)
+  const key = createHmac("sha256", secret).update(JSON.stringify([account, chat, author])).digest("hex")
+  return { chatId: chat, ...thread, id: String(m.id), sequence: m.id, timestamp: m.date * 1000, speakerName: name || null,
+    speaker: name || "👤", speakerKey: key, senderHash: key.slice(0, 8), text: m.message,
+    historical: false, fromSelf: false, isDirect: false, mentionsSelf: false }
+}

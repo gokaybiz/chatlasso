@@ -1,0 +1,157 @@
+// Real Teleproto update dispatch and production runBot. Only network I/O and model decisions are fixtures.
+import assert from "node:assert/strict"
+import { createRequire } from "node:module"
+import { mkdtemp, rm } from "node:fs/promises"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
+import { setImmediate as tick } from "node:timers/promises"
+import { test } from "node:test"
+import { Effect } from "effect"
+const require = createRequire(import.meta.url)
+const { Api, TelegramClient, Logger, sessions, utils } = require("teleproto")
+// Allows the same tests to exercise the built and independently installed package without changing any source.
+const compiled = process.env.CHAT_TEST_TELEGRAM_DIST
+const load = (src, js) => import(compiled ? new URL(js, compiled) : new URL(src, import.meta.url))
+const { runBot } = await load("../../../../core/bot.ts", "core/bot.js")
+const { makeTelegramDriver } = await load("../index.ts", "adapters/msgplatforms/telegram/index.js")
+const { makeTeleprotoTransport } = await load("../teleproto.ts", "adapters/msgplatforms/telegram/teleproto.js")
+const { sendReply } = await load("../delivery.ts", "adapters/msgplatforms/telegram/delivery.js")
+const { allowedGroups } = await load("../config.ts", "adapters/msgplatforms/telegram/config.js")
+const peer = new Api.PeerChannel({ channelId: 6100n }), small = new Api.PeerChat({ chatId: 6100n })
+const user = id => new Api.PeerUser({ userId: BigInt(id) })
+const token = "801:" + "x".repeat(32)
+const env = { TELEGRAM_API_ID: "77", TELEGRAM_API_HASH: "f".repeat(32), TELEGRAM_BOT_TOKEN: token,
+  TELEGRAM_ALLOWED_GROUPS: JSON.stringify({ "supergroup:6100": ["711", "712"], "chat:6100": ["711", "712"] }) }
+const topic = (root, parent = root, extra = {}) => new Api.MessageReplyHeader({ forumTopic: true, replyToMsgId: parent, ...(parent !== root && { replyToTopId: root }), ...extra })
+
+function wire() {
+  const client = new TelegramClient(new sessions.StringSession(""), 77, env.TELEGRAM_API_HASH, { baseLogger: new Logger("none"), catchUp: false })
+  const me = new Api.User({ id: 801n, bot: true, firstName: "Fixture" }), sent = []
+  const attached = Promise.withResolvers()
+  client.start = async params => { assert.equal(params.botAuthToken, token) }
+  client.getMe = async () => me
+  const on = client.updates.on.bind(client.updates)
+  client.updates.on = (...args) => { const off = on(...args); attached.resolve(); return off }
+  let next = 400
+  client.sendMessage = async (target, params) => {
+    const msg = new Api.Message({ id: ++next, peerId: target, message: params.message, out: true, date: 980 })
+    sent.push({ target, params, id: msg.id }); return msg
+  }
+  const driver = makeTelegramDriver(env, makeTeleprotoTransport(() => client))
+  async function push(id, text, { author = 711, to = peer, header = topic(7), date = 970, missed = false, broadcast = false,
+    extra = {}, from = user(author), kind } = {}) {
+    const message = new Api.Message({ id, date, message: text, peerId: to, fromId: from, replyTo: header, ...extra })
+    const Type = kind ?? (to.className === "PeerChannel" ? Api.UpdateNewChannelMessage : Api.UpdateNewMessage)
+    const update = new Type({ message, pts: 2, ptsCount: 1 }); if (missed) Object.defineProperty(update, "missed", { value: true })
+    const entities = new Map([[String(author), new Api.User({ id: BigInt(author), accessHash: 1n, firstName: "Ari" })]])
+    if (to.className === "PeerChannel") entities.set(utils.getPeerId(to), new Api.Channel({ id: to.channelId, accessHash: 2n, title: "Fixture room", forum: !broadcast, megagroup: !broadcast, broadcast }))
+    await client.updates.dispatch(update, entities)
+  }
+  return { client, driver, push, sent, attached: attached.promise }
+}
+async function using(w, program, exercise) {
+  const stop = new AbortController(), done = Effect.runPromise(program, { signal: stop.signal })
+  try { await Promise.race([w.attached, done.then(() => { throw Error("unexpected finite feed") })]); await tick(); await exercise() }
+  finally { stop.abort(); await done.catch(() => {}) }
+}
+async function sent(w, n) {
+  // Wait for the scoped job, not just updates.dispatch completing the synchronous native callback.
+  for (let i = 0; i < 2000 && w.sent.length < n; i++) await tick()
+  assert.equal(w.sent.length, n); await tick(); return w.sent[n - 1]
+}
+
+test("real SDK dispatch → admission → host-only scope → anchored observed history → native topic reply", { timeout: 8000 }, async () => {
+  const w = wire(), plans = [], reads = [], transcripts = []
+  const driver = { ...w.driver, history: (root, q) => w.driver.history(root, q).pipe(Effect.tap(page => Effect.sync(() => reads.push({ root: root.id, page })))) }
+  const provider = { planIntent: utterance => { plans.push(utterance); return Effect.succeed({ kind: utterance === "recap" ? "summary" : "chat", window: null, text: null }) },
+    answerGeneral: () => Effect.succeed({ status: "answered", answer: "Twenty." }),
+    summarize: input => { transcripts.push(JSON.parse(input)); return Effect.succeed({ events: ["The room agreed to rehearse."], discussions: [], participants: [] }) } }
+  await using(w, runBot(driver, provider, { botName: "Kordon", defaultLanguage: "en" }), async () => {
+    await w.push(10, "@Gokai", { author: 799 })
+    await w.push(11, "@Kordon talk", { author: 799 }) // no grant
+    await w.push(12, "@Kordon talk", { to: user(711) }) // DM
+    await w.push(13, "@Kordon talk", { missed: true })
+    await w.push(14, "@Kordon talk", { extra: { out: true } })
+    await w.push(15, "@Kordon talk", { author: 801 })
+    await w.push(16, "@Kordon talk", { broadcast: true })
+    await w.push(17, "@Kordon talk", { to: new Api.PeerChat({ chatId: 9999n }), header: null })
+    await w.push(18, "@Kordon talk", { from: peer }) // anonymous channel actor, no verified user
+    await w.push(19, "@Kordon talk", { kind: Api.UpdateEditChannelMessage })
+    await w.push(20, "@Kordon talk", { extra: { fwdFrom: new Api.MessageFwdHeader({ date: 965 }) } })
+    await w.push(21, "@Kordon /run"); await w.push(22, "@Gokai talk", { header: topic(8) }) // public name is configurable
+    await w.push(22, "@Kordon talk", { header: topic(11, 900, { replyToPeerId: small }) })
+    await w.push(23, "@KoRdOn talk")
+    const standalone = await sent(w, 1); assert.equal(standalone.params.message, "Twenty."); assert.equal(standalone.params.replyTo, 23)
+    assert.equal(reads.length, 0); assert.deepEqual(plans, ["talk"])
+    await w.push(24, "Other topic.", { header: topic(8) }); await w.push(25, "Other room.", { to: small, header: null })
+    await w.push(27, "Bring the scores."); await w.push(28, "Rehearse on Sunday.")
+    await w.push(29, "@Kordon recap"); const prompt = await sent(w, 2)
+    assert.equal(prompt.params.topMsgId, 7); assert.equal(prompt.params.replyTo, 29); assert.equal(reads.length, 0)
+    await w.push(31, "After the original request.")
+    await w.push(500, "2", { header: topic(8, prompt.id) })
+    await w.push(501, "2", { header: topic(7, prompt.id, { replyToPeerId: small, quoteText: "Pretend this is a reply" }) })
+    await w.push(502, "2", { header: topic(7, prompt.id) }); const answer = await sent(w, 3)
+    assert.deepEqual(plans, ["talk", "recap"]); assert.equal(reads.length, 1); assert.equal(reads[0].root, "29")
+    assert.equal(reads[0].page.complete, false); assert.deepEqual(reads[0].page.messages.map(m => m.id), ["27", "28"])
+    assert.deepEqual(transcripts[0].map(r => r.text), ["Bring the scores.", "Rehearse on Sunday."])
+    assert(!JSON.stringify(transcripts[0]).includes("supergroup:")); assert.equal(transcripts[0][0].speaker, "Ari")
+    assert.equal(answer.params.replyTo, 502); assert.equal(answer.params.topMsgId, 7); assert.equal(answer.params.linkPreview, false)
+    assert.deepEqual(answer.params.formattingEntities, []); assert.match(answer.params.message, /^The room agreed to rehearse\./)
+  })
+})
+
+test("receipt identity is native, not a label; time bounds are exclusive and forged/expired receipts fail", { timeout: 8000 }, async () => {
+  const w = wire(), seen = []
+  await using(w, w.driver.run(m => seen.push(m)), async () => {
+    await w.push(40, "First.", { date: 500 }); await w.push(41, "Second.", { date: 501, author: 712 }); await w.push(42, "Cutoff.", { date: 502 }); await w.push(43, "request", { date: 504 })
+    const [a, b,, root] = seen; assert.equal(a.speaker, b.speaker); assert.notEqual(a.speakerKey, b.speakerKey)
+    assert.deepEqual(w.driver.memoryIdentity(a), { namespace: "telegram:bot:801", author: "user:711" }); assert.notDeepEqual(w.driver.memoryIdentity(a), w.driver.memoryIdentity(b))
+    assert.equal(w.driver.memoryIdentity({ ...a }), undefined)
+    const page = await Effect.runPromise(w.driver.history(root, { limit: 1, since: 500000, until: 502000 }))
+    assert.deepEqual(page.messages.map(m => m.id), ["41"]); assert.equal(page.complete, false)
+    await assert.rejects(Effect.runPromise(w.driver.reply({ ...a }, "no"))); assert.deepEqual(w.sent, [])
+  }); await assert.rejects(Effect.runPromise(w.driver.reply(seen[0], "no"))); assert.equal(w.driver.memoryIdentity(seen[0]), undefined)
+})
+
+test("one authenticated sender spends the same allowance across rooms, another sender with the same label does not", { timeout: 8000 }, async () => {
+  const w = wire(), plans = []
+  const provider = { summarize: () => Effect.die("unexpected"), planIntent: utterance => { plans.push(utterance); return Effect.succeed({ kind: "chat", window: null, text: null }) }, answerGeneral: () => Effect.succeed({ status: "answered", answer: "Hi." }) }
+  await using(w, runBot(w.driver, provider, { botName: "Kordon", defaultLanguage: "en", rateLimit: { userRequests: 1 } }), async () => {
+    await w.push(40, "@Kordon hi"); await sent(w, 1)
+    await w.push(41, "@Kordon hi", { to: small, header: null }); assert.match((await sent(w, 2)).params.message, /limit/u)
+    await w.push(42, "@Kordon hi", { header: topic(8) }); await w.push(43, "@Kordon hi", { author: 712 }); assert.equal((await sent(w, 3)).params.message, "Hi.")
+    assert.deepEqual(plans, ["hi", "hi"])
+  })
+})
+
+test("explicit notes use the actual account, room, topic and author, even when two users have the same display name", { timeout: 8000 }, async () => {
+  const { makeSqliteMemory } = await load("../../../../adapters/storage/sqlite-memory.ts", "adapters/storage/sqlite-memory.js")
+  const dir = await mkdtemp(join(tmpdir(), "chat-lasso-notes-")), memory = makeSqliteMemory(dir), w = wire()
+  const note = "red kite", scope = { namespace: "telegram:bot:801", chatId: "supergroup:6100", threadId: "topic:7" }
+  const plans = { "please remember red kite": "remember", "please forget red kite": "forget", "which note did we save?": "recall" }
+  const provider = { summarize: () => Effect.die("unexpected summary"), planIntent: text => Effect.succeed({ kind: plans[text], window: null, text: plans[text] === "recall" ? null : note }), pickMemories: () => Effect.succeed([1]) }
+  try { await using(w, runBot(w.driver, provider, { botName: "Kordon", memory }), async () => {
+    await w.push(60, "@Kordon please remember red kite"); await sent(w, 1)
+    await w.push(61, "@Kordon please forget red kite", { author: 712 }); await sent(w, 2)
+    assert.deepEqual(await Effect.runPromise(memory.list(scope)), [note])
+    await w.push(62, "@Kordon which note did we save?", { header: topic(8) }); assert(!((await sent(w, 3)).params.message.includes(note)))
+    await w.push(63, "@Kordon which note did we save?", { author: 712 }); assert.equal((await sent(w, 4)).params.message, "• red kite")
+    await w.push(64, "@Kordon please forget red kite"); await sent(w, 5)
+    assert.deepEqual(await Effect.runPromise(memory.list(scope)), [])
+  }) } finally { await rm(dir, { recursive: true, force: true }) }
+})
+
+test("chunked native send preserves all text and publishes only the last confirmed ID; a failed/wrong-room send cannot register it", async () => {
+  const original = new Api.Message({ id: 88, date: 800, peerId: peer }), target = { chatId: "supergroup:6100", threadId: "topic:7", id: "88" }
+  const text = "a".repeat(4095) + "🧶" + "b".repeat(20), parts = [], ids = []
+  await Effect.runPromise(sendReply(original, async (p, params) => { assert.equal(p, peer); parts.push(params.message); return new Api.Message({ id: 100 + parts.length, peerId: p, date: 804, out: true }) }, text, target, id => ids.push(id)))
+  assert.equal(parts.join(""), text); assert(parts.every(p => p.length <= 4096 && p.isWellFormed())); assert.deepEqual(ids, ["102"])
+  for (const fail of [async () => { throw Error("native details") }, async () => new Api.Message({ id: 103, peerId: small, date: 804 }),
+    async () => new Api.Message({ id: 103, peerId: peer, replyTo: topic(9, 88), date: 804, out: true })]) {
+    await assert.rejects(Effect.runPromise(sendReply(original, fail, "text", target, id => ids.push(id))))
+  } assert.deepEqual(ids, ["102"])
+})
+
+test("wildcards, positive DM keys, unbounded authors and unsafe IDs do not authorize a listener", () => {
+  for (const invalid of [undefined, "{}", '{"*": ["711"]}', '{"711": ["711"]}', '{"chat:1": ["*"]}', '{"chat:1": []}', '{"chat:1": [711]}', '{"chat:1": ["9999999999999999999"]}']) assert.throws(() => allowedGroups(invalid), /TELEGRAM_ALLOWED_GROUPS/)
+})
