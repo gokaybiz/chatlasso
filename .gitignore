@@ -1,7 +1,12 @@
 node_modules
 dist/
 .serena/
+.codegraph/
 .llm-wiki/
+/AGENTS.md
+/specs.yaml
+/sepcs.yml
+/tasks.md
 .env
 .env.*
 !.env.example
