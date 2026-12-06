@@ -48,6 +48,17 @@ test("count: select last distinct eligible records, order and attribute them, re
   assert.equal(JSON.parse(replies[0].text).summary.participants[0].speaker, "Alice")
 })
 
+test("a low-level history plugin cannot supply an original without affirmative peer provenance or read a foreign body", async () => {
+  const unknown = entry("unknown", 3, "missing direction"); Reflect.deleteProperty(unknown, "fromSelf")
+  let foreignReads = 0
+  const foreign = { ...entry("other", 3, "", { threadId: "other-topic" }), get text() { foreignReads++; return "foreign topic" } }
+  const result = await check([cmd()], { complete: true, messages: [entry("keep", 1, "original"), unknown,
+    entry("conflict", 4, "inconsistent direction", { selfOrigin: "operator" }), foreign] })
+  assert.equal(foreignReads, 0)
+  assert.deepEqual(JSON.parse(result.inputs[0]!).map((row: { text: string }) => row.text), ["original"])
+  assert.equal(JSON.parse(result.replies[0]!.text).coverage.complete, false)
+})
+
 test("month: query exact clamped UTC start, end exclusive, including leap and year boundaries", async () => {
   for (const [before, since] of [[Date.UTC(2025,2,31,12), Date.UTC(2025,1,28,12)], [Date.UTC(2024,2,31,12),Date.UTC(2024,1,29,12)], [Date.UTC(2025,0,9),Date.UTC(2024,11,9)]]) {
     const request = cmd({ timestamp: before, text: intents.summary('1month') })

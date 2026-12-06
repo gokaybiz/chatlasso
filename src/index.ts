@@ -23,7 +23,7 @@ Register optional local drivers with CHAT_DRIVER_PLUGINS='{"alias":"./driver.mjs
 With no saved choices, CHAT_DRIVER_MODULE selects one legacy driver (default WhatsApp); its legacy group allowlist applies. Once saved, private choices replace those defaults, including an empty selection.
 Group access never selects a participant's DM. Selected DMs still require the public @handle or a supported native reply.
 Use WHATSAPP_PAIRING_PHONE during setup for phone-code linking instead of QR (international digits only).
-State: ~/.chat-summarizer/account-default/; override the parent directory with CHAT_SUMMARIZER_STATE_DIR.
+State: ~/.chat-summarizer/{whatsapp,telegram}-account-default/; override the parent with CHAT_SUMMARIZER_STATE_DIR. Stop older listeners before upgrading; an existing WhatsApp account-default/ moves intact on first use.
 AI_BOT_NAME sets the public handle and is required for active operation. For example, with AI_BOT_NAME=Gokai, use @Gokai catch me up on the last week.
 Fresh chat does not read history. Notes are shared within the current account/group/thread; only their author can remove them.
 The notes database is under CHAT_SUMMARIZER_STATE_DIR/memory/ (default ~/.chat-summarizer/memory/).

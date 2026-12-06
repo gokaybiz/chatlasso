@@ -1,8 +1,8 @@
 import { randomBytes } from "node:crypto"
 import { constants } from "node:fs"
 import { link, lstat, mkdir, open, unlink } from "node:fs/promises"
-import { homedir } from "node:os"
-import { dirname, join, resolve } from "node:path"
+import { dirname, join } from "node:path"
+import { accountDirectory } from "../../storage/profile-paths.js"
 import { Schema } from "effect"
 import { isTelegramId } from "./config.js"
 
@@ -12,7 +12,7 @@ const missing = "Telegram account is not set up. Run npm start -- --setup telegr
 const invalid = "Telegram account profile is invalid or insecure. Remove it explicitly and run npm start -- --setup telegram to relink."
 
 export function telegramProfile(stateDir?: string) {
-  const accountDir = resolve(stateDir ?? join(homedir(), ".chat-summarizer"), "telegram-account-default")
+  const accountDir = accountDirectory("telegram", stateDir)
   return { accountDir, sessionFile: join(accountDir, "session.json") }
 }
 

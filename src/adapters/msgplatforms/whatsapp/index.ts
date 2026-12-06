@@ -2,8 +2,7 @@ import { Effect } from "effect"
 import { createHash } from "node:crypto"
 import { DisconnectReason, jidDecode, jidNormalizedUser, useMultiFileAuthState, type BaileysEventMap, type WAMessage } from "@whiskeysockets/baileys"
 import qrcode from "qrcode-terminal"
-import { chmod, mkdir } from "node:fs/promises"
-import { whatsAppProfile } from "./profile.js"
+import { prepareWhatsAppProfile } from "./profile.js"
 import { setTimeout as delay } from "node:timers/promises"
 import type { ChatDriver, ChatMessage } from "../../../core/bot.js"
 import type { ChatInventory, ChatSelection } from "../../../core/ports/chat-selection.js"
@@ -87,7 +86,6 @@ export function makeWhatsAppDriver(options: WhatsAppOptions = {}, overrides: Par
   const permits = (chat: string, direct: boolean) => direct
     ? directJid(chat) && allowedDirect.has(chat)
     : groupJid(chat) && allowed.has(chat)
-  const { accountDir, authDir } = whatsAppProfile(options.stateDir)
   const attribution = new WhatsAppAttribution()
   // The originating message object is the reply capability. No unbounded global raw-message cache.
   const receipts = new WeakMap<ChatMessage, { live: Live; raw: WAMessage; author?: string }>()
@@ -108,10 +106,7 @@ export function makeWhatsAppDriver(options: WhatsAppOptions = {}, overrides: Par
     const setup = mode === "setup"
     const phone = setup ? pairingPhone(options.pairingPhone) : undefined
     if (mode === "start" || mode === "listen-only") requireAllowedGroups(options, allowed, allowedDirect)
-    await mkdir(accountDir, { recursive: true, mode: 0o700 })
-    await chmod(accountDir, 0o700)
-    await mkdir(authDir, { recursive: true, mode: 0o700 })
-    await chmod(authDir, 0o700)
+    const { accountDir, authDir } = await prepareWhatsAppProfile(options.stateDir)
     const { state, saveCreds } = await runtime.auth(authDir)
     const identity = state.creds.me?.id && jidNormalizedUser(state.creds.me.id)
     if (!setup && !identity) throw new Error(needsSetup)

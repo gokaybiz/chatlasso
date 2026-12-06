@@ -78,6 +78,19 @@ test("runBot carries the exact direct opt-in through to addressed admission and 
   assert.match(destinations[0]!, /^user:42:/u)
 })
 
+test("platform history checks provenance and peer metadata before touching returned bodies", async () => {
+  const request = event("5", "@Gokai summarize"); let reads = 0
+  const row = { ...normalize(event("1", "original")), threadId: "#ok", mentionsSelf: false }
+  const foreign = { ...row, chatId: "#other", get text() { reads++; return "wrong room" } }
+  const driver = makeChatDriver<Event>({ allowedChats: ["#ok"], normalize,
+    subscribe: emit => Effect.sync(() => emit(request)), history: { kind: "platform", read: () => Effect.succeed({ messages: [foreign, row], complete: true }) },
+    delivery: { kind: "text", send: () => Effect.void } })
+  let anchor!: ChatMessage
+  await Effect.runPromise(driver.run(m => { anchor = m }))
+  const page = await Effect.runPromise(driver.history(anchor, { limit: 1 }))
+  assert.equal(reads, 0); assert.deepEqual(page.messages, [row]); assert.equal(page.complete, false)
+})
+
 test("both history ports apply the exclusive calendar end before the row limit", async () => {
   const events = ["1", "2", "3", "4", "5", "6"].map(id => event(id, "record " + id))
   for (const kind of ["observed", "platform"] as const) {

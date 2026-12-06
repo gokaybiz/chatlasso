@@ -7,6 +7,8 @@ dist/
 !.env.example
 .chat-summarizer/
 account-default/
+whatsapp-account-default/
+.whatsapp-profile-transition.lock
 telegram-account-default/
 **/operator/listeners.json
 **/operator/.listeners*.tmp

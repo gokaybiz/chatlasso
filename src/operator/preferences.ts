@@ -1,8 +1,8 @@
 import { randomUUID } from "node:crypto"
 import { constants } from "node:fs"
 import { lstat, mkdir, open, rename, unlink } from "node:fs/promises"
-import { homedir } from "node:os"
-import { join, resolve } from "node:path"
+import { join } from "node:path"
+import { stateRoot } from "../adapters/storage/profile-paths.js"
 import { Schema } from "effect"
 
 const Grant = Schema.Struct({ kind: Schema.Literals(["group", "direct"]), id: Schema.String, authors: Schema.optionalKey(Schema.Array(Schema.String)) })
@@ -36,7 +36,7 @@ export function preferences(value: unknown): Preferences {
   } catch { throw error() }
 }
 
-export const stateRoot = (stateDir?: string) => resolve(stateDir ?? join(homedir(), ".chat-summarizer"))
+export { stateRoot }
 async function directory(path: string, create: boolean, privateOnly: boolean) {
   if (create) await mkdir(path, { mode: 0o700, recursive: true })
   let info

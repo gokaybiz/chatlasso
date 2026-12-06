@@ -1,10 +1,9 @@
-import { createHash } from "node:crypto"
-import { chmodSync } from "node:fs"
-import { join } from "node:path"
-import { DatabaseSync, type StatementSync } from "node:sqlite"
+import type { DatabaseSync, StatementSync } from "node:sqlite"
+import { openHistoryDatabase } from "../../storage/sqlite-history.js"
 import { jidNormalizedUser, type BaileysEventMap, type WAMessageKey } from "@whiskeysockets/baileys"
 import type { ChatMessage, HistoryPage, HistoryQuery } from "../../../core/bot.js"
 import { MAX_MESSAGES } from "../../../core/conversation/windows.js"
+import { validHistoryQuery } from "../../../core/conversation/history.js"
 import { isControlText } from "../../../core/message.js"
 import type { Socket } from "./transport.js"
 import { participantTag, unlinkedTag } from "./messages.js"
@@ -26,12 +25,8 @@ export class HistoryStore {
 
   constructor(directory: string, accountId: string, isNameAddress?: (text: string) => boolean) {
     // Relinking another account in the same profile must never reuse the previous account's transcript.
-    const account = createHash("sha256").update(jidNormalizedUser(accountId)).digest("hex")
-    const file = join(directory, `history-${account}.sqlite`)
-    this.db = new DatabaseSync(file)
-    chmodSync(file, 0o600)
-    this.db.exec(`PRAGMA journal_mode=WAL;
-      CREATE TABLE IF NOT EXISTS messages(chat TEXT NOT NULL, id TEXT NOT NULL, ts INTEGER NOT NULL,
+    this.db = openHistoryDatabase(directory, jidNormalizedUser(accountId))
+    this.db.exec(`CREATE TABLE IF NOT EXISTS messages(chat TEXT NOT NULL, id TEXT NOT NULL, ts INTEGER NOT NULL,
         speaker TEXT NOT NULL, body TEXT NOT NULL, reply_to_id TEXT, PRIMARY KEY(chat,id));
       CREATE INDEX IF NOT EXISTS chat_time ON messages(chat,ts);`)
     const columns = this.db.prepare("PRAGMA table_info(messages)").all()
@@ -189,6 +184,7 @@ function requestPage(socket: Socket, anchor: Anchor, count: number, signal: Abor
 export async function readHistory(store: HistoryStore, socket: Socket, request: ChatMessage, key: WAMessageKey,
   query: HistoryQuery, signal: AbortSignal, waitMs: number): Promise<HistoryPage> {
   signal.throwIfAborted()
+  if (!validHistoryQuery(query)) throw new Error("Invalid WhatsApp history query")
   if (key.remoteJid !== request.chatId || key.id !== request.id || !key.id) throw new Error("History anchor does not match the request")
   const { since } = query
   const limit = Math.min(query.limit, MAX_MESSAGES + (since === undefined ? 0 : 1))

@@ -43,9 +43,9 @@ const notify = (ev: EventEmitter, messages: WAMessage[]) => ev.emit("messages.up
 async function profile(t: TestContext, linked = false) {
   const root = await mkdtemp(join(tmpdir(), "wa-test-"))
   t.after(() => rm(root,{ recursive:true, force:true }))
-  const authDir = join(root,"account-default","auth")
+  const authDir = join(root,"whatsapp-account-default","auth")
   if (linked) {
-    await mkdir(authDir,{ recursive:true }); const { state, saveCreds } = await useMultiFileAuthState(authDir)
+    await mkdir(authDir,{ recursive:true, mode:0o700 }); const { state, saveCreds } = await useMultiFileAuthState(authDir)
     state.creds.me = me; await saveCreds() // A saved QR identity need not have creds.registered=true.
   }
   return { root, authDir }
@@ -157,6 +157,16 @@ test("the native parser preserves owner and replay provenance without routing by
   assert.equal(parseLive({ ...command, key: { ...command.key, remoteJid: pn } }), undefined, "outgoing DM is never a peer request")
 })
 
+test("an absent native WhatsApp group direction is not evidence of an incoming original", () => {
+  const original = raw("direction", 10, "sample")
+  delete original.key.fromMe
+  const { key, ...rest } = proto.WebMessageInfo.decode(proto.WebMessageInfo.encode(original).finish())
+  assert.equal(key?.fromMe, null, "installed Baileys distinguishes omitted from false")
+  assert.equal(parseLive({ ...rest, key: key! }), undefined)
+  assert.equal(parseHistorical({ ...rest, key: key! }), undefined)
+  assert.equal(parseLive(raw("valid", 10, "sample"))?.fromSelf, false)
+})
+
 test("reply normalization keeps only native same-room stanza IDs and never quoted payloads", () => {
   const reply = (contextInfo: Record<string, unknown>) => {
     const encoded = proto.WebMessageInfo.encode({ ...raw("reply", 20, "Aynen"),
@@ -210,7 +220,7 @@ test("setup: display QR, persist creds, recreate socket after pre-open 515, exit
   await Effect.runPromise(driver.setup)
   assert.deepEqual(displays,["qr"]); assert.equal(connections,2); assert.equal(ended,2)
   const { state } = await useMultiFileAuthState(authDir); assert.equal(state.creds.me?.id,me.id); assert.equal(state.creds.registered,false)
-  assert.deepEqual(await readdir(join(root,"account-default")),["auth"])
+  assert.deepEqual(await readdir(join(root,"whatsapp-account-default")),["auth"])
 })
 
 test("phone-code setup is optional; missing unattended auth fails without opening any socket", async t => {
@@ -257,7 +267,7 @@ test("only allowlisted groups enter the live feed or archive, including synced h
   } })
   await assert.rejects(Effect.runPromise(driver.run(m => seen.push(m)), { signal: stop.signal }))
   assert.deepEqual(seen.map(m => [m.chatId, m.id, m.mentionsSelf]), [[room, "ask", false]])
-  const db = new HistoryStore(join(root, "account-default"), me.id)
+  const db = new HistoryStore(join(root, "whatsapp-account-default"), me.id)
   try {
     const count = (chat: string) => db.count({ ...seen[0]!, id: "after", timestamp: 300_000, chatId: chat }, { limit: 50 })
     assert.deepEqual([room, pn, lid, foreign].map(count), [1, 0, 0, 0]) // peer ask is a replay receipt, not a second original
@@ -366,7 +376,7 @@ test("a changed live WhatsApp account is rejected before selected traffic is ret
       { botName: "Gokai", allowedDirectChats: [pn] })
     await assert.rejects(Effect.runPromise(bot), /account identity changed/)
     assert.deepEqual({ bodyReads, emitted, plans, sends }, { bodyReads: 0, emitted: 0, plans: 0, sends: 0 })
-    assert.deepEqual(await readdir(join(root, "account-default")), ["auth"], "not even an empty history database or receipt")
+    assert.deepEqual(await readdir(join(root, "whatsapp-account-default")), ["auth"], "not even an empty history database or receipt")
   }
 })
 
@@ -395,7 +405,7 @@ test("WhatsApp re-verifies every socket before resuming the account archive", { 
   await assert.rejects(Effect.runPromise(driver.history(seen[0]!, { limit: 1 })), /history unavailable/)
   await assert.rejects(Effect.runPromise(driver.reply(seen[0]!, "not sent")), /reply unavailable/)
   assert.equal(sends, 0)
-  const dir = join(root, "account-default"), files = (await readdir(dir)).filter(f => f.endsWith(".sqlite"))
+  const dir = join(root, "whatsapp-account-default"), files = (await readdir(dir)).filter(f => f.endsWith(".sqlite"))
   assert.equal(files.length, 1)
   const db = new DatabaseSync(join(dir, files[0]!), { readOnly: true })
   try { assert.deepEqual(db.prepare("SELECT id,body FROM messages ORDER BY ts").all().map(row => [row.id, row.body]),
@@ -410,7 +420,7 @@ test("operator can discover group IDs after linking without opening a history da
     setImmediate(() => ev.emit("connection.update", { connection: "open" })); return sock
   } })
   assert.deepEqual(await Effect.runPromise(driver.listChats), [{ id: room, name: "Fixture group" }])
-  assert.deepEqual(await readdir(join(root, "account-default")), ["auth"])
+  assert.deepEqual(await readdir(join(root, "whatsapp-account-default")), ["auth"])
 })
 
 test("listen-only connects without ingesting, archiving, backfilling, or sending even an addressed command", async t => {
@@ -431,7 +441,7 @@ test("listen-only connects without ingesting, archiving, backfilling, or sending
     setImmediate(() => stop.abort())
   }), { signal: stop.signal }))
   assert.deepEqual({ ready, reads, sends }, { ready: 1, reads: 0, sends: 0 })
-  assert.deepEqual(await readdir(join(root, "account-default")), ["auth"])
+  assert.deepEqual(await readdir(join(root, "whatsapp-account-default")), ["auth"])
 })
 
 test("unattended saved QR auth retries transient pre-open close; replaced/revoked sessions stop", async t => {
@@ -604,7 +614,7 @@ test("the native send hides participant keys in summaries, citations, clarificat
   const { root } = await profile(t, true), stop = new AbortController(), {sock, ev} = fakeSocket(me)
   const jids = [pn, "3333@s.whatsapp.net"], tags = jids.map(j => participantTag(room,j))
   const a = { ...raw("src-a",100,"The choir chose Friday for rehearsal."), pushName:"Alex" }
-  const b = { ...raw("src-b",101,"The choir booked the hall."), key:{remoteJid:room,id:"src-b",participant:jids[1]}, pushName:"Alex" }
+  const b = { ...raw("src-b",101,"The choir booked the hall."), key:{remoteJid:room,id:"src-b",participant:jids[1],fromMe:false}, pushName:"Alex" }
   const questions = ["Recap the last two", "Who booked the hall?", "What did Alex say?", "What is the example code?"]
   const cmds = questions.map((s,i)=>raw("cmd-"+i,200+i,"@Gokai "+s))
   const sends: Parameters<Socket["sendMessage"]>[] = []; let summaryCalls=0, questionCalls=0, historyCalls=0
@@ -846,7 +856,7 @@ test("a linked owner can quote a delivered grounded answer and continue the orig
   assert.deepEqual(sends.slice(1).map(s=>s[2].quoted.key.id),["peer-followup","owner-followup"])
   assert.match(observedQuestions[1]!, /Follow-up: please clarify/)
   assert.doesNotMatch(observedQuestions[1]!, /Gokai/)
-  const cache = new HistoryStore(join(root,"account-default"),me.id)
+  const cache = new HistoryStore(join(root,"whatsapp-account-default"),me.id)
   try { assert.deepEqual(cache.select({...cmdForHistory(), timestamp:400_000},{limit:10}).map(r=>r.id),["source"]) }
   finally { cache.close() }
 })
@@ -893,7 +903,7 @@ test("real adapter: sync/notify, correlated older page, duplicate suppression an
 })
 
 test("old cached slash commands do not displace originals before the SQL count limit", async t => {
-  const { root } = await profile(t, true), store = new HistoryStore(join(root,"account-default"),me.id)
+  const { root } = await profile(t, true), store = new HistoryStore(join(root,"whatsapp-account-default"),me.id)
   const request = {...cmdForHistory(), timestamp:300}
   try {
     for (const [i,text] of ["original A","original B","@123 /ask 1 why?","/help"].entries()) {
@@ -924,6 +934,20 @@ test("durable receipts share row order but never become transcript text or older
   assert.deepEqual(store.select(atCommand, { limit: 10 }).map(m => m.id), ["before"])
   assert.equal(store.count(request, { limit: 10 }), 2)
   assert.equal(store.anchor(request, { remoteJid: room, id: "fallback", fromMe: false }).key.id, "before")
+})
+
+test("invalid native history queries are rejected before SQLite or remote reads", async t => {
+  const { root } = await profile(t), store = new HistoryStore(root, me.id)
+  t.after(() => store.close())
+  const { sock } = fakeSocket(me), envelope = mention(), request = parseLive(envelope)!
+  store.remember(parseHistorical(raw("one", 1, "earlier"))!)
+  let sqlite = 0, remote = 0
+  const originalCount = store.count.bind(store)
+  store.count = (...args) => { sqlite++; return originalCount(...args) }
+  sock.fetchMessageHistory = async () => { remote++; return "" }
+  for (const q of [{ limit: -1 }, { limit: 0 }, { limit: NaN }, { limit: 1.5 }, { limit: 1, since: NaN }])
+    await assert.rejects(readHistory(store, sock, request, envelope.key, q, new AbortController().signal, 1))
+  assert.deepEqual({ sqlite, remote }, { sqlite: 0, remote: 0 })
 })
 
 test("configured name interactions are excluded by SQLite before count and LIMIT", async t => {

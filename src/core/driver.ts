@@ -1,6 +1,7 @@
 import { Effect } from "effect"
 import type { ChatDriver, HistoryPage, HistoryQuery } from "./ports/capabilities.js"
-import { inHistoryBounds, MAX_MESSAGES } from "./conversation/windows.js"
+import { MAX_MESSAGES } from "./conversation/windows.js"
+import { scopeHistory, validHistoryQuery } from "./conversation/history.js"
 import { messageBody, isControlText, platformParser, type ChatMessage, type ParsedMessage } from "./message.js"
 import { canonicalHash } from "./evidence/sender-privacy.js"
 import type { MemoryIdentity } from "./ports/memory.js"
@@ -30,22 +31,6 @@ export interface ChatDriverOptions<Native> extends Pick<ChatDriver, "setup" | "l
 
 const invalid = () => Effect.fail(new Error("Chat request was not admitted by this driver"))
 const keyOf = (m: ChatMessage) => JSON.stringify([m.chatId, m.threadId, m.id])
-
-function scopeHistory(rows: Iterable<ChatMessage>, request: ChatMessage, query: HistoryQuery, complete: boolean, isNameAddress?: (text: string) => boolean): HistoryPage {
-  const unique = new Map<string, ChatMessage>()
-  for (const m of rows) {
-    if (typeof m.text !== "string") continue
-    if (!inHistoryBounds(m, request, query.since, query.until)) {
-      if (query.since !== undefined || query.until !== undefined) complete = false // a remote limit may have displaced in-range rows
-      continue
-    }
-    const body = messageBody(m)
-    if (m.isDirect === request.isDirect && m.fromSelf === false && m.selfOrigin === undefined && m.chatId === request.chatId && m.threadId === request.threadId &&
-      m.id !== request.id && m.text.trim() && !isControlText(body) && !isNameAddress?.(m.text)) unique.set(m.id, m)
-  }
-  const messages = [...unique.values()].sort((a, b) => a.timestamp - b.timestamp || (a.sequence ?? 0) - (b.sequence ?? 0)).slice(-query.limit)
-  return { messages, complete }
-}
 
 /** Platform-specific authentication, raw events, and I/O remain inside the adapter. */
 export function makeChatDriver<Native>(options: ChatDriverOptions<Native>): ChatDriver {
@@ -117,7 +102,7 @@ export function makeChatDriver<Native>(options: ChatDriverOptions<Native>): Chat
     }, isTrackedReply, isNameAddress),
     history: (request, query) => Effect.suspend((): Effect.Effect<HistoryPage, Error> => {
       const handle = handles.get(request)
-      if (!handle || !Number.isSafeInteger(query.limit) || query.limit < 1) return invalid()
+      if (!handle || !validHistoryQuery(query)) return invalid()
       const { native, isNameAddress } = handle
       if (history.kind === "none") return Effect.succeed({ messages: [], complete: false })
       if (history.kind === "observed") return Effect.succeed(scopeHistory(observed.values(), request, query, false, isNameAddress))

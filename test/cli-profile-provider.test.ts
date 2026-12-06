@@ -28,7 +28,7 @@ test("CLI help identifies ChatLasso, not a hardcoded bot account", async t => {
 test("--session-info resolves the active profile offline, without creating or reading credentials", async t => {
   const cwd = await temp(t)
   const defaults = JSON.parse((await cli(cwd, ["--session-info"])).stdout)
-  assert.equal(defaults.authDir, join(cwd, ".chat-summarizer", "account-default", "auth"))
+  assert.equal(defaults.authDir, join(cwd, ".chat-summarizer", "whatsapp-account-default", "auth"))
   assert.equal(defaults.credentialsFileStatus, "missing")
   assert.deepEqual(await readdir(cwd), [])
   const dir = join(cwd, "override", "account-default", "auth")
@@ -41,6 +41,10 @@ test("--session-info resolves the active profile offline, without creating or re
   assert.equal(JSON.parse(stdout).credentialsFileStatus, "present")
   assert.doesNotMatch(stdout + stderr, /private-marker|SQLite/)
   assert.deepEqual(await readdir(dir), ["creds.json"])
+  const canonical = join(cwd, "override", "whatsapp-account-default")
+  await mkdir(canonical, { mode: 0o700 })
+  await assert.rejects(cli(cwd, ["--session-info"], { CHAT_SUMMARIZER_STATE_DIR: "override" }), /Both WhatsApp profile directories exist/)
+  assert.deepEqual(await readdir(canonical), []); assert.deepEqual(await readdir(dir), ["creds.json"])
 })
 
 test("custom driver and provider are independent; stale transports fail closed before dispatch", async t => {

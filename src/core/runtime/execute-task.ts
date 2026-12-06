@@ -2,12 +2,13 @@ import { DateTime, Effect, Option, Schema } from "effect"
 import type { ChatDriver, SummaryProvider } from "../ports/capabilities.js"
 import type { BotPersona } from "../interaction/persona.js"
 import { assertsBotIdentity } from "../interaction/bot-disclosure.js"
-import { publicUtterance } from "../routing.js"
-import { isControlText, messageBody, type ChatMessage } from "../message.js"
+import { addressedText } from "../interaction/bot-name.js"
+import type { ChatMessage } from "../message.js"
+import { scopeHistory } from "../conversation/history.js"
 import { botReply, MAX_ANSWER_CHARS, type BotReply } from "../conversation/reply.js"
 import type { AskOrigin, AskReplies } from "../conversation/ask-replies.js"
 import { appendStandaloneTurn, appendTurn, prepareFollowUpInput, prepareQuestion, sourceRefs, type SourceRef } from "../conversation/dialogue.js"
-import { inHistoryBounds, largerWindow, timeSince, type MessageWindow } from "../conversation/windows.js"
+import { largerWindow, timeSince, type MessageWindow } from "../conversation/windows.js"
 import { activityIntent, activityResult } from "../evidence/activity.js"
 import type { ActivitySnapshot } from "../evidence/activity-reference.js"
 import { canonicalHash, senderHashOf, redactSenderHashes } from "../evidence/sender-privacy.js"
@@ -102,26 +103,16 @@ const report = Effect.fn("ChatLasso.report")(function*(
   if (task.kind === "ask" && !provider.answer && !provider.windowReasoner && plan?.kind !== "activity") return botReply(replyText(fallback).unsupported)
   // One extra eligible row distinguishes an exactly-full time range from an oversized one.
   const limit = selectedWindow.kind === "count" ? selectedWindow.count : monthMax + 1
-  const page = yield* driver.history(anchorMessage, { limit, since, ...(until === undefined ? {} : { until }) })
-  const unique = new Map<string, ChatMessage>()
-  let complete = page.complete
-  for (const item of page.messages) {
-    if (!inHistoryBounds(item, anchorMessage, since, until)) {
-      if (selectedWindow.kind === "dates") complete = false // a nonconforming reader may have applied its limit to other days
-      continue
-    }
-    const body = messageBody(item)
-    if (isControlText(body) || publicUtterance(persona.botName, item) !== undefined || item.isDirect !== anchorMessage.isDirect || item.chatId !== anchorMessage.chatId || item.threadId !== anchorMessage.threadId || item.id === anchorMessage.id ||
-        item.fromSelf || item.selfOrigin === "bot" || !item.text.trim() || Option.isNone(DateTime.make(item.timestamp))) continue
-    unique.set(item.id, item)
-  }
-  const eligibleLimit = selectedWindow.kind === "count" ? limit : monthMax
-  const eligible = [...unique.values()].sort((a, b) => a.timestamp - b.timestamp || (a.sequence ?? 0) - (b.sequence ?? 0)).slice(-eligibleLimit)
+  const query = { limit, since, ...(until === undefined ? {} : { until }) }
+  const page = yield* driver.history(anchorMessage, query)
+  const { messages, complete } = scopeHistory(page.messages, anchorMessage, query, page.complete,
+    text => addressedText(persona.botName, text) !== undefined)
+  const timeTruncated = since !== undefined && messages.length > monthMax
+  const eligible = timeTruncated ? messages.slice(-monthMax) : messages
   for (const m of eligible) { const h = senderHashOf(m); if (h) privateTags.add(h) }
   const language = selectLanguage(eligible.map(item => item.text), fallback)
   const context = { language, ...identity }, writing = { language, ...persona }
   const ui = replyText(language)
-  const timeTruncated = since !== undefined && unique.size > monthMax
   const reasoner = provider.windowReasoner
   const groupReport = activity && { intent: activity, render: () =>
     activityResult(activity, eligible, language, provider.describeTopics ? input => provider.describeTopics!(input, context) : undefined, maxChars).pipe(

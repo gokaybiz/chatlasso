@@ -20,7 +20,8 @@ function groupUsername(value: string | undefined) {
 /** Bind trusted account and upsert provenance once for this batch; the parser itself performs no I/O. */
 export const makeWhatsAppParser = (me: Contact, historical: boolean): PlatformParser<WAMessage> => raw => {
   const { remoteJid: chatId, id, fromMe } = raw.key
-  const isSelf = fromMe === true
+  if (typeof fromMe !== "boolean") return
+  const isSelf = fromMe
   const direct = typeof chatId === "string" && directJid(chatId)
   const timestamp = Number(raw.messageTimestamp) * 1000
   if (!id || !chatId || (!isJidGroup(chatId) && !direct) || !Number.isSafeInteger(timestamp) || timestamp <= 0) return
