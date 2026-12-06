@@ -1,6 +1,6 @@
-import { chmodSync, mkdirSync } from "node:fs"
-import { join } from "node:path"
-import { DatabaseSync } from "node:sqlite"
+import { mkdirSync } from "node:fs"
+import type { DatabaseSync } from "node:sqlite"
+import { openPrivateDatabase } from "./private-sqlite.js"
 import { Effect } from "effect"
 import { MAX_NOTE_CHARS, MAX_NOTES, type MemoryScope, type MemoryStore } from "../../core/ports/memory.js"
 
@@ -13,12 +13,9 @@ export function makeSqliteMemory(directory: string): MemoryStore {
   const withDatabase = <A>(run: (db: DatabaseSync) => A): Effect.Effect<A, Error> => Effect.try({
     try: () => {
       mkdirSync(directory, { recursive: true, mode: 0o700 })
-      chmodSync(directory, 0o700)
-      const db = new DatabaseSync(join(directory, "memory.sqlite"))
+      const db = openPrivateDatabase(directory, "memory.sqlite")
       try {
-        chmodSync(join(directory, "memory.sqlite"), 0o600)
-        db.exec(`PRAGMA journal_mode=WAL;
-          CREATE TABLE IF NOT EXISTS notes (
+        db.exec(`CREATE TABLE IF NOT EXISTS notes (
             namespace TEXT NOT NULL, chat TEXT NOT NULL, thread TEXT NOT NULL,
             author TEXT NOT NULL, text TEXT NOT NULL,
             PRIMARY KEY(namespace, chat, thread, author, text)

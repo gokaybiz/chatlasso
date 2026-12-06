@@ -1,6 +1,6 @@
 import assert from "node:assert/strict"
 import test from "node:test"
-import { mkdtemp, rm, stat } from "node:fs/promises"
+import { link, mkdir, mkdtemp, readFile, readdir, rm, stat, symlink, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { Effect } from "effect"
@@ -8,6 +8,27 @@ import { makeSqliteMemory } from "../src/adapters/storage/sqlite-memory.js"
 import { MAX_NOTE_CHARS } from "../src/core/ports/memory.js"
 
 const run = <A>(effect: Effect.Effect<A, Error>) => Effect.runPromise(effect)
+
+test("private note storage rejects linked directories, files and SQLite sidecars without touching their targets", { skip: process.platform === "win32" }, async t => {
+  const parent = await mkdtemp(join(tmpdir(), "note-store-isolation-"))
+  t.after(() => rm(parent, { recursive: true, force: true }))
+  const scope = { namespace: "fixture", chatId: "room", threadId: "room" }
+  const other = join(parent, "other")
+  await mkdir(other, { mode: 0o700 })
+  const marker = join(other, "marker")
+  await writeFile(marker, "fixture", { mode: 0o600 })
+  for (const kind of ["directory", "file", "hardlink", "sidecar"]) {
+    const dir = join(parent, kind)
+    if (kind === "directory") await symlink(other, dir)
+    else {
+      await mkdir(dir, { mode: 0o700 })
+      if (kind === "hardlink") await link(marker, join(dir, "memory.sqlite"))
+      else await symlink(marker, join(dir, kind === "file" ? "memory.sqlite" : "memory.sqlite-wal"))
+    }
+    await assert.rejects(run(makeSqliteMemory(dir).add(scope, "owner", "note")), /Memory store operation failed/)
+    assert.equal(await readFile(marker, "utf8"), "fixture"); assert.deepEqual(await readdir(other), ["marker"])
+  }
+})
 
 test("SQLite memory is lazy, private, persistent, scope-separated, owner-exact and bounded", async () => {
   const parent = await mkdtemp(join(tmpdir(), "mention-memory-test-"))
