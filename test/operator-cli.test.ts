@@ -8,7 +8,7 @@ import { fileURLToPath } from "node:url"
 import { promisify } from "node:util"
 import { Effect } from "effect"
 import type { ChatDriver, ChatMessage, SummaryProvider } from "../src/core/bot.js"
-import { makeSqliteMemory } from "../src/adapters/storage/sqlite-memory.js"
+import { makeSqliteMemory } from "../src/adapters/storage/sqlite-note-store.js"
 import { activeListeners, passiveListeners, prepareListeners } from "../src/operator/listeners.js"
 
 const exec = promisify(execFile), loader = import.meta.resolve("tsx"), cli = fileURLToPath(new URL("../src/index.ts", import.meta.url))
@@ -77,7 +77,7 @@ const log=x=>appendFileSync(process.env.TRACE, JSON.stringify(x)+"\\n");`
   assert.deepEqual(JSON.parse(before).listeners.map((l: { driver: string; chats: unknown[] }) => [l.driver, l.chats.length]), [["plugin:one",2],["plugin:two",1]])
   await writeFile(trace, "")
   const start = () => exec(process.execPath, ["--import",loader,cli], { cwd,
-    env: { ...env, CHAT_MODEL_TRANSPORT: "codex", CHAT_PROVIDER_MODULE: provider, AI_BOT_NAME: "Fixture" }, timeout: 15_000 })
+    env: { ...env, CHAT_MODEL_TRANSPORT: undefined, CHAT_PROVIDER_MODULE: provider, AI_BOT_NAME: "Fixture" }, timeout: 15_000 })
   await start()
   const records = (await readFile(trace, "utf8")).trim().split("\n").map(line => JSON.parse(line) as string[])
   assert.deepEqual(records.filter(x => x[0] === "reply").sort(), [

@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto"
-import { openPrivateDatabase } from "./private-sqlite.js"
+import { openPrivateDatabase } from "./sqlite-file-safety.js"
 
-/** The verified account, never the session secret, owns this native archive. */
+/** Account-scoped archive keyed by verified account identity, never session secrets; schema and filename remain unchanged. */
 export function openHistoryDatabase(directory: string, accountId: string) {
   const hash = createHash("sha256").update(accountId).digest("hex")
   return openPrivateDatabase(directory, `history-${hash}.sqlite`)

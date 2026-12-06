@@ -8,6 +8,10 @@ import { display, type PrivateTerminal, type Row } from "../src/operator/checkbo
 import { configureListeners, type SelectableDriver } from "../src/operator/configure.js"
 import { preferences, readPreferences, savePreferences } from "../src/operator/preferences.js"
 import { driverCatalog } from "../src/operator/drivers.js"
+import { prepareListeners } from "../src/operator/listeners.js"
+import { accountDirectory } from "../src/adapters/storage/state-paths.js"
+import { loadProvider, providerSelection } from "../src/operator/providers.js"
+import type { SummaryProvider } from "../src/core/bot.js"
 
 async function temp(t: TestContext) {
   const dir = await mkdtemp(join(tmpdir(), "chat-settings-"))
@@ -26,6 +30,33 @@ const direct = { kind: "direct", id: "unit", name: "Same" } as const, group = { 
 const manualDirect = { hint: "Exact peer", accepts: (s: string) => /^[1-9]\d*@lid$/u.test(s) }
 const groupAuthor = { hint: "Exact authors", accepts: (s: string) => /^[1-9]\d*$/u.test(s) }
 const empty = preferences({ version: 1, listeners: [] })
+
+test("shared registries accept future keys and account namespaces safely; missing required account fails before load", async () => {
+  const synthetic = {
+    key: "synthetic", label: "Synthetic", requiresAccount: true,
+    load: async () => { throw new Error("must not load") }
+  }
+  const catalog = driverCatalog({}, undefined, [synthetic])
+  assert.equal(catalog.get("synthetic").key, "synthetic")
+  assert.equal(preferences({ version: 1, listeners: [{ driver: "synthetic", chats: [{ kind: "group", id: "room" }] }] }).listeners[0]?.driver, "synthetic")
+  const root = "/tmp/private-state"
+  assert.equal(accountDirectory("synthetic", root), join(root, "synthetic-account-default"))
+  assert.equal(accountDirectory("whatsapp", root), join(root, "whatsapp-account-default"))
+  for (const bad of ["", "../x", "/x", "x/y", "x\\\\y", "x\u0000y", "UPPER", "constructor", "prototype"]) assert.throws(() => accountDirectory(bad, root))
+  await assert.rejects(prepareListeners(catalog, preferences({ version: 1, listeners: [
+    { driver: "synthetic", chats: [{ kind: "group", id: "room" }] }
+  ] })), /requires a bound account/)
+  let providerLoads = 0
+  const providerRegistration = { key: "synthetic", load: async () => {
+    providerLoads++
+    return { planIntent: () => undefined } as unknown as SummaryProvider
+  } }
+  const env = { CHAT_MODEL_TRANSPORT: "synthetic", CHAT_MODEL: "fixture" }
+  assert.equal(providerSelection(env, [providerRegistration]).kind, "transport")
+  assert.equal(providerLoads, 0)
+  await loadProvider(env, [providerRegistration])
+  assert.equal(providerLoads, 1)
+})
 
 test("checkboxes save exact choices and separate sender grants; changed account cannot inherit an old grant", async t => {
   const dir = await temp(t), tg = entry("telegram", { account: "test-A", chats: [direct, group], groupAuthor })

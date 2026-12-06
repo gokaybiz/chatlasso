@@ -181,7 +181,7 @@ test("one authenticated sender spends the same allowance across rooms, another s
 })
 
 test("explicit notes use the actual account, room, topic and author, even when two users have the same display name", { timeout: 8000 }, async () => {
-  const { makeSqliteMemory } = await load("adapters/storage/sqlite-memory")
+  const { makeSqliteMemory } = await load("adapters/storage/sqlite-note-store")
   const dir = await mkdtemp(join(tmpdir(), "chat-lasso-notes-")), memory = makeSqliteMemory(dir), w = wire()
   const note = "red kite", scope = { namespace: "telegram:user:801", chatId: "supergroup:6100", threadId: "topic:7" }
   const plans = { "please remember red kite": "remember", "please forget red kite": "forget", "which note did we save?": "recall" }
@@ -199,7 +199,7 @@ test("explicit notes use the actual account, room, topic and author, even when t
 
 test("mentionless direct notes and scope requests never enter evidence; ordinary direct conversation can", async () => {
   const w = wire(), dm = w.driver.withSelection({account:"telegram:user:801",chats:[{kind:"direct",id:"user:711"}]})
-  const { makeSqliteMemory } = await load("adapters/storage/sqlite-memory"), memory = makeSqliteMemory(join(w.stateDir,"notes"))
+  const { makeSqliteMemory } = await load("adapters/storage/sqlite-note-store"), memory = makeSqliteMemory(join(w.stateDir,"notes"))
   const provider = { planIntent: q => Effect.succeed(q.startsWith("remember") ? {kind:"remember",text:"blue ink",window:null} : q==="recap" ? {kind:"summary",text:null,window:"3"} : {kind:"chat",text:null,window:null}),
     answerGeneral:()=>Effect.succeed({status:"answered",answer:"Hello."}), summarize:input=>Effect.sync(()=>{
       assert.deepEqual(JSON.parse(input).map(row=>row.text),["Good morning."]); return {events:["A morning greeting."],participants:[],discussions:[]}

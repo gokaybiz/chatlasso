@@ -16,7 +16,7 @@ const fx = intentFixture()
 
 const bundledCatalog = { models: [
   { slug: "gpt-6-luna", model: "preserved-model", default_service_tier: "priority", context_window: 272000,
-    supported_reasoning_levels: [{ effort: "low" }, { effort: "medium" }, { effort: "high" }],
+    supported_reasoning_levels: [{ effort: "low" }, { effort: "medium" }, { effort: "high" }, { effort: "fixture-fast" }],
     tool_mode: "old-tools", shell_type: "unified_exec", apply_patch_tool_type: "freeform", experimental_supported_tools: ["dangerous"],
     supports_search_tool: true, use_responses_lite: true, multi_agent_version: "v2", node_repl_disabled: false,
     include_skills_usage_instructions: true, include_plugin_usage_instructions: true, include_apps_usage_instructions: true },
@@ -31,6 +31,19 @@ const fakeCli = async (result: string, version?: string, catalog?: unknown) => {
   await chmod(script, 0o700)
   return { dir, script }
 }
+test("Codex forwards selected catalog-supported effort and defaults to medium", async () => {
+  for (const [effort, expected] of [[undefined, "medium"], ["high", "high"], ["low", "low"], ["fixture-fast", "fixture-fast"]] as const) {
+    const fixture = await fakeCli(JSON.stringify({ participants: [], events: ["effort"], discussions: [] }))
+    try {
+      await Effect.runPromise(makeCodexProvider({ executable: fixture.script, effort }).summarize("fixture"))
+      const args = JSON.parse(await readFile(join(fixture.dir, "args.json"), "utf8")) as string[]
+      assert.ok(args.includes(`model_reasoning_effort=${JSON.stringify(expected)}`))
+      const restricted = JSON.parse(await readFile(join(fixture.dir, "catalog.json"), "utf8"))
+      assert.deepEqual(restricted.models[0].supported_reasoning_levels, bundledCatalog.models[0]?.supported_reasoning_levels)
+    } finally { await rm(fixture.dir, { recursive: true, force: true }) }
+  }
+})
+
 test("Codex boundary takes only validated output-last-message JSON", async () => {
   const fixture = await fakeCli(JSON.stringify({ participants: [{ speaker: "A", contributions: ["said x"] }], events: ["event"], discussions: [{ topic: "plan", points: ["x"], agreement: "yes", disagreementOrUncertainty: "none" }] }))
   try {
@@ -87,21 +100,33 @@ test("Codex rejects a linked or oversized result file instead of treating it as 
 })
 
 test("Codex rejects unsupported releases and unusable models before forwarding input", async () => {
-  const cases: Array<{ version?: string; model?: string; catalog?: unknown; error: RegExp }> = [
+  const cases: Array<{ version?: string; model?: string; effort?: string; catalog?: unknown; error: RegExp }> = [
     { version: "codex-cli 0.170.0", error: /Unsupported Codex CLI release/ },
     { model: "not-bundled", error: /Requested Codex model is unavailable/ },
     { catalog: { models: [{ slug: "gpt-6-luna", supported_reasoning_levels: [{ effort: "low" }] }] }, error: /does not support medium/ },
+    { effort: "high", catalog: { models: [{ slug: "gpt-6-luna", supported_reasoning_levels: [{ effort: "low" }] }] }, error: /does not support high/ },
     { catalog: { models: [{ slug: "gpt-6-luna" }, { slug: "gpt-6-luna" }] }, error: /ambiguous/ },
     { catalog: { malformed: true }, error: /catalog is invalid/ }
   ]
   for (const item of cases) {
     const fixture = await fakeCli("{}", item.version, item.catalog)
     try {
-      await assert.rejects(Effect.runPromise(makeCodexProvider({ executable: fixture.script, model: item.model }).summarize("SENSITIVE PROMPT")), item.error)
+      await assert.rejects(Effect.runPromise(makeCodexProvider({ executable: fixture.script, model: item.model, effort: item.effort }).summarize("SENSITIVE PROMPT")), item.error)
       await assert.rejects(access(join(fixture.dir, "args.json")), { code: "ENOENT" })
       await assert.rejects(access(join(fixture.dir, "input")), { code: "ENOENT" })
     } finally { await rm(fixture.dir, { recursive: true, force: true }) }
   }
+})
+
+test("Codex rejects blank and malformed effort before starting CLI", async () => {
+  const fixture = await fakeCli("{}")
+  try {
+    for (const effort of ["", "   ", "high\"\n"] ) {
+      await assert.rejects(Effect.runPromise(makeCodexProvider({ executable: fixture.script, effort }).summarize("fixture")), /effort identifier/)
+    }
+    await assert.rejects(access(join(fixture.dir, "args.json")), { code: "ENOENT" })
+    await assert.rejects(access(join(fixture.dir, "input")), { code: "ENOENT" })
+  } finally { await rm(fixture.dir, { recursive: true, force: true }) }
 })
 
 test("Codex metadata preflight bounds output and timeout before any generation input", async t => {
@@ -188,9 +213,11 @@ test("a saved local driver runs through the CLI without any WhatsApp configurati
   const fixture = await fakeCli(JSON.stringify({ participants: [], events: ["plugin test"], discussions: [] }))
   try {
     const { selectedFixture } = await import("./selected-fixture.js")
-    const env = { PATH: process.env.PATH, HOME: fixture.dir, AI_BOT_NAME: "Gokai", ...await selectedFixture(fixture.dir,"./examples/feed.ts"), CODEX_BIN: fixture.script }
+    const env = { PATH: process.env.PATH, HOME: fixture.dir, AI_BOT_NAME: "Gokai", ...await selectedFixture(fixture.dir,"./examples/feed.ts"), CHAT_MODEL_TRANSPORT: "codex", CHAT_MODEL: "gpt-6-luna", CHAT_MODEL_EFFORT: "high", CODEX_BIN: fixture.script }
     const { stdout, stderr } = await promisify(execFile)(process.execPath, ["--import", "tsx", "src/index.ts"], { env, timeout: 10_000 })
     assert.match(stdout, /engineering\/release#3/); assert.match(stdout, /plugin test/)
+    const args = JSON.parse(await readFile(join(fixture.dir, "args.json"), "utf8")) as string[]
+    assert.ok(args.includes('model_reasoning_effort="high"'))
     assert.doesNotMatch(stderr, /SQLite|WhatsApp/)
   } finally { await rm(fixture.dir, { recursive: true, force: true }) }
 })

@@ -4,12 +4,15 @@ import { resolve } from "node:path"
 import { fileURLToPath, pathToFileURL } from "node:url"
 import { Effect, Predicate, Schema } from "effect"
 import type { ChatDriver, ChatInventory } from "../core/bot.js"
-import { pluginAlias } from "./preferences.js"
+import { driverKey, pluginAlias } from "./preferences.js"
+import { builtinDrivers, type DriverRegistration } from "./builtins.js"
 
 export interface DriverEntry {
   readonly key: string
   readonly label: string
   readonly binding?: string
+  readonly requiresAccount?: boolean
+  readonly inspect?: (stateDir?: string) => Promise<unknown>
   load(): Promise<ChatDriver>
 }
 export function isDriver(value: unknown): value is ChatDriver {
@@ -31,23 +34,28 @@ const pathKey = (file: string) => {
 const digest = (s: string) => createHash("sha256").update(s).digest("hex")
 
 /** Only trusted launch configuration supplies code paths. The private selections contain keys, never imports. */
-export function driverCatalog(env: NodeJS.ProcessEnv, botName?: string) {
+export function driverCatalog(
+  env: NodeJS.ProcessEnv,
+  botName?: string,
+  registrations: readonly DriverRegistration[] = builtinDrivers
+) {
   const entries = new Map<string, DriverEntry>(), paths = new Set<string>()
-  function add(key: string, label: string, factory: () => Promise<ChatDriver>, binding?: string) {
+  function add(key: string, label: string, factory: () => Promise<ChatDriver>, options: { binding?: string; requiresAccount?: boolean; inspect?: DriverEntry["inspect"] } = {}) {
+    if (!driverKey(key)) throw new Error("Invalid messaging driver registration key.")
     let loaded: Promise<ChatDriver> | undefined
-    entries.set(key, { key, label, binding, load: () => loaded ??= factory() })
+    entries.set(key, { key, label, binding: options.binding, requiresAccount: options.requiresAccount === true,
+      inspect: options.inspect, load: () => loaded ??= factory() })
   }
-  add("whatsapp", "WhatsApp", async () => {
-    const { makeWhatsAppDriver } = await import("../adapters/msgplatforms/whatsapp/index.js")
-    return makeWhatsAppDriver({ botName,
-      stateDir: env.CHAT_SUMMARIZER_STATE_DIR, pairingPhone: env.WHATSAPP_PAIRING_PHONE })
-  })
-  add("telegram", "Telegram", async () => {
-    const { makeTelegramDriver } = await import("../adapters/msgplatforms/telegram/index.js")
-    return makeTelegramDriver(env)
-  })
-  for (const key of entries.keys()) for (const [dir, ext] of [["dist", "js"], ["src", "ts"]]) {
-    paths.add(pathKey(fileURLToPath(new URL(`../../${dir}/adapters/msgplatforms/${key}/index.${ext}`, import.meta.url))))
+  for (const registration of registrations) {
+    if (entries.has(registration.key)) throw new Error("Duplicate messaging driver registration.")
+    for (const modulePath of registration.modulePaths ?? []) {
+      paths.add(pathKey(fileURLToPath(new URL(modulePath, import.meta.url))))
+      const built = modulePath.replace(/\.js$/u, ".ts")
+      paths.add(pathKey(fileURLToPath(new URL(built, import.meta.url))))
+    }
+    add(registration.key, registration.label, () => registration.load(env, botName), {
+      requiresAccount: registration.requiresAccount, inspect: registration.inspect
+    })
   }
   function register(alias: string, file: string) {
     if (!pluginAlias(alias) || !file.trim() || file.includes("\0")) throw new Error("Invalid local messaging plugin registration.")
@@ -60,7 +68,7 @@ export function driverCatalog(env: NodeJS.ProcessEnv, botName?: string) {
       catch { throw new Error("Could not load a selected local messaging plugin. Check its registration and dependencies.") }
       if (!isDriver(value)) throw new Error("A messaging module must default-export a ChatDriver with run, history and reply methods.")
       return value
-    }, digest(path))
+    }, { binding: digest(path) })
   }
   if (env.CHAT_DRIVER_PLUGINS !== undefined) {
     let plugins: Record<string, string>

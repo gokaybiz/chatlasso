@@ -1,57 +1,30 @@
-import { Effect, Predicate } from "effect"
-import { join, resolve } from "node:path"
+import { Effect } from "effect"
+import { join } from "node:path"
 import { requirePrivateTerminal, inPrivateTerminal } from "./operator/checkbox.js"
 import { configureListeners } from "./operator/configure.js"
 import { driverCatalog, discover } from "./operator/drivers.js"
 import { activeListeners, passiveListeners, prepareListeners } from "./operator/listeners.js"
 import { readPreferences, savePreferences, stateRoot } from "./operator/preferences.js"
 import { pathToFileURL } from "node:url"
-import { makeCodexProvider } from "./adapters/llms/codex.js"
-import { MAX_MESSAGES, type SummaryProvider } from "./core/bot.js"
+import { loadProvider } from "./operator/providers.js"
+import { MAX_MESSAGES } from "./core/bot.js"
 import { readPersona } from "./core/interaction/persona.js"
 import { MAX_RATE_LIMIT, type RateLimitOptions } from "./core/runtime/rate-limit.js"
+import { builtinDrivers, builtinProviders } from "./operator/builtins.js"
 
 const help = `ChatLasso — messaging assistant for selected conversations
-  npm start -- --session-info  show the WhatsApp session path and credential-file presence (offline)
-  npm start -- --setup <whatsapp|telegram|plugin:alias>  link one account in a private terminal
-  npm start -- --list-chats  check drivers and individual groups/DMs; Enter saves your choices privately
-  npm start               run all selected listeners together (.env is loaded by npm start)
-  CHAT_LISTEN_ONLY=1 npm start  connect without archiving, summarizing, or posting messages
-  npm run demo            exercise a sample feed without credentials
+  npm start -- --session-info <driver>  show registered metadata-only profile information (offline)
+  npm start -- --setup <driver>         link an account in a private terminal
+  npm start -- --list-chats              select individual conversations and save privately
+  npm start                              run all selected listeners (.env is loaded by npm start)
+  CHAT_LISTEN_ONLY=1 npm start           connect without archiving, summarizing, or posting messages
+  npm run demo                           exercise a sample feed without credentials
 
-Register optional local drivers with CHAT_DRIVER_PLUGINS='{"alias":"./driver.mjs"}'. CHAT_PROVIDER_MODULE is independent.
-Only the private selection starts listeners. No selection means no listener. Choose individual conversations or type ALL to authorize current and future eligible chats and senders on one verified account.
-Allowed 1:1 messages need no @handle. Groups still require a visible @handle or a delivered native reply.
-Use WHATSAPP_PAIRING_PHONE during setup for phone-code linking instead of QR (international digits only).
-State: ~/.chat-summarizer/{whatsapp,telegram}-account-default/; override the parent with CHAT_SUMMARIZER_STATE_DIR.
-AI_BOT_NAME sets the public handle and is required for active operation. For example, with AI_BOT_NAME=Gokai, use @Gokai catch me up on the last week.
-Fresh chat does not read history. Notes are shared within the current account/conversation/thread; only their author can remove them.
-The notes database is under CHAT_SUMMARIZER_STATE_DIR/memory/ (default ~/.chat-summarizer/memory/).
-Each sender can start 20 bot requests per rolling five minutes (CHAT_RATE_USER_REQUESTS). The cooldown expires automatically; an accepted job runs to completion.
-MOOD optionally sets the writing voice: diplomatic, friendly, playful, quirky, cynical, direct.
-CHAT_DEFAULT_LANGUAGE selects the fallback (e.g. tr). Chat-grounded replies use the majority language; standalone answers use the question’s language.
-The only built-in model backend is Codex CLI (gpt-6-luna, medium reasoning by default; CODEX_MODEL and CODEX_BIN override it). Its reply-only profile requires codex-cli 0.169.0 and a bundled model that supports medium reasoning; unsupported profiles fail before sending chat data. CHAT_MODEL_TRANSPORT is retained only to reject stale non-codex settings; custom model plugins are selected independently with CHAT_PROVIDER_MODULE.
-Address the handle alone for help, ask in ordinary language, or reply to a delivered answer to continue that branch.
-A chat summary needs a count, rolling duration or inclusive UTC dates. If asked which messages, use Reply on that prompt or send a new scoped @handle request.
-Counts 1-${MAX_MESSAGES}; UTC units: seconds, minutes, hours, days, weeks, months, years (compact or spaced). Time ranges search up to ${MAX_MESSAGES} eligible messages by default (CHAT_MAX_TIME_MESSAGES may lower this cap).`
-
-function isProvider(value: unknown): value is SummaryProvider {
-  return Predicate.isObject(value) && Predicate.isFunction(value.summarize) &&
-    (value.merge === undefined || Predicate.isFunction(value.merge)) &&
-    (value.selectEvidence === undefined || Predicate.isFunction(value.selectEvidence)) &&
-    (value.answer === undefined || Predicate.isFunction(value.answer)) &&
-    (value.answerExamples === undefined || Predicate.isFunction(value.answerExamples)) &&
-    (value.verifyAnswer === undefined || Predicate.isFunction(value.verifyAnswer)) &&
-    (value.reviewAnswer === undefined || Predicate.isFunction(value.reviewAnswer)) &&
-    (value.planFollowUp === undefined || Predicate.isFunction(value.planFollowUp)) &&
-    (value.verifyFollowUp === undefined || Predicate.isFunction(value.verifyFollowUp)) &&
-    (value.answerGeneral === undefined || Predicate.isFunction(value.answerGeneral)) &&
-    (value.describeTopics === undefined || Predicate.isFunction(value.describeTopics)) &&
-    (value.planIntent === undefined || Predicate.isFunction(value.planIntent)) &&
-    (value.pickMemories === undefined || Predicate.isFunction(value.pickMemories)) &&
-    (value.windowReasoner === undefined || (Predicate.isObject(value.windowReasoner) &&
-      Predicate.isFunction(value.windowReasoner.plan) && Predicate.isFunction(value.windowReasoner.write) && Predicate.isFunction(value.windowReasoner.check)))
-}
+Built-in drivers: ${builtinDrivers.map(entry => entry.key).join(", ")}; trusted local plugins use CHAT_DRIVER_PLUGINS='{"alias":"./driver.mjs"}'.
+Only the private selection starts listeners. Choose individual conversations or type ALL where the selected account supports it. AI_BOT_NAME sets the public handle and is required for active operation.
+State: ~/.chat-summarizer/<adapter-namespace>-account-default/; override the parent with CHAT_SUMMARIZER_STATE_DIR. Notes are private and scoped to account/conversation/thread; only their author can remove them.
+Active listeners require explicit CHAT_MODEL_TRANSPORT (${builtinProviders.map(entry => entry.key).join(" or ")}) and CHAT_MODEL, or a trusted CHAT_PROVIDER_MODULE, but not both. Optional CHAT_MODEL_EFFORT is validated by the selected provider adapter; unsupported values fail without downgrade. Custom modules own effort configuration and reject this setting. Provider adapters may require their own credentials. Listen-only, setup, help, session-info and no-selection paths do not initialize a model provider.
+Provider data handling and usage policies apply when active routing sends selected chat data to the chosen provider. Use the handle for help or ask in ordinary language; summaries need a count, duration or inclusive UTC dates. For example, with AI_BOT_NAME=Gokai, use @Gokai catch me up on the last week. Counts 1-${MAX_MESSAGES}; UTC units include seconds, minutes, hours, days, weeks, months and years. Time ranges search up to ${MAX_MESSAGES} eligible messages by default; CHAT_MAX_TIME_MESSAGES may lower this cap.`
 
 function rateLimitOptions(): RateLimitOptions {
   const raw = process.env.CHAT_RATE_USER_REQUESTS
@@ -60,25 +33,12 @@ function rateLimitOptions(): RateLimitOptions {
   return { userRequests: Number(raw) }
 }
 
-function validateModelTransport(): void {
-  const transport = process.env.CHAT_MODEL_TRANSPORT
-  if (transport !== undefined && transport !== "codex") throw new Error("CHAT_MODEL_TRANSPORT supports only codex; remove the stale transport setting or implement a local CHAT_PROVIDER_MODULE.")
-}
-
-async function selectProvider(): Promise<SummaryProvider> {
-  const modulePath = process.env.CHAT_PROVIDER_MODULE
-  if (!modulePath) return makeCodexProvider({ model: process.env.CODEX_MODEL })
-  const provider: unknown = (await import(pathToFileURL(resolve(modulePath)).href)).default
-  if (!isProvider(provider)) {
-    throw new Error("CHAT_PROVIDER_MODULE must export a default SummaryProvider: summarize and planIntent are required for an active assistant; pickMemories, merge, selectEvidence, answer, answerExamples, verifyAnswer, reviewAnswer, answerGeneral, describeTopics, planFollowUp and verifyFollowUp must be methods if provided. Optional windowReasoner requires plan, write and check methods.")
-  }
-  return provider
-}
-
 export async function main(args = process.argv.slice(2)): Promise<void> {
-  if (args.length === 1 && args[0] === "--session-info") {
-    const { inspectWhatsAppProfile } = await import("./adapters/msgplatforms/whatsapp/profile.js")
-    console.log(JSON.stringify(await inspectWhatsAppProfile(process.env.CHAT_SUMMARIZER_STATE_DIR), null, 2))
+  if (args[0] === "--session-info") {
+    if (args.length !== 2 || !args[1]) throw new Error("Choose an explicit registered driver: --session-info <driver>.")
+    const entry = driverCatalog(process.env).get(args[1])
+    if (!entry.inspect) throw new Error(`Driver '${entry.key}' does not support offline profile inspection.`)
+    console.log(JSON.stringify(await entry.inspect(process.env.CHAT_SUMMARIZER_STATE_DIR), null, 2))
     return
   }
   if (args.length === 1 && ["--help", "-h", "help"].includes(args[0])) { console.log(help); return }
@@ -94,7 +54,7 @@ export async function main(args = process.argv.slice(2)): Promise<void> {
   process.once("SIGTERM", onSignal)
   try {
     if (mode === "setup") {
-      if (!args[1]) throw new Error("Choose the account to link: --setup whatsapp, --setup telegram or --setup plugin:alias.")
+      if (!args[1]) throw new Error("Choose a registered account: --setup <driver>.")
       const entry = driverCatalog(env).get(args[1])
       if (!entry.binding) requirePrivateTerminal()
       const driver = await entry.load()
@@ -123,21 +83,21 @@ export async function main(args = process.argv.slice(2)): Promise<void> {
     const flag = env.CHAT_LISTEN_ONLY ?? "0"
     if (flag !== "0" && flag !== "1") throw new Error("CHAT_LISTEN_ONLY must be 0 or 1.")
     const active = flag === "0"
-    if (active) validateModelTransport()
     const persona = active ? readPersona({ botName: env.AI_BOT_NAME, mood: env.MOOD }) : {}
     if (active && !persona.botName) throw new Error("Active routing requires a public bot name (AI_BOT_NAME).")
+    const timeLimit = env.CHAT_MAX_TIME_MESSAGES
+    const maxMonthMessages = timeLimit === undefined ? undefined : Number(timeLimit)
+    if (active && timeLimit !== undefined && (!/^\d+$/.test(timeLimit) || !Number.isSafeInteger(maxMonthMessages) || !maxMonthMessages || maxMonthMessages > MAX_MESSAGES))
+      throw new Error(`CHAT_MAX_TIME_MESSAGES must be a positive decimal integer no greater than ${MAX_MESSAGES}.`)
+    const provider = active ? await loadProvider(env) : undefined
     const catalog = driverCatalog(env, persona.botName)
     const listeners = await prepareListeners(catalog, prefs)
     if (!active) {
       await Effect.runPromise(passiveListeners(listeners, e => console.log(`${e.label}: Connected in listen-only mode. No chat archive, model calls, or group posts.`)), { signal: stop.signal })
       return
     }
-    const timeLimit = env.CHAT_MAX_TIME_MESSAGES
-    const maxMonthMessages = timeLimit === undefined ? undefined : Number(timeLimit)
-    if (timeLimit !== undefined && (!/^\d+$/.test(timeLimit) || !Number.isSafeInteger(maxMonthMessages) || !maxMonthMessages || maxMonthMessages > MAX_MESSAGES))
-      throw new Error(`CHAT_MAX_TIME_MESSAGES must be a positive decimal integer no greater than ${MAX_MESSAGES}.`)
-    const rateLimit = rateLimitOptions(), provider = await selectProvider()
-    if (!provider.planIntent) throw new Error("Active routing requires a provider with planIntent.")
+    const rateLimit = rateLimitOptions()
+    if (!provider) throw new Error("Active routing requires a model provider.")
     const run = await activeListeners(listeners, provider, { ...persona, rateLimit, defaultLanguage: env.CHAT_DEFAULT_LANGUAGE, maxMonthMessages },
       join(stateRoot(stateDir), "memory"))
     await Effect.runPromise(run, { signal: stop.signal })

@@ -6,7 +6,7 @@ import { join } from "node:path"
 import { Effect } from "effect"
 import { runBot, type ChatDriver, type ChatMessage, type IntentPlan, type SummaryProvider } from "../src/core/bot.js"
 import { makeChatDriver } from "../src/core/driver.js"
-import { makeSqliteMemory } from "../src/adapters/storage/sqlite-memory.js"
+import { makeSqliteMemory } from "../src/adapters/storage/sqlite-note-store.js"
 
 const end = Date.UTC(2025, 6, 8, 12)
 const row = (id: string, text: string, extra: Partial<ChatMessage> = {}): ChatMessage => ({

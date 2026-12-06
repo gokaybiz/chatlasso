@@ -46,6 +46,8 @@ export async function prepareListeners(catalog: { get(key: string): DriverEntry 
   const listeners: RunningDriver[] = [], seen = new Set<ChatDriver>()
   for (const selected of preferences(prefs).listeners.filter(l => l.chats.length)) {
     const entry = catalog.get(selected.driver)
+    if (entry.requiresAccount && selected.account === undefined)
+      throw new Error("This driver requires a bound account. Run --list-chats to authorize it again.")
     if (selected.binding !== entry.binding) throw new Error("A registered messaging module changed. Run --list-chats to authorize it again.")
     const base = await entry.load()
     if (seen.has(base)) throw new Error("Two entries resolve to the same messaging driver. Nothing started.")
@@ -66,7 +68,7 @@ export function passiveListeners(listeners: readonly RunningDriver[], connected:
 }
 
 export async function activeListeners(listeners: readonly RunningDriver[], provider: SummaryProvider, options: BotOptions, memoryDir: string) {
-  const makeMemory = listeners.some(l => l.driver.memoryIdentity) ? (await import("../adapters/storage/sqlite-memory.js")).makeSqliteMemory : undefined
+  const makeMemory = listeners.some(l => l.driver.memoryIdentity) ? (await import("../adapters/storage/sqlite-note-store.js")).makeSqliteNoteStore : undefined
   return Effect.forEach(listeners, ({ entry, driver, direct }) => {
     // Stock accounts keep their existing notes. Newly configured plugins can't collide by returning the same native namespace.
     const path = entry.binding ? join(memoryDir, "plugins", entry.binding) : memoryDir

@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto"
 import { constants } from "node:fs"
 import { lstat, mkdir, open, rename, unlink } from "node:fs/promises"
 import { join } from "node:path"
-import { stateRoot } from "../adapters/storage/profile-paths.js"
+import { stateRoot } from "../adapters/storage/state-paths.js"
 import { Schema } from "effect"
 import { allConversations } from "../core/ports/chat-selection.js"
 
@@ -18,6 +18,7 @@ const LIMIT = 1024 * 1024
 export const isExactId = (s: string) => typeof s === "string" && s.length > 0 && s.length <= 512 &&
   s === s.trim() && !/[\p{C}\p{Zl}\p{Zp}*]/u.test(s) && !["__proto__", "constructor", "prototype"].includes(s)
 export const pluginAlias = (s: string) => /^[a-z][a-z0-9_-]{0,47}$/u.test(s) && isExactId(s)
+export const driverKey = (s: string) => pluginAlias(s) || (s.startsWith("plugin:") && pluginAlias(s.slice(7)))
 const unique = (xs: readonly string[]) => new Set(xs).size === xs.length
 
 /** Decode strictly: stripping an unknown grant field could turn a restricted grant into a broad one. */
@@ -26,8 +27,8 @@ export function preferences(value: unknown): Preferences {
     const p = Schema.decodeUnknownSync(Settings)(value, { onExcessProperty: "error" })
     if (p.listeners.length > 64 || !unique(p.listeners.map(l => l.driver))) throw error()
     for (const { driver, binding, account, chats } of p.listeners) {
-      if (!(driver === "whatsapp" || driver === "telegram" || (driver.startsWith("plugin:") && pluginAlias(driver.slice(7)))) ||
-          (binding !== undefined && (!driver.startsWith("plugin:") || !/^[a-f0-9]{64}$/u.test(binding))) || ((driver === "whatsapp" || driver === "telegram") && account === undefined) || (account !== undefined && !isExactId(account)) || chats.length > 4096 || !unique(chats.map(c => c.id))) throw error()
+      if (!driverKey(driver) ||
+          (binding !== undefined && (!driver.startsWith("plugin:") || !/^[a-f0-9]{64}$/u.test(binding))) || (account !== undefined && !isExactId(account)) || chats.length > 4096 || !unique(chats.map(c => c.id))) throw error()
       if (allConversations(chats) && account !== undefined) continue
       for (const { kind, id, authors } of chats) {
         if (kind === "all" || !isExactId(id) || (authors !== undefined &&

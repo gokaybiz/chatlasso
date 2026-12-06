@@ -3,6 +3,8 @@ import { join } from "node:path"
 import { pathToFileURL } from "node:url"
 import { DatabaseSync } from "node:sqlite"
 
+/** Private SQLite open/inspection primitives: ownership, regular-file, link and sidecar safety. */
+
 const uid = process.getuid?.()
 function checkFile(s: Stats) {
   if (!s.isFile() || s.nlink !== 1 || (uid !== undefined && (s.uid !== uid || (s.mode & 0o022) !== 0)))

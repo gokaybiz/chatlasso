@@ -14,8 +14,9 @@
     "./core/driver": "./dist/core/driver.js",
     "./core/model": "./dist/core/model.js",
     "./adapters/llms/codex": "./dist/adapters/llms/codex.js",
+    "./adapters/llms/openai": "./dist/adapters/llms/openai.js",
     "./adapters/msgplatforms/whatsapp": "./dist/adapters/msgplatforms/whatsapp/index.js",
-    "./adapters/storage/sqlite-memory": "./dist/adapters/storage/sqlite-memory.js"
+    "./adapters/storage/sqlite-memory": "./dist/adapters/storage/sqlite-note-store.js"
   },
   "scripts": {
     "dev": "node --env-file-if-exists=.env --watch --import tsx src/index.ts",

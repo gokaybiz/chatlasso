@@ -1,6 +1,6 @@
 import { mkdirSync } from "node:fs"
 import type { DatabaseSync } from "node:sqlite"
-import { openPrivateDatabase } from "./private-sqlite.js"
+import { openPrivateDatabase } from "./sqlite-file-safety.js"
 import { Effect } from "effect"
 import { MAX_NOTE_CHARS, MAX_NOTES, type MemoryScope, type MemoryStore } from "../../core/ports/memory.js"
 
@@ -9,7 +9,7 @@ const validScope = (scope: MemoryScope) => validKey(scope.namespace) && validKey
 const validNote = (text: string) => typeof text === "string" && !!text.trim() && text.length <= MAX_NOTE_CHARS && !text.includes("\0")
 
 /** A lazy private SQLite note store. Every operation opens and closes its own connection. */
-export function makeSqliteMemory(directory: string): MemoryStore {
+export function makeSqliteNoteStore(directory: string): MemoryStore {
   const withDatabase = <A>(run: (db: DatabaseSync) => A): Effect.Effect<A, Error> => Effect.try({
     try: () => {
       mkdirSync(directory, { recursive: true, mode: 0o700 })
@@ -62,3 +62,6 @@ export function makeSqliteMemory(directory: string): MemoryStore {
   }
   return { list, add, forget }
 }
+
+/** Stable public factory name retained for chat-lasso/adapters/storage/sqlite-memory. */
+export const makeSqliteMemory = makeSqliteNoteStore

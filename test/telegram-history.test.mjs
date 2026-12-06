@@ -17,7 +17,7 @@ const { Effect } = await import(pathToFileURL(require.resolve("effect")))
 const load = path => import(new URL(path + (compiled ? ".js" : ".ts"), base))
 const { makeTelegramDriver } = await load("adapters/msgplatforms/telegram/index")
 const { runBot } = await load("core/bot")
-const { makeSqliteMemory } = await load("adapters/storage/sqlite-memory")
+const { makeSqliteMemory } = await load("adapters/storage/sqlite-note-store")
 const { Api, TelegramClient, Logger, sessions, utils } = require("teleproto")
 const exec = promisify(execFile)
 

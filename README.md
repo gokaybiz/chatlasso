@@ -2,7 +2,7 @@
 
 A conversation assistant for WhatsApp and Telegram. Summarize a busy chat, ask questions about earlier messages, draft a reply, or save an explicit note. Choose which accounts and conversations it may use; nothing listens until you grant access.
 
-ChatLasso uses one routing policy across platforms, replies to the original native message, and keeps history and notes scoped to the verified account and conversation. Messaging drivers and model providers are independent. The built-in model provider uses a restricted, tool-free Codex CLI profile.
+ChatLasso uses one routing policy across platforms, replies to the original native message, and keeps history and notes scoped to the verified account and conversation. Messaging drivers and model providers are independent. Choose Codex CLI or OpenAI Responses explicitly, or configure a trusted local provider module.
 
 ## Quick start
 
@@ -22,7 +22,7 @@ For live use, create a local `.env` from `.env.example` **only if you don't alre
 AI_BOT_NAME=Gokai
 ```
 
-`Gokai` is just an example, not a login or a hardcoded bot name. Active operation also needs an authenticated `codex-cli 0.169.0` installation, or a trusted local provider selected with `CHAT_PROVIDER_MODULE`. The default Codex model is `gpt-6-luna`, with medium reasoning. Unsupported CLI releases or model profiles fail before chat data is sent.
+`Gokai` is just an example, not a login or a hardcoded bot name. Before active operation, explicitly set `CHAT_MODEL_TRANSPORT=codex` or `openai` and `CHAT_MODEL`, or set `CHAT_PROVIDER_MODULE` instead. Codex requires an authenticated supported CLI profile; OpenAI requires `OPENAI_API_KEY`. The OpenAI adapter sends selected conversation content to the API, which can incur charges and is subject to provider data handling and retention policies.
 
 ### 1. Link an account
 
@@ -107,13 +107,42 @@ Chat-grounded responses use the majority language of eligible originals. Standal
 | `TELEGRAM_API_ID`, `TELEGRAM_API_HASH` | Telegram application credentials; needed only for Telegram. |
 | `WHATSAPP_PAIRING_PHONE` | Optional private setup-only alternative to the QR. |
 | `CHAT_LISTEN_ONLY=1` | Connect without archiving, inference or posts. |
-| `CODEX_BIN`, `CODEX_MODEL` | Codex executable and supported bundled model. |
-| `CHAT_PROVIDER_MODULE` | Trusted local model-provider module, independent of messaging drivers. |
+| `CHAT_MODEL_TRANSPORT`, `CHAT_MODEL` | Required for active listeners: choose `codex` or `openai` and explicitly name the model. No implicit default. |
+| `CHAT_MODEL_EFFORT` | Optional provider-specific reasoning effort. Codex defaults to `medium` and verifies the selected bundled model supports the requested value. OpenAI omits reasoning when unset; explicit values are `none`, `minimal`, `low`, `medium`, `high`, `xhigh`, or `max`, subject to model support. Invalid/unsupported settings are rejected, never silently downgraded. Custom modules reject this generic setting and own their effort configuration. |
+| `CODEX_BIN` | Optional Codex executable (default `codex`); Codex adapter enforces its supported safe profile. |
+| `OPENAI_API_KEY` | Required for OpenAI; selected conversation data is sent to OpenAI and API usage may be billed. `store:false` is not a zero-retention guarantee. |
+| `CHAT_PROVIDER_MODULE` | Trusted local model-provider module instead of `CHAT_MODEL_TRANSPORT`; configuring both is rejected. |
 | `CHAT_DRIVER_PLUGINS` | JSON mapping of aliases to trusted local driver paths; registration does not grant access. |
 | `CHAT_DEFAULT_LANGUAGE` | Language fallback, such as `tr`. |
 | `MOOD` | `diplomatic`, `friendly`, `playful`, `quirky`, `cynical` or `direct`; changes prose, not permissions or evidence. |
 | `CHAT_RATE_USER_REQUESTS` | Requests per sender per rolling five minutes; default 20, maximum 10000. |
 | `CHAT_MAX_TIME_MESSAGES` | Lowers the time-window ceiling from 20,000 eligible messages. |
+
+### Model-provider examples
+
+For OpenAI, set these in your private environment or local `.env`:
+
+```dotenv
+CHAT_MODEL_TRANSPORT=openai
+CHAT_MODEL=gpt-4.1-mini
+OPENAI_API_KEY=your-api-key
+```
+
+The model name is an example, not a default. Choose a model supporting the Responses API and strict Structured Outputs. Reasoning is omitted unless you set `CHAT_MODEL_EFFORT`; OpenAI's supported API vocabulary is `none`, `minimal`, `low`, `medium`, `high`, `xhigh`, and `max`, but support varies by model and an unsupported combination is safely reported from the API without retrying at a different effort. Requests contain no tools, do not request stored Responses, and never fall back to another provider. `store:false` does not override OpenAI's retention policies. API calls may incur charges, including requests that time out locally.
+
+For Codex CLI:
+
+```dotenv
+CHAT_MODEL_TRANSPORT=codex
+CHAT_MODEL=gpt-6-luna
+CODEX_BIN=codex
+```
+
+The Codex adapter currently requires `codex-cli 0.169.0` and a bundled model supporting medium reasoning by default. You may set `CHAT_MODEL_EFFORT=high` (or another effort advertised for the selected bundled model); unsupported values fail before the transcript is sent. Its version, catalog and tool-free restrictions are adapter-specific; OpenAI does not require Codex to be installed. Effort values have no universal cross-provider thinking-budget equivalence.
+
+For a custom provider, set `CHAT_PROVIDER_MODULE` instead of `CHAT_MODEL_TRANSPORT`; the module owns its model and effort/budget configuration. `CHAT_MODEL_EFFORT` is rejected with module mode rather than silently ignored. Do not configure both paths.
+
+**Configuration change:** active CLI startup no longer defaults to Codex or reads `CODEX_MODEL`. Existing Codex setups must explicitly set `CHAT_MODEL_TRANSPORT=codex` and move their model choice to `CHAT_MODEL`. Library factory defaults are unchanged. Setup, discovery, passive mode and empty selections still need no model configuration.
 
 The private saved selection is the only CLI permission source. No environment allowlist or implicit default driver starts a listener. Corrupt selections, changed accounts and rebound plugin registrations fail closed.
 
@@ -133,7 +162,7 @@ Under the state root:
 whatsapp-account-default/auth/      WhatsApp authentication
 telegram-account-default/session.json
                                    Telegram authentication, not an archive
-{platform}-account-default/history-<digest>.sqlite
+<adapter>-account-default/history-<digest>.sqlite
                                    Separate native-account history
 memory/memory.sqlite               Stock-account notes
 memory/plugins/                    Isolated plugin notes
@@ -156,6 +185,8 @@ The shared pipeline is:
 RawResponse → PlatformParser → UnifiedData → routeMessage → admitted work in runBot
 ```
 
+The `src/operator` application layer composes explicit lazy built-in registrations, private human setup/selection/preferences, and listener lifecycle. It is not model tooling: provider and platform protocols remain in their adapters, behind the core contracts. Storage modules have distinct responsibilities: `state-paths.ts` resolves safe adapter namespaces, `sqlite-file-safety.ts` enforces private-file ownership and sidecar checks, `account-history-database.ts` owns account archives, and `sqlite-note-store.ts` owns author-scoped notes. These implementation names do not change persisted paths, schemas, or filenames. The public `chat-lasso/adapters/storage/sqlite-memory` import and `makeSqliteMemory` factory remain compatible.
+
 The host validates the model's proposed intent and chooses a closed operation. Generated text cannot choose native destinations, grant access, load modules or execute tools. A fresh planner sees the utterance, not the transcript. A summary-scope reply can fill only the missing scope, not switch operations.
 
 Public imports:
@@ -168,6 +199,7 @@ chat-lasso/core/routing
 chat-lasso/core/driver
 chat-lasso/core/model
 chat-lasso/adapters/llms/codex
+chat-lasso/adapters/llms/openai
 chat-lasso/adapters/msgplatforms/whatsapp
 chat-lasso/adapters/storage/sqlite-memory
 ```
@@ -176,6 +208,7 @@ Start with [the finite feed example](examples/feed.ts), [the driver helper](src/
 
 - `makeChatDriver` binds a pure parser and platform I/O to admitted native receipts. History may be platform-backed, observed in memory or absent. Apply grants before storing or emitting; filter peer, thread, author and dates before limiting history. Native reply IDs must come from confirmed delivery, not generated text.
 - `makeModelProvider` accepts the five-operation `GenerateText` transport. `GenerateIntentText` handles `planIntent` and `pickMemories`. Optional hooks support standalone answers, checked follow-ups and large-window synthesis. Only host-invoked functions perform effects.
+- `makeOpenAIProvider({ apiKey, model })` uses the fixed Responses endpoint, strict structured output, no tools and `store:false`; it has no retries, fallback, custom endpoint or implicit model. Consult OpenAI's current data controls before enabling external processing.
 - CLI driver plugins need `withSelection` and either `discoverChats` or `listChats`. Register an alias with `CHAT_DRIVER_PLUGINS`; changing its module path requires reauthorization. Plugins without selection support remain usable directly through the library.
 
 For an account-free plugin example, run these commands from the checkout:
@@ -193,7 +226,7 @@ npm start
 - **Account or plugin mismatch:** stop the listener, verify the linked account or registered path, and reselect. Do not copy grants between accounts.
 - **Telegram dependency missing:** install the optional `teleproto@1.236.0` dependency where the driver can resolve it. It is loaded only when Telegram is used.
 - **Codex profile rejected:** use the required CLI release and a bundled model supporting medium reasoning, or select a trusted provider module. There is no unrestricted retry.
-- **Check WhatsApp state without connecting:** `npm start -- --session-info` reports canonical paths and credential-file presence only.
+- **Check adapter state without connecting:** `npm start -- --session-info <driver>` uses that driver's optional offline inspection capability; current WhatsApp inspection reports canonical paths and credential-file presence only. It never reads credential contents or connects.
 - **Verify local changes:** `npm run check` runs the root typecheck, test suite and build. Native integration fixtures use synthetic accounts and mocked SDK networking; passing them is not a live-service compatibility guarantee.
 
 For an authorized, already-saved single-group capture, `npm run --silent replay:capture -- /private/path/messages.ndjson` decodes it locally. It masks text, names, IDs and timestamps before the in-process fixture sees them and prints counts only. It never dispatches archived requests as live or verifies hosted-model answer quality.

@@ -2,7 +2,7 @@ import { randomBytes } from "node:crypto"
 import { constants } from "node:fs"
 import { link, lstat, mkdir, open, unlink } from "node:fs/promises"
 import { dirname, join } from "node:path"
-import { accountDirectory } from "../../storage/profile-paths.js"
+import { accountDirectory } from "../../storage/state-paths.js"
 import { Schema } from "effect"
 import { isTelegramId } from "./config.js"
 

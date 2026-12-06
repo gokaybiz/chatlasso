@@ -10,6 +10,7 @@ import { DEFAULT_INPUT_CHARS, MAX_OUTPUT_BYTES, makeModelProvider, type ModelReq
 export interface CodexOptions {
   readonly executable?: string
   readonly model?: string
+  readonly effort?: string
   readonly timeoutMs?: number
   readonly maxInputChars?: number
 }
@@ -27,9 +28,9 @@ const restrictedSettings = {
   experimental_supported_tools: [], supports_search_tool: false, use_responses_lite: false, multi_agent_version: null,
   include_skills_usage_instructions: false, include_plugin_usage_instructions: false, include_apps_usage_instructions: false
 }
-const argsFor = (dir: string, model: string) => [
+const argsFor = (dir: string, model: string, effort: string) => [
   "-a", "never", "exec", "--ignore-user-config", "--ignore-rules", "--skip-git-repo-check", "--ephemeral",
-  "--sandbox", "read-only", "--model", model, "-c", 'model_reasoning_effort="medium"', "-c", 'web_search="disabled"',
+  "--sandbox", "read-only", "--model", model, "-c", `model_reasoning_effort=${JSON.stringify(effort)}`, "-c", 'web_search="disabled"',
   "-c", `model_catalog_json=${JSON.stringify(join(dir, "model-catalog.json"))}`,
   "-c", 'tools.experimental_request_user_input.enabled=false', "-c", "mcp_servers={}",
   "-c", `model_instructions_file=${JSON.stringify(join(dir, "instructions.txt"))}`, "-c", "project_doc_max_bytes=0",
@@ -83,24 +84,32 @@ const isCatalog = Schema.is(Schema.Struct({ models: Schema.Array(Schema.Struct({
   slug: Schema.NonEmptyString,
   supported_reasoning_levels: Schema.optionalKey(Schema.Array(Schema.Struct({ effort: Schema.String })))
 })) }))
-const restrictedCatalog = (text: string, model: string) => {
+const parseEffort = (effort: unknown): string => {
+  if (effort === undefined) return "medium"
+  if (typeof effort !== "string" || !/^[a-z][a-z0-9_-]*$/u.test(effort)) throw new Error("CHAT_MODEL_EFFORT must be a nonblank Codex effort identifier.")
+  return effort
+}
+
+export const validateCodexEffort = (effort: unknown): string | undefined => effort === undefined ? undefined : parseEffort(effort)
+
+const restrictedCatalog = (text: string, model: string, effort: string) => {
   let catalog: unknown
   try { catalog = JSON.parse(text) } catch { throw new Error("Codex CLI model catalog is invalid") }
   if (!isCatalog(catalog)) throw new Error("Codex CLI model catalog is invalid")
   if (new Set(catalog.models.map(entry => entry.slug)).size !== catalog.models.length) throw new Error("Codex CLI model catalog is ambiguous")
   const selected = catalog.models.find(entry => entry.slug === model)
   if (!selected) throw new Error("Requested Codex model is unavailable")
-  if (!selected.supported_reasoning_levels?.some(level => level.effort === "medium")) throw new Error("Requested Codex model does not support medium reasoning")
+  if (!selected.supported_reasoning_levels?.some(level => level.effort === effort)) throw new Error(`Requested Codex model does not support ${effort} reasoning`)
   return JSON.stringify({ models: [{ ...selected, ...restrictedSettings }] })
 }
 
-const preflight = Effect.fnUntraced(function*(executable: string, model: string, dir: string, deadline: number) {
+const preflight = Effect.fnUntraced(function*(executable: string, model: string, effort: string, dir: string, deadline: number) {
   const cwd = join(dir, "metadata")
   yield* Effect.tryPromise(() => mkdir(join(cwd, "home", ".codex"), { recursive: true, mode: 0o700 }))
   const version = yield* runCli(executable, ["--version"], cwd, deadline)
   if (version.replace(/\r?\n$/, "") !== SUPPORTED_RELEASE) return yield* Effect.fail(new Error("Unsupported Codex CLI release"))
   const catalog = yield* runCli(executable, ["debug", "models", "--bundled"], cwd, deadline)
-  const restricted = yield* Effect.try({ try: () => restrictedCatalog(catalog, model), catch: e => e instanceof Error ? e : new Error("Codex CLI model catalog is invalid") })
+  const restricted = yield* Effect.try({ try: () => restrictedCatalog(catalog, model, effort), catch: e => e instanceof Error ? e : new Error("Codex CLI model catalog is invalid") })
   yield* Effect.tryPromise(() => writeFile(join(dir, "model-catalog.json"), restricted, { mode: 0o600 }))
 })
 
@@ -123,6 +132,8 @@ async function readResult(dir: string) {
 }
 
 const generateText = (options: CodexOptions) => Effect.fn("Codex.generateText")(function*(request: Omit<ModelRequest, "operation">) {
+  let effort: string
+  try { effort = parseEffort(options.effort) } catch (error) { return yield* Effect.fail(error instanceof Error ? error : new Error("Invalid Codex effort")) }
   if (request.input.length > (options.maxInputChars ?? DEFAULT_INPUT_CHARS)) return yield* Effect.fail(new Error("Transcript exceeds safe limit"))
   return yield* Effect.acquireUseRelease(
     Effect.tryPromise(() => mkdtemp(join(tmpdir(), "chat-summary-"))), // mkdtemp creates mode 0700
@@ -130,10 +141,10 @@ const generateText = (options: CodexOptions) => Effect.fn("Codex.generateText")(
       const executable = options.executable ?? process.env.CODEX_BIN ?? "codex"
       const model = options.model ?? DEFAULT_MODEL
       const deadline = performance.now() + (options.timeoutMs ?? 120_000)
-      yield* preflight(executable, model, dir, deadline)
+      yield* preflight(executable, model, effort, dir, deadline)
       yield* Effect.tryPromise(() => writeFile(join(dir, "schema.json"), JSON.stringify(request.schema), { mode: 0o600 }))
       yield* Effect.tryPromise(() => writeFile(join(dir, "instructions.txt"), request.instructions, { mode: 0o600 }))
-      yield* runCli(executable, argsFor(dir, model), dir, deadline, request.input)
+      yield* runCli(executable, argsFor(dir, model, effort), dir, deadline, request.input)
       return yield* Effect.tryPromise({
         try: () => readResult(dir), catch: () => new Error("Codex did not return a valid model response")
       })

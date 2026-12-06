@@ -1,6 +1,6 @@
 import { chmod, lstat, mkdir, readdir } from "node:fs/promises"
 import { join } from "node:path"
-import { accountDirectory, stateRoot } from "../../storage/profile-paths.js"
+import { accountDirectory, stateRoot } from "../../storage/state-paths.js"
 
 const missing = (e: unknown) => (e as NodeJS.ErrnoException)?.code === "ENOENT"
 const unsafe = () => new Error("WhatsApp requires owned profile paths, without links or write access for other users.")
