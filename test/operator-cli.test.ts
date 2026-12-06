@@ -1,6 +1,6 @@
 import assert from "node:assert/strict"
 import { execFile, spawn, spawnSync } from "node:child_process"
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises"
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { test } from "node:test"
@@ -91,6 +91,22 @@ const log=x=>appendFileSync(process.env.TRACE, JSON.stringify(x)+"\\n");`
   await writeFile(trace, "")
   assert.match((await start()).stdout, /Nothing started/)
   assert.equal(await readFile(trace, "utf8"), "")
+})
+
+test("corrupt settings or a rebound plugin cannot start the legacy fallback or import a replacement", async t => {
+  const cwd = await mkdtemp(join(tmpdir(), "chat-settings-start-")); t.after(() => rm(cwd, { force: true, recursive: true }))
+  const state = join(cwd, "state"), folder = join(state, "operator"), file = join(folder, "listeners.json")
+  await mkdir(folder, { recursive: true, mode: 0o700 })
+  const marker = join(cwd, "loaded"), plugin = join(cwd, "changed.mjs")
+  await writeFile(plugin, `import{writeFileSync}from"node:fs";writeFileSync(${JSON.stringify(marker)},"wrong");export default {};`)
+  const env = { PATH: process.env.PATH, HOME: cwd, CHAT_SUMMARIZER_STATE_DIR: state, CHAT_DRIVER_MODULE: plugin,
+    CHAT_DRIVER_PLUGINS: JSON.stringify({ sample: plugin }), CHAT_LISTEN_ONLY: "1" }
+  const start = () => exec(process.execPath, ["--import",loader,cli], { cwd, env, timeout: 15_000 })
+  await writeFile(file, "private-fixture-invalid", { mode: 0o600 })
+  await assert.rejects(start(), { code: 1, stderr: /invalid or not private/ })
+  await writeFile(file, JSON.stringify({ version: 1, listeners: [{ driver: "plugin:sample", binding: "f".repeat(64), chats: [{ kind: "group", id:"original" }] }] }))
+  await assert.rejects(start(), { code: 1, stderr: /registered messaging module changed/ })
+  await assert.rejects(readFile(marker), { code: "ENOENT" })
 })
 
 test("two plugins with identical account/actor/room IDs keep separate notes and sender limits", async t => {
