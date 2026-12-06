@@ -1,6 +1,7 @@
 import { Option, Schema } from "effect"
 import { MAX_NOTE_CHARS } from "../ports/memory.js"
 import { MAX_UTTERANCE_CHARS } from "../message.js"
+import { hasLetterOperands } from "./count-text.js"
 import { decideSummaryScope, type SummaryDecision, type SummarySlot } from "../summary/scope.js"
 import { parseWindow, type MessageWindow } from "../conversation/windows.js"
 
@@ -36,7 +37,9 @@ export function resolveIntent(plan: unknown, utterance: string, max: number, anc
   if (Option.isNone(proposal)) return
   const decoded = proposal.value
   if ((decoded.window !== null && decoded.window.length > MAX_UTTERANCE_CHARS) ||
-      (decoded.text !== null && decoded.text.length > MAX_UTTERANCE_CHARS)) return
+      (decoded.text !== null && decoded.text.length > MAX_UTTERANCE_CHARS) ||
+      (decoded.needle !== undefined && decoded.needle !== null && decoded.needle.length > MAX_UTTERANCE_CHARS)) return
+  if (decoded.kind !== "countLetter" && decoded.needle !== undefined && decoded.needle !== null) return
 
   if (decoded.kind === "summary") {
     // Unused bounded text on an unscoped proposal cannot supply or authorize a summary window.
@@ -50,26 +53,20 @@ export function resolveIntent(plan: unknown, utterance: string, max: number, anc
       ? { kind: "count", count: Math.min(50, max) } : parseWindow(decoded.window, max)
     return window && { kind: decoded.kind, window, explicitWindow: decoded.window !== null }
   }
-  if (["countCharacters", "countWords", "countLetter", "readLink"].includes(decoded.kind)) {
-    if (decoded.window !== null || decoded.text === null || decoded.needle !== undefined && decoded.needle !== null) {
-      if (decoded.kind !== "countLetter" || decoded.window !== null || decoded.text === null || typeof decoded.needle !== "string") return
-    }
-    if (decoded.kind === "countLetter") {
-      const segments = [...new Intl.Segmenter(undefined, { granularity: "grapheme" }).segment(decoded.needle ?? "")]
-      if (segments.length !== 1 || !decoded.needle || !utterance.includes(decoded.text) || !utterance.includes(decoded.needle)) return
-      return { kind: "countLetter", text: decoded.text, needle: decoded.needle }
-    }
-    if (decoded.needle !== undefined && decoded.needle !== null) return
-    if (!decoded.text || !utterance.includes(decoded.text)) return
-    return { kind: decoded.kind, text: decoded.text } as ResolvedIntent
+  if (decoded.kind === "countLetter") {
+    if (pending || decoded.window !== null || !decoded.text || typeof decoded.needle !== "string" || !decoded.needle) return
+    if (!hasLetterOperands(utterance, decoded.text, decoded.needle)) return
+    return { kind: "countLetter", text: decoded.text, needle: decoded.needle }
   }
-  if (decoded.needle !== undefined && decoded.needle !== null) return
+  if (decoded.kind === "countCharacters" || decoded.kind === "countWords" || decoded.kind === "readLink") {
+    if (pending || decoded.window !== null || !decoded.text || !utterance.includes(decoded.text)) return
+    return { kind: decoded.kind, text: decoded.text }
+  }
   if (decoded.kind === "remember" || decoded.kind === "forget") {
     const text = decoded.text
     if (decoded.window !== null || text === null || text.length === 0 || text.length > MAX_NOTE_CHARS || text.includes("\0") || text !== text.trim() || !utterance.includes(text)) return
     return { kind: decoded.kind, text }
   }
   if (decoded.window !== null || decoded.text !== null) return
-  if (decoded.kind === "countCharacters" || decoded.kind === "countWords" || decoded.kind === "countLetter" || decoded.kind === "readLink") return
   return { kind: decoded.kind }
 }

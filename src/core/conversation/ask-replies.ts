@@ -17,10 +17,16 @@ const keyOf = (chat: string, thread: string, id: string) => JSON.stringify([chat
 /** A quote is a continuation only if this run actually sent the addressed reply in that room/thread. */
 export class AskReplies {
   private readonly targets = new Map<string, ReplyTarget>()
-  lookup(chat: string, thread: string, id: string) {
+  private live(chat: string, thread: string, id: string) {
     const key = keyOf(chat, thread, id), target = this.targets.get(key)
     if (target && target.expires <= Date.now()) { this.targets.delete(key); return }
     return target
+  }
+  /** Retain consumed IDs as interaction markers for history exclusion, not as routing targets. */
+  tracked(chat: string, thread: string, id: string) { return this.live(chat, thread, id) !== undefined }
+  lookup(chat: string, thread: string, id: string) {
+    const target = this.live(chat, thread, id)
+    return target?.state === "consumed" ? undefined : target
   }
   confirmed(target: ReplyTarget) {
     return target.state === "delivered" && target.expires > Date.now() && this.targets.get(target.key) === target

@@ -73,7 +73,7 @@ export const runBot = Effect.fn("ChatLasso.run")(function*(driver: ChatDriver, p
       return admission.kind === "limited" ? { message, route, retryAt: admission.retryAt } : { message, route }
     })
     if (status === "full") capacityRejects++
-  }, (chat, thread, id) => replies.lookup(chat, thread, id) !== undefined,
+  }, (chat, thread, id) => replies.tracked(chat, thread, id),
     text => addressedText(botName, text) !== undefined).pipe(Effect.tap(() => jobs.end()), Effect.ensuring(maintain))
 
   const handleTask = makeTaskRunner({ driver, provider, max, monthMax, maxChars, persona: { ...persona, botName } }, replies, defaultLanguage)

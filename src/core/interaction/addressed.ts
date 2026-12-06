@@ -5,7 +5,7 @@ import { intentInput, resolveIntent, type AskIntent } from "./intent.js"
 import type { LanguageContext } from "../i18n/language.js"
 import { MAX_NOTE_CHARS, MAX_NOTES, selectedNotes, type MemoryIdentity, type MemoryStore } from "../ports/memory.js"
 import { mentionText, replyText } from "../i18n/catalog.js"
-import { countText } from "./count-text.js"
+import { countText, hasLetterOperands } from "./count-text.js"
 import { decideSummaryScope, needsScope, numericScopeLiteral, type SummarySlot, type SummaryDecision } from "../summary/scope.js"
 
 type Action = AskIntent | SummaryDecision | { readonly kind: "chat" } | { readonly kind: "reply"; readonly text: string }
@@ -38,7 +38,8 @@ export const addressedAction = Effect.fn("ChatLasso.addressedAction")(function*(
   if (!intent) return reply(ui.clarify)
   switch (intent.kind) {
     case "countCharacters": case "countWords": case "countLetter": {
-      if (!message.text.includes(intent.text)) return reply(ui.clarify)
+      const supplied = intent.kind === "countLetter" ? hasLetterOperands(message.text, intent.text, intent.needle) : message.text.includes(intent.text)
+      if (!supplied) return reply(ui.clarify)
       const count = countText(intent.kind, intent.text, intent.kind === "countLetter" ? intent.needle : undefined, context.language)
       return reply(String(count))
     }

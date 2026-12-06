@@ -69,6 +69,30 @@ test("a rate-limited native scope reply does not read or consume the prompt; ano
   assert.match(sent.get("a")!,/limit/i);assert.match(sent.get("b")!,/Apples arrived/)
 })
 
+test("a consumed scope ID stays excluded from history but a later addressed request is fresh and bare replies spend no quota", async () => {
+  let emit!: (r:ChatMessage)=>void, finish!:()=>void, plans=0, answers=0, tracked!: (chat:string,thread:string,id:string)=>boolean
+  const sent=new Map<string,string>()
+  const root=row("root","@Gokai summarize the chat")
+  const driver:ChatDriver={
+    run:(push,isTracked)=>Effect.callback<void,Error>(resume=>{emit=push;tracked=isTracked ?? (()=>false);finish=()=>resume(Effect.void);push(root)}),
+    history:()=>Effect.succeed({complete:true,messages:[row("original","Earlier message.",{timestamp:1700000000000})]}),
+    reply:(r,text,register)=>Effect.sync(()=>{
+      sent.set(r.id,text)
+      if(r===root){assert(register);register("prompt");emit(row("first","2",{replyToId:"prompt"}))}
+      if(r.id==="first"){assert.equal(tracked("g","g","prompt"),true);emit(row("bare","2",{replyToId:"prompt"}));emit(row("fresh","@Gokai hello",{replyToId:"prompt"}))}
+      if(r.id==="fresh")finish()
+    })
+  }
+  await Effect.runPromise(runBot(driver,{
+    planIntent:()=>{plans++;return Effect.succeed(plans===1?{kind:"summary",window:null,text:null}:{kind:"chat",window:null,text:null})},
+    summarize:()=>Effect.succeed({events:["A recap."],participants:[],discussions:[]}),
+    answerGeneral:()=>{answers++;return Effect.succeed({status:"answered",answer:"hello"})}
+  },{botName:"Gokai",rateLimit:{userRequests:3}}),{signal:AbortSignal.timeout(3000)})
+  assert.deepEqual([plans,answers],[2,1])
+  assert.equal(sent.has("bare"),false)
+  assert.equal(sent.get("fresh"),"hello")
+})
+
 test("a wait notice overtaken by a slow reply expires silently in the lane", async () => {
   const sent: string[] = []
   let plans = 0
