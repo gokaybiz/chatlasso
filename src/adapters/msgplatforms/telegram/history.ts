@@ -12,14 +12,20 @@ export class TelegramHistory {
   private readonly sent: StatementSync
   private readonly original: StatementSync
   private readonly window: StatementSync
-  constructor(directory: string, private readonly account: string, private readonly secret: Uint8Array,
+  readonly pseudonymKey: Uint8Array
+  constructor(directory: string, private readonly account: string,
     private readonly addressed?: (text: string) => boolean) {
     this.db = openHistoryDatabase(directory, account)
     try {
-      this.db.exec(`CREATE TABLE IF NOT EXISTS events(peer TEXT NOT NULL,thread TEXT NOT NULL,id INTEGER NOT NULL,ts INTEGER NOT NULL,
+      this.db.exec(`CREATE TABLE IF NOT EXISTS pseudonym_key(slot INTEGER PRIMARY KEY CHECK(slot=1), key BLOB NOT NULL CHECK(length(key)=32));
+        INSERT OR IGNORE INTO pseudonym_key VALUES(1,randomblob(32));
+        CREATE TABLE IF NOT EXISTS events(peer TEXT NOT NULL,thread TEXT NOT NULL,id INTEGER NOT NULL,ts INTEGER NOT NULL,
         role TEXT NOT NULL,author TEXT,name TEXT,body TEXT,parent INTEGER,PRIMARY KEY(peer,id));
         CREATE INDEX IF NOT EXISTS event_window ON events(peer,thread,ts DESC,id DESC) WHERE role='original';
         CREATE INDEX IF NOT EXISTS event_parent ON events(peer,thread,parent) WHERE parent IS NOT NULL;`)
+      const key = this.db.prepare("SELECT key FROM pseudonym_key WHERE slot=1").get()?.key
+      if (!(key instanceof Uint8Array) || key.byteLength !== 32) throw new Error("Telegram archive key is invalid.")
+      this.pseudonymKey = key
       this.insert = this.db.prepare("INSERT OR IGNORE INTO events(peer,thread,id,ts,role,author,name,body,parent) VALUES(?,?,?,?,?,?,?,?,?)")
       this.sent = this.db.prepare("SELECT 1 FROM events WHERE peer=? AND thread=? AND id=? AND role='sent'")
       this.db.function("is_addressed", { deterministic: true }, body => typeof body === "string" && this.addressed?.(body) ? 1 : 0)
@@ -51,7 +57,7 @@ export class TelegramHistory {
       q.since ?? null, q.since ?? null, q.until ?? null, q.until ?? null, q.limit)
     return { complete: false, messages: rows.reverse().map(row => {
       const name = typeof row.name === "string" ? row.name : null
-      const key = speakerKey(this.secret, this.account, root.chatId, String(row.author))
+      const key = speakerKey(this.pseudonymKey, this.account, root.chatId, String(row.author))
       return { chatId: root.chatId, threadId: root.threadId, id: String(row.id), sequence: Number(row.id), timestamp: Number(row.ts),
         isDirect: root.isDirect, historical: true, fromSelf: false, mentionsSelf: false, text: String(row.body),
         speaker: name || "👤", speakerName: name, speakerKey: key, senderHash: key.slice(0, 8), ...(row.parent === null ? {} : { replyToId: String(row.parent) }) }
@@ -71,10 +77,9 @@ function whileActive<A>(promise: Promise<A>, signal: AbortSignal): Promise<A> {
 }
 
 /** Filter headers before touching a returned body, even if an SDK search returns a non-matching row. */
-function inScope(m: NativeMessage, author: string, root: ChatMessage, q: HistoryQuery) {
+function inPeer(m: NativeMessage, author: string, root: ChatMessage) {
   if (m.className !== "Message" || !messageId(m.id) || m.id >= Number(root.id) || peerAuthor(m) !== author ||
-      !Number.isSafeInteger(m.date) || m.date * 1000 > root.timestamp || (q.since !== undefined && m.date * 1000 < q.since) ||
-      (q.until !== undefined && m.date * 1000 >= q.until)) return false
+      !Number.isSafeInteger(m.date) || !Number.isSafeInteger(m.date * 1000)) return false
   const group = groupId(m.peerId), peer = group ?? userPeerId(m.peerId)
   if (peer !== root.chatId || root.isDirect !== !group) return false
   return (group ? threadOf(group, m.replyTo) : directThreadOf(peer, m.id, m.replyTo))?.threadId === root.threadId
@@ -100,12 +105,11 @@ export async function readTelegramHistory(store: TelegramHistory, root: ChatMess
     if (budget.aborted) break
     let oldest = cursor.offset, passedSince = false
     for (const m of rows.slice(0, take)) {
-      if (!messageId(m.id) || m.id >= oldest) continue
+      if (!inPeer(m, cursor.author, root) || m.id >= oldest) continue
       oldest = m.id
-      if (!inScope(m, cursor.author, root, q)) {
-        if (q.since !== undefined && Number.isSafeInteger(m.date) && m.date * 1000 < q.since) passedSince = true
-        continue
-      }
+      const time = m.date * 1000
+      if (q.since !== undefined && time < q.since) { passedSince = true; continue }
+      if (time > root.timestamp || (q.until !== undefined && time >= q.until)) continue
       const record = parse(m)
       if (record) {
         const saved = store.remember(record, cursor.author)

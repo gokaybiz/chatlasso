@@ -1,4 +1,3 @@
-import { randomBytes } from "node:crypto"
 import { Effect } from "effect"
 import type { ChatDriver } from "../../../core/bot.js"
 import type { ChatChoice, ChatInventory, ChatSelection } from "../../../core/ports/chat-selection.js"
@@ -97,10 +96,9 @@ export function makeTelegramDriver(env: NodeJS.ProcessEnv = process.env, supplie
       if (selected && selected.account !== `telegram:user:${profile.accountId}`) return yield* Effect.fail(new Error("Telegram selection belongs to a different account."))
       const grants = selected?.groups ?? (yield* allowedGroups(env.TELEGRAM_ALLOWED_GROUPS))
       const directChats = selected?.directs ?? new Set<string>()
-      const secret = randomBytes(32)
       let archive: TelegramHistory | undefined
       const account = profile.accountId, session = new AbortController()
-      const parse = (update: RawUpdate) => parseTelegram(update, account, grants, secret, directChats)
+      const parse = (update: RawUpdate) => archive && parseTelegram(update, account, grants, archive.pseudonymKey, directChats)
       const historical = (native: NativeMessage) => parse({ className: native.peerId?.className === "PeerChannel" ? "UpdateNewChannelMessage" : "UpdateNewMessage",
         missed: false, message: native })
       const live = (r: Receipt) => archive !== undefined && !session.signal.aborted && !r.history?.lifetime.aborted &&
@@ -110,7 +108,7 @@ export function makeTelegramDriver(env: NodeJS.ProcessEnv = process.env, supplie
         subscribe: receive => serve(auth, profile, {
           ready: id => {
             if (id !== account || archive) throw new Error("Telegram account changed after selection.")
-            archive = new TelegramHistory(telegramProfile(stateDir).accountDir, account, secret, addressed)
+            archive = new TelegramHistory(telegramProfile(stateDir).accountDir, account, addressed)
           },
           receive: (update, send, history) => {
             if (current !== driver || !archive || session.signal.aborted || history?.lifetime.aborted) return
