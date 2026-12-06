@@ -23,6 +23,9 @@ const exec = promisify(execFile)
 async function fixture(mode, root) {
   let sockets = 0, destroyed = 0, foreignBodies = 0, activeAccount = mode === "new-account" ? 802 : 801
   Socket.prototype.connect = () => { sockets++; throw Error("offline fixture") }
+  // Fire the production read deadline deterministically, without waiting ten wall-clock seconds.
+  const deadline = new AbortController(), timeout = AbortSignal.timeout.bind(AbortSignal)
+  if (mode === "deadline") AbortSignal.timeout = ms => ms === 10_000 ? deadline.signal : timeout(ms)
   const peer = new Api.PeerChannel({ channelId: 6100n }), dm = new Api.PeerUser({ userId: 711n })
   const who = n => new Api.PeerUser({ userId: BigInt(n) })
   // Same ID but a changed phone and username across starts; two users can have identical display names.
@@ -60,7 +63,7 @@ async function fixture(mode, root) {
     if (mode === "dm-wire") return new Api.messages.Messages({ users: actors, chats: [], topics: [], messages: [
       native(9,"Earlier direct original.",{peerId:dm,fromId:undefined,replyTo:undefined,date:99})] })
     if (mode === "mismatch") activeAccount = 802
-    if (mode === "interrupt") { gate.resolve(); await release.promise }
+    if (mode === "interrupt" || mode === "deadline") { gate.resolve(); await release.promise }
     return new Api.messages.Messages({ users: actors, chats: [forum], topics: [],
       messages: (source.get(author) ?? []).filter(m => m.id < req.offsetId && (!req.maxDate || m.date < req.maxDate)).slice(0, req.limit) })
   }
@@ -95,6 +98,14 @@ async function fixture(mode, root) {
       await push(native(20,"@Kordon recap 2")); await push(native(1021,"2",{replyTo:header(7,1020)}))
       await push(native(1022,"@Kordon recap 2")); await until(1)
       await push(native(1023,"@Kordon recap 3")); await until(2)
+    } else if (mode === "before-send") {
+      // The selected account changed after admitting the turn but before native delivery; no history RPC is needed.
+      await push(native(11,"One")); await push(native(12,"Two"))
+      provider.summarize = () => Effect.sync(() => { activeAccount = 802; return { events:["A valid summary."], participants:[], discussions:[] } })
+      await push(native(20,"@Kordon recap 2")); assert.equal(await stopped,"failed"); assert.deepEqual(sends,[])
+    } else if (mode === "deadline") {
+      await push(native(14,"Known locally.")); await push(native(60,"@Kordon recap 2"))
+      await gate.promise; deadline.abort(); await until(1); release.resolve()
     } else if (mode === "dm-wire" || mode === "unavailable") {
       const opts = mode === "dm-wire" ? {peerId:dm,fromId:undefined,replyTo:undefined} : {replyTo:undefined}
       await push(native(14,"Local original.",opts)); await push(native(60,"@Kordon recap 2",opts)); await until(1)
@@ -152,6 +163,12 @@ if (process.argv[2] === "--history-fixture") {
     assert.deepEqual(dm.pages,[{ids:["9","14"],complete:false}]); assert.deepEqual(dm.sends[0].slice(0,4),["711",null,60,"@Kordon recap 2"])
     assert.deepEqual(partial.pages,[{ids:["14"],complete:false}]); assert.deepEqual(partial.traces.map(p=>p.slice(0,4)),[
       ["InputPeerChannel","6100",711,1],["InputPeerChannel","6100",712,1]])
+  })
+  test("an expired native read returns only the cached subset; a relink after a cache hit cannot deliver", async t=>{
+    const timeout = await run(await profile(t),"deadline")
+    assert.deepEqual(timeout.pages,[{ids:["14"],complete:false}]); assert.equal(timeout.traces.length,1)
+    const relink = await run(await profile(t),"before-send")
+    assert.deepEqual(relink.pages,[{ids:["11","12"],complete:false}]); assert.deepEqual(relink.traces,[]); assert.deepEqual(relink.sends,[])
   })
   test("losing the account or interrupting an in-flight Telegram read cannot archive its late result, plan a replay or deliver",async t=>{
     const {DatabaseSync}=await import("node:sqlite")

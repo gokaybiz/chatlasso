@@ -149,8 +149,9 @@ export function makeTeleprotoTransport(createClient: CreateTelegramClient = load
               if (session.signal.aborted) throw new Error("Telegram session is closed.")
               if (peer !== to || params.replyTo !== id) throw new Error("Invalid Telegram reply target.")
               try {
+                await verify(); session.signal.throwIfAborted()
                 const sent = await client.sendMessage(to, params)
-                session.signal.throwIfAborted()
+                session.signal.throwIfAborted(); await verify(); session.signal.throwIfAborted()
                 return sent
               } catch { throw new Error("Telegram message delivery failed.") }
             }, history)

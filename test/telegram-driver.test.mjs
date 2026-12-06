@@ -20,12 +20,12 @@ const { runBot } = await load("core/bot")
 const { makeTelegramDriver } = await load("adapters/msgplatforms/telegram/index")
 const { makeTeleprotoTransport } = await load("adapters/msgplatforms/telegram/transport")
 const { sendReply } = await load("adapters/msgplatforms/telegram/delivery")
-const { allowedGroups, credentials } = await load("adapters/msgplatforms/telegram/config")
+const { selectionGrants, credentials } = await load("adapters/msgplatforms/telegram/config")
 const peer = new Api.PeerChannel({ channelId: 6100n }), small = new Api.PeerChat({ chatId: 6100n })
 const user = id => new Api.PeerUser({ userId: BigInt(id) })
 const stateDirs = new Set()
-const envFor = stateDir => ({ TELEGRAM_API_ID: "77", TELEGRAM_API_HASH: "f".repeat(32), CHAT_SUMMARIZER_STATE_DIR: stateDir,
-  TELEGRAM_ALLOWED_GROUPS: JSON.stringify({ "supergroup:6100": ["711", "712"], "chat:6100": ["711", "712"] }) })
+const envFor = stateDir => ({ TELEGRAM_API_ID: "77", TELEGRAM_API_HASH: "f".repeat(32), CHAT_SUMMARIZER_STATE_DIR: stateDir })
+const groups = { account: "telegram:user:801", chats: ["supergroup:6100","chat:6100"].map(id => ({kind:"group", id, authors:["711","712"]})) }
 after(async () => { await Promise.all([...stateDirs].map(dir => rm(dir, { recursive: true, force: true }))) })
 const topic = (root, parent = root, extra = {}) => new Api.MessageReplyHeader({ forumTopic: true, replyToMsgId: parent, ...(parent !== root && { replyToTopId: root }), ...extra })
 
@@ -49,7 +49,7 @@ function wire() {
     const msg = new Api.Message({ id: ++next, peerId: target, message: params.message, out: true, date: 980 })
     sent.push({ target, params, id: msg.id }); return msg
   }
-  const driver = makeTelegramDriver(env, makeTeleprotoTransport(() => client))
+  const driver = makeTelegramDriver(env, makeTeleprotoTransport(() => client)).withSelection(groups)
   async function push(id, text, { author = 711, to = peer, header = topic(7), date = 970, missed = false, broadcast = false,
     extra = {}, from = user(author), kind } = {}) {
     const message = new Api.Message({ id, date, message: text, peerId: to, fromId: from, replyTo: header, ...extra })
@@ -258,15 +258,16 @@ test("phone setup persists one verified user session; a new driver reopens it fo
   assert(inventory.chats.some(chat => chat.id === "user:712" && chat.kind === "direct" && chat.name === "Direct"))
   assert.deepEqual(calls.slice(before), [["session", "persisted-user-session"], ["session", "persisted-user-session"]])
   assert.equal(JSON.stringify(calls).includes("private password"), false)
-  const activeCalls = calls.length, activeDriver = makeTelegramDriver(env, undefined, clientFor)
+  const activeCalls = calls.length, activeDriver = makeTelegramDriver(env, undefined, clientFor).withSelection(groups)
   const stop = new AbortController(), live = Effect.runPromise(activeDriver.run(() => {}), { signal: stop.signal })
   for (let i = 0; i < 100 && !calls.slice(activeCalls).some(call => call[0] === "session"); i++) await tick()
   await new Promise(resolve => setTimeout(resolve, 5))
   stop.abort(); await assert.rejects(live)
   assert.deepEqual(calls.slice(activeCalls), [["session", "persisted-user-session"]])
   assert.deepEqual(lastClient.registered, ["connectionState", ["newMessage", "newChannelMessage"]])
-  const denied = makeTelegramDriver({ ...env, TELEGRAM_ALLOWED_GROUPS: "{}" }, () => Effect.die("connected despite no grants"))
-  await assert.rejects(Effect.runPromise(denied.run(() => {})), /TELEGRAM_ALLOWED_GROUPS/u)
+  const denied = makeTelegramDriver({ ...env, TELEGRAM_ALLOWED_GROUPS: '{"chat:64":["711"]}' }, () => Effect.die("connected despite no selection"))
+  for (const effect of [denied.run(() => {}), denied.listenOnly(() => {})])
+    await assert.rejects(Effect.runPromise(effect), /--list-chats/u)
   const missing = makeTelegramDriver({ ...env, CHAT_SUMMARIZER_STATE_DIR: join(stateDir, "missing") }, undefined, clientFor)
   await assert.rejects(Effect.runPromise(missing.listChats), /--setup/u)
   const badDir = mkdtempSync(join(tmpdir(), "chat-lasso-telegram-rejected-")); stateDirs.add(badDir)
@@ -315,6 +316,6 @@ test("only valid app credentials and exact nonempty group/author grants are acce
   assert.deepEqual(await Effect.runPromise(credentials({ TELEGRAM_API_ID: "77", TELEGRAM_API_HASH: "f".repeat(32), TELEGRAM_BOT_TOKEN: "ignored" })), { apiId: 77, apiHash: "f".repeat(32) })
   for (const invalid of [{ TELEGRAM_API_ID: "0", TELEGRAM_API_HASH: "f".repeat(32) }, { TELEGRAM_API_ID: "2147483648", TELEGRAM_API_HASH: "f".repeat(32) }, { TELEGRAM_API_ID: "77", TELEGRAM_API_HASH: "secret" }])
     await assert.rejects(Effect.runPromise(credentials(invalid)), /TELEGRAM_API_ID/)
-  for (const invalid of [undefined, "{}", '{"*": ["711"]}', '{"711": ["711"]}', '{"chat:1": ["*"]}', '{"chat:1": []}', '{"chat:1": [711]}', '{"chat:1": ["9999999999999999999"]}'])
-    await assert.rejects(Effect.runPromise(allowedGroups(invalid)), /TELEGRAM_ALLOWED_GROUPS/)
+  for (const [id,authors] of [["*",["711"]], ["711",["711"]], ["chat:1",["*"]], ["chat:1",[]], ["chat:1",[711]], ["chat:1",["9999999999999999999"]]])
+    assert.throws(() => selectionGrants({account:"telegram:user:801",chats:[{kind:"group",id,authors}]}), /invalid chat or sender grant/)
 })

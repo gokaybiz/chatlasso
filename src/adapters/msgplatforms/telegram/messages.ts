@@ -71,9 +71,10 @@ export function parseTelegram(update: RawUpdate, account: string, grants: Grants
   if (m.peerId?.className === "PeerChannel" && (m.chat?.className !== "Channel" || m.chat.megagroup !== true || m.chat.broadcast ||
       longId(m.chat.id) !== longId(m.peerId.channelId))) return
   const thread = threadOf(chat, m.replyTo)
-  if (!thread || typeof m.message !== "string" || !m.message.trim()) return
+  if (!thread) return
   const user = m.sender?.className === "User" && longId(m.sender.id) === author ? m.sender : undefined
   if (m.sender && (!user || user.bot || user.deleted || user.self || user.support)) return
+  if (typeof m.message !== "string" || !m.message.trim()) return
   const name = [user?.firstName, user?.lastName].filter(s => typeof s === "string").join(" ").replace(/[\p{C}\s]+/gu, " ").trim().slice(0, 100)
   const key = speakerKey(secret, account, chat, author)
   return { chatId: chat, ...thread, id: String(m.id), sequence: m.id, timestamp: m.date * 1000, speakerName: name || null,

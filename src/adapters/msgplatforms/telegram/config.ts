@@ -9,7 +9,6 @@ export interface Credentials {
   readonly apiHash: string
 }
 const CredentialsInput = Schema.Struct({ apiId: Schema.Number, apiHash: Schema.String })
-const GrantInput = Schema.Record(Schema.String, Schema.Array(Schema.String))
 const positiveId = /^[1-9]\d{0,18}$/u
 export const isTelegramId = (id: string) => typeof id === "string" && positiveId.test(id) && BigInt(id) <= 0x7fff_ffff_ffff_ffffn
 // Telegram's documented internal users are not private human correspondents (core.telegram.org/api/peers).
@@ -39,22 +38,4 @@ export function credentials(env: NodeJS.ProcessEnv): Effect.Effect<Credentials, 
     if (!/^[1-9]\d*$/u.test(id) || Number(id) > 0x7fff_ffff || !/^[\da-f]{32}$/iu.test(apiHash)) return yield* Effect.fail(invalid())
     return decoded
   })
-}
-
-/** Only an operator's explicit group/author pairs may be projected or retained, never wildcards. */
-export function allowedGroups(raw: string | undefined): Effect.Effect<Grants, Error> {
-  const invalid = () => new Error("TELEGRAM_ALLOWED_GROUPS must map exact chat:<id> or supergroup:<id> keys to nonempty arrays of authorized user ID strings.")
-  return Effect.gen(function*() {
-    let value: unknown
-    try { value = JSON.parse(raw ?? "") } catch { return yield* Effect.fail(invalid()) }
-    const decoded = yield* Schema.decodeUnknownEffect(GrantInput)(value).pipe(Effect.mapError(() => invalid())) as Effect.Effect<Record<string, ReadonlyArray<string>>, Error>
-    const grants = new Map<string, ReadonlySet<string>>()
-    for (const [group, authors] of Object.entries(decoded)) {
-      const id = /^(?:chat|supergroup):([1-9]\d{0,18})$/u.exec(group)?.[1]
-      if (!id || !isTelegramId(id) || !authors.length || !authors.every(isTelegramId)) return yield* Effect.fail(invalid())
-      grants.set(group, new Set(authors))
-    }
-    if (!grants.size) return yield* Effect.fail(invalid())
-    return grants
-  }) as Effect.Effect<Grants, Error>
 }

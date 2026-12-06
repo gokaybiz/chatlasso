@@ -2,7 +2,7 @@ import { Effect } from "effect"
 import type { ChatDriver } from "../../../core/bot.js"
 import type { ChatChoice, ChatInventory, ChatSelection } from "../../../core/ports/chat-selection.js"
 import { makeChatDriver } from "../../../core/driver.js"
-import { allowedGroups, credentials, humanId, selectionGrants, type Credentials } from "./config.js"
+import { credentials, humanId, selectionGrants, type Credentials } from "./config.js"
 import { privateAuthPrompts } from "./auth.js"
 import { sendReply } from "./delivery.js"
 import { longId, parseTelegram, peerAuthor } from "./messages.js"
@@ -72,6 +72,14 @@ export function makeTelegramDriver(env: NodeJS.ProcessEnv = process.env, supplie
       return { account: `telegram:user:${profile.accountId}`, groupAuthor: { hint: "Enter the authorized numeric sender IDs, separated by commas.", accepts: humanId }, chats: [...chats.values()].sort((a, b) => a.id.localeCompare(b.id)) }
     })
   }))
+  const listenerSession = Effect.gen(function*() {
+    if (!selected || (!selected.groups.size && !selected.directs.size))
+      return yield* Effect.fail(new Error("An explicit list of allowed conversations is required. Run --list-chats."))
+    const auth = yield* credentialsEffect(), profile = yield* loadProfile()
+    if (selected.account !== `telegram:user:${profile.accountId}`)
+      return yield* Effect.fail(new Error("Telegram selection belongs to a different account."))
+    return { auth, profile, grants: selected.groups, directChats: selected.directs }
+  })
   const listChats: Effect.Effect<Chats, Error> = inventory.pipe(Effect.map(value => value.chats.filter(chat => chat.kind === "group").map(({ id, name }) => ({ id, name }))))
 
   return {
@@ -81,21 +89,14 @@ export function makeTelegramDriver(env: NodeJS.ProcessEnv = process.env, supplie
     discoverChats: inventory,
     withSelection: chosen => makeTelegramDriver(env, suppliedServe, createClient, prompts, chosen),
     listenOnly: onConnected => exclusive(Effect.gen(function*() {
-      const auth = yield* credentialsEffect()
-      const profile = yield* loadProfile()
-      if (selected && selected.account !== `telegram:user:${profile.accountId}`) return yield* Effect.fail(new Error("Telegram selection belongs to a different account."))
-      if (selected && !selected.groups.size && !selected.directs.size) return yield* Effect.fail(new Error("An explicit list of allowed conversations is required"))
+      const { auth, profile } = yield* listenerSession
       yield* serve(auth, profile, { ready: id => {
         if (id !== profile.accountId) throw new Error("Telegram account changed after selection.")
         onConnected()
       } })
     })),
     run: (emit, tracked, addressed) => exclusive(Effect.gen(function*() {
-      const auth = yield* credentialsEffect()
-      const profile = yield* loadProfile()
-      if (selected && selected.account !== `telegram:user:${profile.accountId}`) return yield* Effect.fail(new Error("Telegram selection belongs to a different account."))
-      const grants = selected?.groups ?? (yield* allowedGroups(env.TELEGRAM_ALLOWED_GROUPS))
-      const directChats = selected?.directs ?? new Set<string>()
+      const { auth, profile, grants, directChats } = yield* listenerSession
       let archive: TelegramHistory | undefined
       const account = profile.accountId, session = new AbortController()
       const parse = (update: RawUpdate) => archive && parseTelegram(update, account, grants, archive.pseudonymKey, directChats)
@@ -153,6 +154,3 @@ export function makeTelegramDriver(env: NodeJS.ProcessEnv = process.env, supplie
     memoryIdentity: request => current?.memoryIdentity?.(request)
   }
 }
-
-// CHAT_DRIVER_MODULE expects a default ChatDriver. Importing it never reads secrets, loads the SDK or connects.
-export default makeTelegramDriver()
