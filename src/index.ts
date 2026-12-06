@@ -1,22 +1,27 @@
 import { Effect, Predicate } from "effect"
 import { join, resolve } from "node:path"
-import { homedir } from "node:os"
+import { requirePrivateTerminal, inPrivateTerminal } from "./operator/checkbox.js"
+import { configureListeners } from "./operator/configure.js"
+import { driverCatalog, discover } from "./operator/drivers.js"
+import { activeListeners, passiveListeners, prepareListeners } from "./operator/listeners.js"
+import { readPreferences, savePreferences, stateRoot } from "./operator/preferences.js"
 import { pathToFileURL } from "node:url"
 import { makeCodexProvider } from "./adapters/llms/codex.js"
-import { MAX_MESSAGES, runBot, type ChatDriver, type SummaryProvider } from "./core/bot.js"
+import { MAX_MESSAGES, type SummaryProvider } from "./core/bot.js"
 import { readPersona } from "./core/interaction/persona.js"
 import { MAX_RATE_LIMIT, type RateLimitOptions } from "./core/runtime/rate-limit.js"
 
 const help = `ChatLasso — default driver: WhatsApp (Baileys)
   npm start -- --session-info  show the WhatsApp session path and credential-file presence (offline)
-  npm start -- --setup    authenticate the selected messaging account in a private terminal
-  npm start -- --list-chats  show available group names and IDs privately; this does not authorize them
-  npm start               use the saved account (.env is loaded by npm start)
+  npm start -- --setup [whatsapp|telegram|plugin:alias]  link one account in a private terminal
+  npm start -- --list-chats  check drivers and individual groups/DMs; Enter saves your choices privately
+  npm start               run all selected listeners together (.env is loaded by npm start)
   CHAT_LISTEN_ONLY=1 npm start  connect without archiving, summarizing, or posting messages
   npm run demo            exercise a sample feed without credentials
 
-Use CHAT_DRIVER_MODULE or CHAT_PROVIDER_MODULE for a trusted local default export (ChatDriver or SummaryProvider).
-Set WHATSAPP_ALLOWED_CHATS to comma-separated group IDs (@g.us). DMs and unlisted groups are ignored.
+Register optional local drivers with CHAT_DRIVER_PLUGINS='{"alias":"./driver.mjs"}'. CHAT_PROVIDER_MODULE is independent.
+With no saved choices, CHAT_DRIVER_MODULE selects one legacy driver (default WhatsApp); its legacy group allowlist applies. Once saved, private choices replace those defaults, including an empty selection.
+Group access never selects a participant's DM. Selected DMs still require the public @handle or a supported native reply.
 Use WHATSAPP_PAIRING_PHONE during setup for phone-code linking instead of QR (international digits only).
 State: ~/.chat-summarizer/account-default/; override the parent directory with CHAT_SUMMARIZER_STATE_DIR.
 AI_BOT_NAME sets the public handle and is required for active operation. For example, with AI_BOT_NAME=Gokai, use @Gokai catch me up on the last week.
@@ -29,32 +34,6 @@ The only built-in model backend is Codex CLI (gpt-6-luna, medium reasoning by de
 Address the handle alone for help, ask in ordinary language, or reply to a delivered answer to continue that branch.
 A chat summary needs a count, rolling duration or inclusive UTC dates. If asked which messages, use Reply on that prompt or send a new scoped @handle request.
 Counts 1-${MAX_MESSAGES}; UTC units: seconds, minutes, hours, days, weeks, months, years (compact or spaced). Time ranges search up to ${MAX_MESSAGES} eligible messages by default (CHAT_MAX_TIME_MESSAGES may lower this cap).`
-
-function isDriver(value: unknown): value is ChatDriver {
-  return Predicate.isObject(value) && Predicate.isFunction(value.run) && Predicate.isFunction(value.history) &&
-    Predicate.isFunction(value.reply) && (value.setup === undefined || Effect.isEffect(value.setup)) &&
-    (value.listChats === undefined || Effect.isEffect(value.listChats)) &&
-    (value.listenOnly === undefined || Predicate.isFunction(value.listenOnly)) &&
-    (value.formatSummary === undefined || Predicate.isFunction(value.formatSummary)) &&
-    (value.memoryIdentity === undefined || Predicate.isFunction(value.memoryIdentity))
-}
-
-async function selectDriver(mode: "setup" | "start" | "list", botName?: string): Promise<ChatDriver> {
-  const modulePath = process.env.CHAT_DRIVER_MODULE
-  if (modulePath) {
-    const driver: unknown = (await import(pathToFileURL(resolve(modulePath)).href)).default
-    if (!isDriver(driver)) throw new Error("CHAT_DRIVER_MODULE must default-export a ChatDriver with run, history and reply methods.")
-    return driver
-  }
-  if (mode === "start" && process.env.WHATSAPP_ALLOW_ALL === "1") {
-    throw new Error("WHATSAPP_ALLOW_ALL is no longer supported. Configure exact group IDs in WHATSAPP_ALLOWED_CHATS.")
-  }
-  const allowedChats = (process.env.WHATSAPP_ALLOWED_CHATS ?? "").split(",").map(x => x.trim()).filter(Boolean)
-  if (mode !== "start" && !process.stdout.isTTY) throw new Error("Run setup or chat discovery in a private interactive terminal, not a redirected log.")
-  const { makeWhatsAppDriver } = await import("./adapters/msgplatforms/whatsapp/index.js")
-  return makeWhatsAppDriver({ botName, allowedChats, stateDir: process.env.CHAT_SUMMARIZER_STATE_DIR,
-    pairingPhone: process.env.WHATSAPP_PAIRING_PHONE })
-}
 
 function isProvider(value: unknown): value is SummaryProvider {
   return Predicate.isObject(value) && Predicate.isFunction(value.summarize) &&
@@ -105,48 +84,66 @@ export async function main(args = process.argv.slice(2)): Promise<void> {
   }
   if (args.length === 1 && ["--help", "-h", "help"].includes(args[0])) { console.log(help); return }
   const arg = args[0] ?? "start"
-  if (args.length > 1 || !["start", "setup", "--setup", "--list-chats"].includes(arg)) throw new Error("Unknown arguments. See --help.")
-  const mode = arg === "start" ? "start" : arg === "--list-chats" ? "list" : "setup"
-  const active = mode === "start" && process.env.CHAT_LISTEN_ONLY !== "1"
-  if (active) validateModelTransport()
-  const persona = active ? readPersona({ botName: process.env.AI_BOT_NAME, mood: process.env.MOOD }) : {}
-  if (active && !persona.botName) throw new Error("Active routing requires a public bot name (AI_BOT_NAME).")
-  const driver = await selectDriver(mode, persona.botName)
-  if (mode === "list" && !driver.listChats) throw new Error("This driver does not provide chat discovery.")
+  const setup = arg === "setup" || arg === "--setup"
+  if (args.length > (setup ? 2 : 1) || !(setup || arg === "start" || arg === "--list-chats")) throw new Error("Unknown arguments. See --help.")
+  const mode = setup ? "setup" : arg === "--list-chats" ? "list" : "start"
+  const env = process.env, stateDir = env.CHAT_SUMMARIZER_STATE_DIR
+  if (mode === "list") requirePrivateTerminal()
   const stop = new AbortController()
   const onSignal = () => stop.abort()
   process.once("SIGINT", onSignal)
   process.once("SIGTERM", onSignal)
   try {
-    if (mode === "list" && driver.listChats) {
-      const chats = await Effect.runPromise(driver.listChats, { signal: stop.signal })
-      console.log(JSON.stringify(chats, null, 2))
-    } else if (mode === "setup") {
+    if (mode === "setup") {
+      const catalog = driverCatalog(env), entry = catalog.get(args[1] ?? catalog.defaultKey)
+      if (!entry.binding) requirePrivateTerminal()
+      const driver = await entry.load()
       if (!driver.setup) { console.log("This driver does not require interactive setup."); return }
       await Effect.runPromise(driver.setup, { signal: stop.signal })
-      if (!stop.signal.aborted) console.log("Driver setup complete. Configure the authorized chats, then run npm start.")
-    } else {
-      const modeFlag = process.env.CHAT_LISTEN_ONLY ?? "0"
-      if (modeFlag !== "0" && modeFlag !== "1") throw new Error("CHAT_LISTEN_ONLY must be 0 or 1.")
-      if (modeFlag === "1") {
-        if (!driver.listenOnly) throw new Error("This driver does not implement listen-only mode. Nothing started.")
-        await Effect.runPromise(driver.listenOnly(() => console.log("Connected in listen-only mode. No chat archive, model calls, or group posts.")), { signal: stop.signal })
-      } else {
-        const timeLimit = process.env.CHAT_MAX_TIME_MESSAGES
-        const maxMonthMessages = timeLimit === undefined ? undefined : Number(timeLimit)
-        if (timeLimit !== undefined && (!/^\d+$/.test(timeLimit) || !Number.isSafeInteger(maxMonthMessages) || !maxMonthMessages || maxMonthMessages > MAX_MESSAGES)) {
-          throw new Error(`CHAT_MAX_TIME_MESSAGES must be a positive decimal integer no greater than ${MAX_MESSAGES}.`)
-        }
-        const rateLimit = rateLimitOptions()
-        const provider = await selectProvider()
-        if (!provider.planIntent) throw new Error("Active routing requires a provider with planIntent.")
-        const memory = driver.memoryIdentity
-          ? (await import("./adapters/storage/sqlite-memory.js")).makeSqliteMemory(join(resolve(process.env.CHAT_SUMMARIZER_STATE_DIR ?? join(homedir(), ".chat-summarizer")), "memory"))
-          : undefined
-        await Effect.runPromise(runBot(driver, provider, { ...persona, rateLimit, ...(memory ? { memory } : {}), defaultLanguage: process.env.CHAT_DEFAULT_LANGUAGE, maxMonthMessages }), { signal: stop.signal })
-      }
+      if (!stop.signal.aborted) console.log("Driver setup complete. Run --list-chats in a private terminal to authorize conversations.")
+      return
     }
-  } catch (error) { if (!stop.signal.aborted) throw error } finally {
+    const prefs = await readPreferences(stateDir)
+    if (mode === "list") {
+      const catalog = driverCatalog(env)
+      const next = await inPrivateTerminal(stop, t => configureListeners(catalog.entries.map(entry => ({
+        ...entry, discover: () => discover(entry, stop.signal)
+      })), prefs, t))
+      stop.signal.throwIfAborted()
+      await savePreferences(stateDir, next, prefs)
+      console.log("Listener selections saved privately. Restart the listener to apply changes.")
+      return
+    }
+    if (prefs && !prefs.listeners.some(l => l.chats.length)) {
+      console.log("No conversations selected. Nothing started. Use --list-chats to change this."); return
+    }
+    const flag = env.CHAT_LISTEN_ONLY ?? "0"
+    if (flag !== "0" && flag !== "1") throw new Error("CHAT_LISTEN_ONLY must be 0 or 1.")
+    const active = flag === "0"
+    if (active) validateModelTransport()
+    const persona = active ? readPersona({ botName: env.AI_BOT_NAME, mood: env.MOOD }) : {}
+    if (active && !persona.botName) throw new Error("Active routing requires a public bot name (AI_BOT_NAME).")
+    const catalog = driverCatalog(env, persona.botName)
+    if (env.WHATSAPP_ALLOW_ALL === "1" && (prefs ? prefs.listeners.some(l => l.driver === "whatsapp" && l.chats.length) : catalog.defaultKey === "whatsapp"))
+      throw new Error("WHATSAPP_ALLOW_ALL is no longer supported. Configure exact conversations with --list-chats.")
+    const listeners = await prepareListeners(catalog, prefs)
+    if (!active) {
+      await Effect.runPromise(passiveListeners(listeners, e => console.log(`${e.label}: Connected in listen-only mode. No chat archive, model calls, or group posts.`)), { signal: stop.signal })
+      return
+    }
+    const timeLimit = env.CHAT_MAX_TIME_MESSAGES
+    const maxMonthMessages = timeLimit === undefined ? undefined : Number(timeLimit)
+    if (timeLimit !== undefined && (!/^\d+$/.test(timeLimit) || !Number.isSafeInteger(maxMonthMessages) || !maxMonthMessages || maxMonthMessages > MAX_MESSAGES))
+      throw new Error(`CHAT_MAX_TIME_MESSAGES must be a positive decimal integer no greater than ${MAX_MESSAGES}.`)
+    const rateLimit = rateLimitOptions(), provider = await selectProvider()
+    if (!provider.planIntent) throw new Error("Active routing requires a provider with planIntent.")
+    const run = await activeListeners(listeners, provider, { ...persona, rateLimit, defaultLanguage: env.CHAT_DEFAULT_LANGUAGE, maxMonthMessages },
+      join(stateRoot(stateDir), "memory"))
+    await Effect.runPromise(run, { signal: stop.signal })
+  } catch (error) {
+    if (!stop.signal.aborted) throw error
+    if (mode === "list") console.log("Selection cancelled. Nothing saved.")
+  } finally {
     process.off("SIGINT", onSignal)
     process.off("SIGTERM", onSignal)
   }

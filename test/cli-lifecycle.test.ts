@@ -20,8 +20,9 @@ test("one-shot CLI exits after driver cleanup even with a referenced SDK timer",
   await assert.rejects(exec(process.execPath, ["--import", "tsx", "src/index.ts"], {
     env: { ...env, CHAT_LISTEN_ONLY: "1" }, timeout: 15_000
   }), { code: 1, stderr: /does not implement listen-only mode/ })
-  for (const [command, output] of [["--setup", /saved[\s\S]*Driver setup complete/], ["--list-chats", /"id": "one"/]] as const) {
-    const { stdout } = await exec(process.execPath, ["--import", "tsx", "src/index.ts", command], { env, timeout: 15_000, killSignal: "SIGKILL" })
-    assert.match(stdout, output)
-  }
+  const { stdout } = await exec(process.execPath, ["--import", "tsx", "src/index.ts", "--setup"], { env, timeout: 15_000, killSignal: "SIGKILL" })
+  assert.match(stdout, /saved[\s\S]*Driver setup complete/)
+  // Private inventory and selections must never leak to a redirected log, including a custom driver's list.
+  await assert.rejects(exec(process.execPath, ["--import", "tsx", "src/index.ts", "--list-chats"], { env, timeout: 15_000 }),
+    { code: 1, stderr: /private interactive terminal/, stdout: "" })
 })

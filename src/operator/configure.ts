@@ -1,0 +1,77 @@
+import type { ChatChoice, ChatGrant, ChatInventory, ChatSelection } from "../core/ports/chat-selection.js"
+import { cancelled, display, type PrivateTerminal, type Row } from "./checkbox.js"
+import { isExactId, preferences, type ListenerChoice, type Preferences } from "./preferences.js"
+
+export interface SelectableDriver {
+  readonly key: string
+  readonly label: string
+  readonly binding?: string
+  discover(): Promise<ChatInventory>
+}
+
+async function editChats(entry: SelectableDriver, old: ChatSelection | undefined, t: PrivateTerminal): Promise<ChatSelection> {
+  const { chats, account, manualDirect, groupAuthor } = await entry.discover()
+  if ((account !== undefined && !isExactId(account)) || !Array.isArray(chats) || chats.length > 100_000)
+    throw new Error("The driver returned an invalid conversation inventory.")
+  const choices = new Map<string, ChatChoice>()
+  for (const chat of chats) {
+    if (!chat || !isExactId(chat.id) || !["group", "direct"].includes(chat.kind) || typeof chat.name !== "string" || choices.has(chat.id))
+      throw new Error("The driver returned an ambiguous or invalid conversation choice.")
+    choices.set(chat.id, chat)
+  }
+  const known = account === old?.account ? old?.chats ?? [] : []
+  const selected = new Set<string>(), prior = new Map(known.map(g => [g.id, g]))
+  for (const grant of known) {
+    if (!choices.has(grant.id) && grant.kind === "direct" && manualDirect?.accepts(grant.id))
+      choices.set(grant.id, { kind: "direct", id: grant.id, name: "Previously selected exact peer" })
+    if (choices.get(grant.id)?.kind === grant.kind) selected.add(grant.id)
+  }
+  for (;;) {
+    const list = [...choices.values()]
+    const rows: Row[] = list.map(c => ({ label: `[${c.kind === "group" ? "Group" : "DM"}] ${display(c.name).slice(0, 100)}  (${c.id})`, detail: c.id, checked: selected.has(c.id) }))
+    if (manualDirect) rows.push({ label: "+ Add an exact direct conversation…" })
+    const indices = await t.choose(`${entry.label}: allow only these conversations`, rows)
+    selected.clear()
+    for (const i of indices) if (list[i]) selected.add(list[i].id)
+    if (!manualDirect || !indices.includes(list.length)) break
+    const id = await t.input(manualDirect.hint)
+    if (!isExactId(id) || !manualDirect.accepts(id) || (choices.has(id) && choices.get(id)?.kind !== "direct"))
+      throw new Error("Invalid direct conversation ID. Nothing saved.")
+    if (!choices.has(id)) choices.set(id, { kind: "direct", id, name: "Exact peer" })
+    selected.add(id)
+  }
+  const grants: ChatGrant[] = []
+  for (const id of selected) {
+    const c = choices.get(id)!
+    if (c.kind === "group" && groupAuthor) {
+      const was = prior.get(id)
+      const input = await t.input(`${display(c.name).slice(0, 100)} (${id}): ${groupAuthor.hint}`, was?.kind === "group" ? was.authors?.join(",") : "")
+      const authors = input.split(",").map(s => s.trim())
+      if (!authors.every(a => isExactId(a) && groupAuthor.accepts(a)) || new Set(authors).size !== authors.length)
+        throw new Error("An explicit list of distinct authorized sender IDs is required. Nothing saved.")
+      grants.push({ kind: "group", id, authors })
+    } else {
+      // If the driver no longer supports expressing a previous author restriction, never drop it silently.
+      if (c.kind === "group" && prior.get(id)?.authors) throw new Error("The driver no longer supports the saved sender restrictions. Nothing saved.")
+      grants.push({ kind: c.kind, id })
+    }
+  }
+  return { ...(account === undefined ? {} : { account }), chats: grants }
+}
+
+export async function configureListeners(catalog: readonly SelectableDriver[], previous: Preferences | undefined, t: PrivateTerminal): Promise<Preferences> {
+  const old = new Map(previous?.listeners.map(l => [l.driver, l]))
+  const indices = await t.choose("Select listening drivers", catalog.map(d => ({ label: d.label, detail: d.key, checked: old.has(d.key) })))
+  const listeners: ListenerChoice[] = []
+  for (const i of indices) {
+    const entry = catalog[i]
+    const before = old.get(entry.key)
+    listeners.push({ driver: entry.key, ...(entry.binding ? { binding: entry.binding } : {}),
+      ...await editChats(entry, before?.binding === entry.binding ? before : undefined, t) })
+  }
+  const count = listeners.reduce((n, l) => n + l.chats.length, 0)
+  const confirmation = count ? await t.input(`Save ${count} authorized conversation(s) on ${listeners.length} driver(s)? Press Enter to save; Esc cancels. Only select conversations whose participants consent to archiving and model use.`) :
+    await t.input("No conversations will be listened to. Type NONE to save this and disable all listeners.")
+  if (confirmation !== (count ? "" : "NONE")) throw cancelled()
+  return preferences({ version: 1, listeners })
+}

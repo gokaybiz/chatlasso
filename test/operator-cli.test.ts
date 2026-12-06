@@ -1,0 +1,113 @@
+import assert from "node:assert/strict"
+import { execFile, spawn, spawnSync } from "node:child_process"
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
+import { test } from "node:test"
+import { fileURLToPath } from "node:url"
+import { promisify } from "node:util"
+import { Effect } from "effect"
+import type { ChatDriver } from "../src/core/bot.js"
+import { passiveListeners, prepareListeners } from "../src/operator/listeners.js"
+
+const exec = promisify(execFile), loader = import.meta.resolve("tsx"), cli = fileURLToPath(new URL("../src/index.ts", import.meta.url))
+const utilLinux = process.platform === "linux" && String(spawnSync("script", ["--version"]).stdout).includes("util-linux")
+const quoted = (s: string) => "'" + s.replaceAll("'", "'\\''") + "'"
+
+/** Run the actual CLI with a controlling terminal. Send keys only after the corresponding screen appears. */
+function terminal(env: NodeJS.ProcessEnv, cwd: string, steps: readonly (readonly [string, string])[]) {
+  return new Promise<string>((resolve, reject) => {
+    const cmd = [process.execPath, "--import", loader, cli, "--list-chats"].map(quoted).join(" ")
+    const child = spawn("script", ["-qfec", cmd, "/dev/null"], { cwd, env, stdio: ["pipe", "pipe", "pipe"] })
+    let output = "", cursor = 0, index = 0
+    const timeout = setTimeout(() => { child.kill(); reject(new Error("Timed out at private wizard screen " + index)) }, 15_000)
+    child.stdout.on("data", (chunk: Buffer) => {
+      output += chunk.toString()
+      if (index >= steps.length) return
+      const [screen, keys] = steps[index]!, pos = output.indexOf(screen, cursor)
+      if (pos === -1) return
+      cursor = output.length; index++; child.stdin.write(keys)
+    })
+    child.stderr.resume()
+    child.on("error", err => { clearTimeout(timeout); reject(err) })
+    child.on("close", code => {
+      clearTimeout(timeout)
+      if (code !== 0 || index !== steps.length) reject(new Error(`Wizard exit=${code}, screens=${index}/${steps.length}: ${output.slice(-800)}`))
+      else resolve(output)
+    })
+  })
+}
+
+test("actual checkbox CLI: select two plugins, restart both, cancel halfway and explicitly disable all", { skip: !utilLinux }, async t => {
+  const cwd = await mkdtemp(join(tmpdir(), "chat-private-tty-")); t.after(() => rm(cwd, { force: true, recursive: true }))
+  const trace = join(cwd, "trace"), profile = join(cwd, "state", "operator", "listeners.json")
+  const setup = `import { Effect } from ${JSON.stringify(import.meta.resolve("effect"))}; import { appendFileSync } from "node:fs";
+const log=x=>appendFileSync(process.env.TRACE, JSON.stringify(x)+"\\n");`
+  for (const key of ["one", "two"]) await writeFile(join(cwd, key+".mjs"), setup + `
+    const label=${JSON.stringify(key)}, account='sample:'+label, got=new WeakSet(); log(['import',label]);
+    export default { discoverChats:Effect.sync(()=>({account,chats:[{id:'room',kind:'group',name:'Same title'},{id:'dm',kind:'direct',name:'Same title'}]})),
+      run(){throw Error('unbound')}, history(){throw Error('no history')}, reply(){throw Error('unbound')},
+      withSelection(s){ if (s.account!==account) throw Error('wrong account'); return { ...this,
+        run: emit=>Effect.promise(async()=>{
+          log(['starting',label]); const gate=globalThis.concurrentGate??={n:0,...Promise.withResolvers()};
+          if(++gate.n===2)gate.resolve(); await gate.promise;
+          for(const [id,chatId,isDirect] of [['1','room',false],['1','dm',true],['2','outside',false]]){
+            const m=Object.freeze({id,chatId,threadId:chatId,isDirect,fromSelf:false,historical:false,mentionsSelf:false,timestamp:2,speaker:'Peer',text:'@Fixture '+label+' '+chatId});
+            got.add(m); emit(m)
+          }
+        }),
+        reply:(r,text)=>Effect.sync(()=>{ if(!got.has(r))throw Error('foreign receipt'); log(['reply',label,r.chatId,r.id,text])})
+      }}
+    }`)
+  const broken = join(cwd, "disabled.mjs"); await writeFile(broken, `throw Error("unselected plugin was loaded")`)
+  const provider = join(cwd, "provider.mjs")
+  await writeFile(provider, setup + `export default {summarize:()=>Effect.die("unexpected history"),
+    planIntent:u=>Effect.sync(()=>{log(['plan',u]);return {kind:'chat',window:null,text:null}}),
+    answerGeneral:q=>Effect.succeed({status:'answered',answer:'Ok: '+q+'.'})}`)
+  const env = { PATH: process.env.PATH, HOME: cwd, CHAT_SUMMARIZER_STATE_DIR: join(cwd, "state"), TRACE: trace,
+    CHAT_DRIVER_PLUGINS: JSON.stringify({ one: "./one.mjs", two: "./two.mjs", disabled: broken }),
+    CHAT_DRIVER_MODULE: broken, CHAT_MODEL_TRANSPORT: "must-not-initialize", CHAT_PROVIDER_MODULE: "./missing.mjs" }
+  const down = "\x1b[B"
+  const first = await terminal(env, cwd, [["Select listening drivers", down+down+" "+down+" "+"\r"],
+    ["plugin:one: allow", " "+down+" "+"\r"], ["plugin:two: allow", " "+"\r"], ["Press Enter to save", "\r"]])
+  assert.match(first, /\[x\] plugin:one/)
+  const before = await readFile(profile, "utf8")
+  assert.doesNotMatch(before, /Same title|\.mjs|provider/)
+  assert.deepEqual(JSON.parse(before).listeners.map((l: { driver: string; chats: unknown[] }) => [l.driver, l.chats.length]), [["plugin:one",2],["plugin:two",1]])
+  await writeFile(trace, "")
+  const start = () => exec(process.execPath, ["--import",loader,cli], { cwd,
+    env: { ...env, CHAT_MODEL_TRANSPORT: "codex", CHAT_PROVIDER_MODULE: provider, AI_BOT_NAME: "Fixture" }, timeout: 15_000 })
+  await start()
+  const records = (await readFile(trace, "utf8")).trim().split("\n").map(line => JSON.parse(line) as string[])
+  assert.deepEqual(records.filter(x => x[0] === "reply").sort(), [
+    ["reply","one","dm","1","Ok: one dm."], ["reply","one","room","1","Ok: one room."], ["reply","two","room","1","Ok: two room."]])
+  assert.deepEqual(records.filter(x => x[0] === "plan").map(x => x[1]).sort(), ["one dm", "one room", "two room"])
+  const cancelled = await terminal(env, cwd, [["Select listening drivers", "\r"], ["plugin:one: allow", " "+"\r"], ["plugin:two: allow", "\x03"]])
+  assert.match(cancelled, /Nothing saved/)
+  assert.equal(await readFile(profile, "utf8"), before)
+  await terminal(env, cwd, [["Select listening drivers", down+down+" "+down+" "+"\r"], ["Type NONE", "NONE\r"]])
+  assert.deepEqual(JSON.parse(await readFile(profile, "utf8")).listeners, [])
+  await writeFile(trace, "")
+  assert.match((await start()).stdout, /Nothing started/)
+  assert.equal(await readFile(trace, "utf8"), "")
+})
+
+test("missing passive/selection capability, duplicate drivers and fatal disconnect fail closed; siblings finalize", async () => {
+  const base: ChatDriver = { run: () => Effect.void, history: () => Effect.die("unused"), reply: () => Effect.die("unused") }
+  const entry = { key: "plugin:a", label: "A", load: async () => base }
+  const selection = { version: 1 as const, listeners: [{ driver: entry.key, chats: [{ kind: "group" as const, id: "room" }] }] }
+  await assert.rejects(prepareListeners({ defaultKey: entry.key, get: () => entry }, selection), /cannot enforce/)
+  let started = 0, closed = 0
+  let release!: () => void
+  const ready = new Promise<void>(r => { release = r })
+  const passive: ChatDriver = { ...base, listenOnly: cb => Effect.gen(function*() { started++; cb(); release(); yield* Effect.never }).pipe(Effect.ensuring(Effect.sync(() => { closed++ }))) }
+  assert.throws(() => passiveListeners([{ entry, driver: passive }, { entry, driver: base }], () => {}), /Nothing started/)
+  assert.equal(started, 0)
+  const fail: ChatDriver = { ...base, listenOnly: () => Effect.promise(() => ready).pipe(Effect.andThen(Effect.fail(new Error("fixture disconnected")))) }
+  await assert.rejects(Effect.runPromise(passiveListeners([{ entry, driver: passive }, { entry, driver: fail }], () => {})), /fixture disconnected/)
+  assert.equal(started, 1); assert.equal(closed, 1)
+  const selected: ChatDriver = { ...base, withSelection: () => base }
+  const second = { driver: "plugin:b", chats: selection.listeners[0]!.chats }
+  await assert.rejects(prepareListeners({ defaultKey: entry.key, get: key => ({ key, label: key, load: async () => selected }) },
+    { version: 1, listeners: [...selection.listeners, second] }), /same messaging driver/)
+})

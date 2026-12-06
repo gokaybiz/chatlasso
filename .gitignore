@@ -7,3 +7,9 @@ dist/
 !.env.example
 .chat-summarizer/
 account-default/
+telegram-account-default/
+**/operator/listeners.json
+**/operator/.listeners*.tmp
+**/operator/.listeners.lock
+history-*.sqlite*
+memory.sqlite*
