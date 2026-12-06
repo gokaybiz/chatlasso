@@ -47,9 +47,9 @@ A public name and a provider with `planIntent` are required for an active listen
 
 ## Usage limits
 
-Each active listener enforces a rolling ten-minute window. A sender can start **10 model-capable turns** and use **40 provider calls**; the whole listener can start **120 turns** and use **120 calls**. A chat answer normally costs two calls (interpretation and writing). Summary batches, merges, repairs, follow-ups and evidence checks each spend a call, even if they fail. An exhausted budget stops the job; Gokai gives a local retry time rather than queuing it for later or sending a partial answer. Repeated intake denials are coalesced. Bare-handle help is free.
+Each sender can start **20 bot requests per rolling five minutes**. The next request gets a local reply saying when to retry; it never reaches the model. Repeating it during the cooldown does not extend the wait or produce more notices. Each accepted message frees one slot five minutes later. Bare-handle help is free. An accepted summary or answer can finish all its normal steps: there is no shared usage quota, mid-job cutoff or permanent ban.
 
-Change the ceilings with `CHAT_RATE_USER_REQUESTS`, `CHAT_RATE_USER_CALLS` and `CHAT_RATE_TOTAL_CALLS` (integers from 1 to 10000). Library callers can pass `rateLimit: { userRequests, userCalls, totalCalls }` to `runBot`. A verified account/author shares one allowance across groups and threads; all senders without a trusted identity share one fallback allowance. These are **calls, not billed tokens**. A trusted custom provider can do its own work inside a call. Counters live in this listener’s memory: restarts reset them and separate instances do not share them.
+Set `CHAT_RATE_USER_REQUESTS` to a positive integer (up to 10000), or pass `rateLimit: { userRequests }` to `runBot`. A verified sender has the same allowance across rooms and threads; drivers without authenticated identities use one separate anonymous allowance. This limits messages, not exact billed tokens. Each listener keeps its own counters in memory; restarting it resets the cooldowns.
 
 ## How routing works
 

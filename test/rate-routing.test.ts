@@ -32,7 +32,7 @@ test("intake rejects a cross-room sender burst before planning; retries, spoofed
   assert.equal(sent.has("four"),false,"coalesced, not another auto-reply")
 })
 
-test("a summary that exhausts the shared call allowance stops mid-batch with a terminal local notice", async () => {
+test("one accepted request finishes all summary batches and merge; model steps are not charged as new messages", async () => {
   let plans=0, reads=0, writes=0, merges=0
   const sent: string[]=[]
   await Effect.runPromise(runBot({
@@ -41,11 +41,11 @@ test("a summary that exhausts the shared call allowance stops mid-batch with a t
     reply:(_,s,cb)=>Effect.sync(()=>{assert.equal(cb,undefined);sent.push(s)})
   },{
     planIntent:()=>{plans++;return Effect.succeed({kind:"summary",window:"3",text:null})},
-    summarize:()=>{writes++;return Effect.succeed({events:["partial draft"],participants:[],discussions:[]})},
-    merge:()=>{merges++;return no()}
-  },{botName:"Gokai",rateLimit:{totalCalls:2},maxTranscriptChars:230}))
-  assert.deepEqual([plans,reads,writes,merges,sent.length],[1,1,1,0,1])
-  assert.match(sent[0]!,/limit/i);assert.doesNotMatch(sent[0]!,/partial draft/)
+    summarize:()=>{writes++;return Effect.succeed({events:["draft"],participants:[],discussions:[]})},
+    merge:()=>{merges++;return Effect.succeed({events:["Final recap."],participants:[],discussions:[]})}
+  },{botName:"Gokai",rateLimit:{userRequests:1},maxTranscriptChars:230}))
+  assert.deepEqual([plans,reads,writes,merges,sent.length],[1,1,3,1,1])
+  assert.match(sent[0]!,/Final recap/);assert.doesNotMatch(sent[0]!,/draft|limit/i)
 })
 
 test("a rate-limited native scope reply does not read or consume the prompt; another authenticated author may answer it", async () => {
@@ -72,6 +72,6 @@ test("a malformed budget fails before listener subscription", async () => {
   let subscribed=false
   const p: SummaryProvider={summarize:no,planIntent:no}
   await assert.rejects(Effect.runPromise(runBot({run:()=>{subscribed=true;return Effect.void},history:no,reply:no},p,
-    {botName:"Gokai",rateLimit:{userCalls:0}})),/rate limit/i)
+    {botName:"Gokai",rateLimit:{userRequests:0}})),/rate limit/i)
   assert.equal(subscribed,false)
 })

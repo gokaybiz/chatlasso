@@ -22,7 +22,7 @@ State: ~/.chat-summarizer/account-default/; override the parent directory with C
 AI_BOT_NAME is required for active operation. Address the public @handle in an allowed group, e.g. @Gokai catch me up on the last week.
 Fresh chat does not read history. Notes are shared within the current account/group/thread; only their author can remove them.
 The notes database is under CHAT_SUMMARIZER_STATE_DIR/memory/ (default ~/.chat-summarizer/memory/).
-Model-capable turns and provider calls are rate-limited per sender and across this listener. Configure CHAT_RATE_USER_REQUESTS, CHAT_RATE_USER_CALLS and CHAT_RATE_TOTAL_CALLS (defaults: 10, 40, 120 per rolling ten minutes).
+Each sender can start 20 bot requests per rolling five minutes (CHAT_RATE_USER_REQUESTS). The cooldown expires automatically; an accepted job runs to completion.
 MOOD optionally sets the writing voice: diplomatic, friendly, playful, quirky, cynical, direct.
 CHAT_DEFAULT_LANGUAGE selects the fallback (e.g. tr). Chat-grounded replies use the majority language; standalone answers use the question’s language.
 The only built-in model backend is Codex CLI (gpt-6-luna, medium reasoning by default; CODEX_MODEL and CODEX_BIN override it). Its reply-only profile requires codex-cli 0.169.0 and a bundled model that supports medium reasoning; unsupported profiles fail before sending chat data. CHAT_MODEL_TRANSPORT is retained only to reject stale non-codex settings; custom model plugins are selected independently with CHAT_PROVIDER_MODULE.
@@ -75,15 +75,10 @@ function isProvider(value: unknown): value is SummaryProvider {
 }
 
 function rateLimitOptions(): RateLimitOptions {
-  const options: { userRequests?: number; userCalls?: number; totalCalls?: number } = {}
-  const keys = { userRequests: "CHAT_RATE_USER_REQUESTS", userCalls: "CHAT_RATE_USER_CALLS", totalCalls: "CHAT_RATE_TOTAL_CALLS" } as const
-  for (const key of ["userRequests", "userCalls", "totalCalls"] as const) {
-    const raw = process.env[keys[key]]
-    if (raw === undefined) continue
-    if (!/^[1-9]\d*$/u.test(raw) || Number(raw) > MAX_RATE_LIMIT) throw new Error(`${keys[key]} must be a positive decimal integer no greater than ${MAX_RATE_LIMIT}.`)
-    options[key] = Number(raw)
-  }
-  return options
+  const raw = process.env.CHAT_RATE_USER_REQUESTS
+  if (raw === undefined) return {}
+  if (!/^[1-9]\d*$/u.test(raw) || Number(raw) > MAX_RATE_LIMIT) throw new Error(`CHAT_RATE_USER_REQUESTS must be a positive decimal integer no greater than ${MAX_RATE_LIMIT}.`)
+  return { userRequests: Number(raw) }
 }
 
 function validateModelTransport(): void {
