@@ -7,8 +7,9 @@ import { test } from "node:test"
 import { fileURLToPath } from "node:url"
 import { promisify } from "node:util"
 import { Effect } from "effect"
-import type { ChatDriver } from "../src/core/bot.js"
-import { passiveListeners, prepareListeners } from "../src/operator/listeners.js"
+import type { ChatDriver, SummaryProvider } from "../src/core/bot.js"
+import { makeSqliteMemory } from "../src/adapters/storage/sqlite-memory.js"
+import { activeListeners, passiveListeners, prepareListeners } from "../src/operator/listeners.js"
 
 const exec = promisify(execFile), loader = import.meta.resolve("tsx"), cli = fileURLToPath(new URL("../src/index.ts", import.meta.url))
 const utilLinux = process.platform === "linux" && String(spawnSync("script", ["--version"]).stdout).includes("util-linux")
@@ -90,6 +91,36 @@ const log=x=>appendFileSync(process.env.TRACE, JSON.stringify(x)+"\\n");`
   await writeFile(trace, "")
   assert.match((await start()).stdout, /Nothing started/)
   assert.equal(await readFile(trace, "utf8"), "")
+})
+
+test("two plugins with identical account/actor/room IDs keep separate notes and sender limits", async t => {
+  const dir = await mkdtemp(join(tmpdir(), "chat-isolated-notes-")); t.after(() => rm(dir, { recursive: true, force: true }))
+  const plans: string[] = [], replyIds: string[] = []
+  const specs = ["a","b"].map(k => ({ key: "plugin:"+k, binding: k.repeat(64), label: k }))
+  const sources = specs.map(({ label }) => {
+    const d: ChatDriver = {
+      withSelection: () => d,
+      memoryIdentity: () => ({ namespace: "same-account", author: "same-author" }),
+      run: emit => Effect.sync(() => { for (const id of ["1","2"]) emit({ id, chatId: "room", threadId: "room", timestamp: Number(id),
+        text: "@Fixture remember marker "+label+id, speaker: "Same", historical: false, fromSelf: false, isDirect: false, mentionsSelf: false }) }),
+      history: () => Effect.die("unexpected history"),
+      reply: (r, _text) => Effect.sync(() => { replyIds.push(label+r.id) })
+    }
+    return d
+  })
+  const listeners = await prepareListeners({ defaultKey: "", get: key => {
+    const i = specs.findIndex(e => e.key === key); return { ...specs[i]!, load: async () => sources[i]! }
+  } }, { version: 1, listeners: specs.map(e => ({ driver: e.key, binding: e.binding, account: "same-account", chats: [{ kind: "group", id: "room" }] })) })
+  const provider: SummaryProvider = { summarize: () => Effect.die("unexpected summary"), planIntent: q => {
+    plans.push(q); return Effect.succeed({ kind: "remember", window: null, text: q.replace("remember ", "") })
+  } }
+  await Effect.runPromise(await activeListeners(listeners, provider, { botName: "Fixture", rateLimit: { userRequests: 1 } }, dir))
+  assert.deepEqual(plans.sort(), ["remember marker a1","remember marker b1"])
+  assert.deepEqual(replyIds.sort(), ["a1","a2","b1","b2"])
+  for (const { binding, label } of specs) {
+    const notes = await Effect.runPromise(makeSqliteMemory(join(dir,"plugins",binding)).list({ namespace:"same-account",chatId:"room",threadId:"room" }))
+    assert.deepEqual(notes, ["marker "+label+"1"])
+  }
 })
 
 test("missing passive/selection capability, duplicate drivers and fatal disconnect fail closed; siblings finalize", async () => {

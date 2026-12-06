@@ -78,7 +78,13 @@ test("concurrent WhatsApp DM + Telegram DM + plugin: same request ID, separate e
   }
   const program = await activeListeners(listeners, provider, { botName: "Fixture", defaultLanguage: "en" }, join(root, "memory"))
   const done = Effect.runPromise(program, { signal: stop.signal })
-  const until = event => Promise.race([event, done.then(() => { throw Error("listeners ended unexpectedly") })])
+  const until = async event => {
+    let timer
+    try {
+      return await Promise.race([event, done.then(() => { throw Error("listeners ended unexpectedly") }),
+        new Promise((_, reject) => { timer = setTimeout(() => reject(Error(`Fixture timed out after ${plans.length} plans, ${transcripts.length} reads, ${sent.length} sends`)), 4000) })])
+    } finally { clearTimeout(timer) }
+  }
   const utterance = "@Fixture recap", markers = ["The kettle arrived.", "The lantern arrived.", "The hammock arrived."]
   try {
     await until(Promise.all(ready.map(r => r.promise)))

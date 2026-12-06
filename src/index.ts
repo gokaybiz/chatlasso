@@ -110,6 +110,9 @@ export async function main(args = process.argv.slice(2)): Promise<void> {
         ...entry, discover: () => discover(entry, stop.signal)
       })), prefs, t))
       stop.signal.throwIfAborted()
+      // Bind (without running) the chosen drivers before replacing the old permissions.
+      await prepareListeners(catalog, next)
+      stop.signal.throwIfAborted()
       await savePreferences(stateDir, next, prefs)
       console.log("Listener selections saved privately. Restart the listener to apply changes.")
       return
