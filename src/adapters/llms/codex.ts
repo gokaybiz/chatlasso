@@ -1,6 +1,7 @@
 import { Effect, Schema } from "effect"
 import { spawn } from "node:child_process"
-import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises"
+import { constants } from "node:fs"
+import { mkdir, mkdtemp, open, rm, writeFile } from "node:fs/promises"
 import { homedir, tmpdir } from "node:os"
 import { join } from "node:path"
 import type { SummaryProvider } from "../../core/bot.js"
@@ -103,6 +104,24 @@ const preflight = Effect.fnUntraced(function*(executable: string, model: string,
   yield* Effect.tryPromise(() => writeFile(join(dir, "model-catalog.json"), restricted, { mode: 0o600 }))
 })
 
+/** Accept only a bounded regular output from this private invocation, through one descriptor. */
+async function readResult(dir: string) {
+  const file = await open(join(dir, "result.json"), constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0))
+  try {
+    const s = await file.stat(), uid = process.getuid?.()
+    if (!s.isFile() || s.nlink !== 1 || (uid !== undefined && s.uid !== uid) || s.size > MAX_OUTPUT_BYTES) throw new Error("Invalid output file")
+    const bytes = Buffer.alloc(s.size + 1)
+    let used = 0
+    while (used < bytes.length) {
+      const { bytesRead } = await file.read(bytes, used, bytes.length - used)
+      if (!bytesRead) break
+      used += bytesRead
+    }
+    if (used !== s.size) throw new Error("Output changed during read")
+    return bytes.toString("utf8", 0, used)
+  } finally { await file.close() }
+}
+
 const generateText = (options: CodexOptions) => Effect.fn("Codex.generateText")(function*(request: Omit<ModelRequest, "operation">) {
   if (request.input.length > (options.maxInputChars ?? DEFAULT_INPUT_CHARS)) return yield* Effect.fail(new Error("Transcript exceeds safe limit"))
   return yield* Effect.acquireUseRelease(
@@ -116,11 +135,7 @@ const generateText = (options: CodexOptions) => Effect.fn("Codex.generateText")(
       yield* Effect.tryPromise(() => writeFile(join(dir, "instructions.txt"), request.instructions, { mode: 0o600 }))
       yield* runCli(executable, argsFor(dir, model), dir, deadline, request.input)
       return yield* Effect.tryPromise({
-        try: async () => {
-          const result = join(dir, "result.json")
-          if ((await stat(result)).size > MAX_OUTPUT_BYTES) throw new Error("Output too large")
-          return readFile(result, "utf8")
-        }, catch: () => new Error("Codex did not return a valid model response")
+        try: () => readResult(dir), catch: () => new Error("Codex did not return a valid model response")
       })
     }),
     (dir) => Effect.tryPromise(() => rm(dir, { recursive: true, force: true }))

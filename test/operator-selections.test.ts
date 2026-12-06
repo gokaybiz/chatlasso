@@ -59,6 +59,20 @@ test("checkboxes save exact choices and separate sender grants; changed account 
   assert.deepEqual(await readdir(join(dir, "operator")), ["listeners.json"])
 })
 
+test("account-wide wildcard is one explicit verified choice; narrowing and account changes never inherit it", async () => {
+  const who = (account:string) => entry("telegram",{account, allChats:true, chats:[group]})
+  const picked = await configureListeners([who("user:1")],undefined,keyboard([[0],[1]],["ALL",""]))
+  assert.deepEqual(picked.listeners[0]?.chats,[{kind:"all",id:"*"}])
+  for(const payload of [{chats:[{kind:"all",id:"*"}]}, {account:"user:1",chats:[{kind:"all",id:"*"},group]}, {account:"user:1",chats:[{kind:"all",id:"*",authors:["actor"]}]}])
+    assert.throws(()=>preferences({version:1,listeners:[{driver:"plugin:unit",...payload}]}))
+  await assert.rejects(configureListeners([who("user:1")],picked,keyboard([[0],[0,1]],[])),/either/)
+  await assert.rejects(configureListeners([who("user:1")],picked,keyboard([[0],[1]],[""])),/cancelled/)
+  const narrow = await configureListeners([who("user:2")],picked,keyboard([[0],[0]],[""],(rows,title)=>{
+    if (title.startsWith("telegram:")) assert.equal(rows.at(-1)?.checked,false)
+  }))
+  assert.deepEqual(narrow.listeners[0],{driver:"telegram",account:"user:2",chats:[{kind:"group",id:"room"}]})
+})
+
 test("invalid/corrupt, linked or nonprivate preferences never become fallback; failed writes keep current grants", async t => {
   const root = await temp(t), dir = join(root, "operator"), file = join(dir, "listeners.json")
   assert.equal(await readPreferences(root), undefined)
@@ -89,9 +103,8 @@ test("strict settings, manual peers, duplicate displays and control characters",
   await assert.rejects(configureListeners([entry("whatsapp", { account: "a", chats: [], manualDirect })], undefined,
     keyboard([[0], [0]], ["*@lid"])), /Invalid direct/)
   await assert.rejects(configureListeners([entry("plugin:x", { chats: [group, group] })], undefined, keyboard([[0]], [])), /ambiguous/)
-  const { get, defaultKey } = driverCatalog({ CHAT_DRIVER_PLUGINS: '{"aux":"./not-installed-example.mjs"}', CHAT_DRIVER_MODULE: "./not-installed-example.mjs" })
-  assert.equal(defaultKey, "plugin:aux")
-  assert.match(get(defaultKey).binding!, /^[a-f0-9]{64}$/u)
+  const { get } = driverCatalog({ CHAT_DRIVER_PLUGINS: '{"aux":"./not-installed-example.mjs"}', CHAT_DRIVER_MODULE: "./not-installed-example.mjs" })
+  assert.match(get("plugin:aux").binding!, /^[a-f0-9]{64}$/u)
   assert.throws(() => get("../unknown"), /not registered/)
   assert.throws(() => driverCatalog({ CHAT_DRIVER_PLUGINS: '{"a":"./same","b":"./same"}' }), /Duplicate/)
 })

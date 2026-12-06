@@ -2,7 +2,7 @@
   "name": "chat-lasso",
   "version": "0.1.0",
   "private": true,
-  "description": "A group-chat assistant with interchangeable messaging drivers and language model providers.",
+  "description": "A messaging assistant for selected conversations, with independent platform drivers and language model providers.",
   "files": ["dist", ".env.example"],
   "type": "module",
   "engines": { "node": ">=24" },

@@ -1,6 +1,6 @@
 import { createHmac } from "node:crypto"
 import type { UnifiedData } from "../../../core/message.js"
-import { humanId, isTelegramId, type Grants, type GroupId } from "./config.js"
+import { humanId, isTelegramId, type Authors, type Grants, type GroupId } from "./config.js"
 import type { NativeMessage, Peer, RawUpdate, ReplyHeader } from "./native.js"
 
 export function longId(value: unknown): string | undefined {
@@ -45,17 +45,18 @@ export const peerAuthor = (m: NativeMessage) => authorId(m) ?? (!m.fromId ? user
 export const speakerKey = (secret: Uint8Array, account: string, chat: string, author: string) =>
   createHmac("sha256", secret).update(JSON.stringify([account, chat, author])).digest("hex")
 
-export function parseTelegram(update: RawUpdate, account: string, grants: Grants, secret: Uint8Array, directChats: ReadonlySet<string> = new Set()): UnifiedData | undefined {
+export function parseTelegram(update: RawUpdate, account: string, grants: Grants, secret: Uint8Array, directChats: Authors = new Set()): UnifiedData | undefined {
   if (!(update.className === "UpdateNewMessage" || update.className === "UpdateNewChannelMessage") || update.missed !== false) return
   const m = update.message
-  if (m?.className !== "Message" || m.out || m.post || m.fwdFrom || m.viaBotId || m.noforwards || m.ttlPeriod || m.editDate || m.fromScheduled ||
+  if (m?.className !== "Message" || m.out || m.post || m.fwdFrom || m.viaBotId || m.noforwards || m.chat?.noforwards || m.ttlPeriod || m.editDate || m.fromScheduled ||
       !messageId(m.id) || !Number.isSafeInteger(m.date) || m.date < 0 || !Number.isSafeInteger(m.date * 1000)) return
   const chat = groupId(m.peerId), author = authorId(m)
   if (!chat) {
     const peer = m.peerId?.className === "PeerUser" ? longId(m.peerId.userId) : undefined
-    if (!peer || !humanId(peer) || !directChats.has(`user:${peer}`) || peer === account) return
+    if (!peer || !humanId(peer) || (directChats !== "*" && !directChats.has(`user:${peer}`)) || peer === account) return
     const from = m.fromId?.className === "PeerUser" ? longId(m.fromId.userId) : undefined
     if (m.fromId && from !== peer) return
+    if (directChats === "*" && !m.chat && !m.sender) return // no exact human grant to rely on
     if (m.chat && (m.chat.className !== "User" || longId(m.chat.id) !== peer || m.chat.bot || m.chat.deleted || m.chat.self || m.chat.support)) return
     if (m.sender && (m.sender.className !== "User" || longId(m.sender.id) !== peer || m.sender.bot || m.sender.deleted || m.sender.self || m.sender.support)) return
     const thread = directThreadOf(`user:${peer}`, m.id, m.replyTo)
@@ -66,7 +67,8 @@ export function parseTelegram(update: RawUpdate, account: string, grants: Grants
       speakerName: name || null, speaker: name || "👤", speakerKey: key, senderHash: key.slice(0, 8), text: m.message,
       historical: false, fromSelf: false, isDirect: true, mentionsSelf: false }
   }
-  if (!author || !humanId(author) || author === account || !grants.get(chat)?.has(author) || m.chat?.left || m.chat?.deactivated || m.chat?.migratedTo) return
+  if (!author || !humanId(author) || author === account || (grants !== "*" && !grants.get(chat)?.has(author)) || m.chat?.left || m.chat?.deactivated || m.chat?.migratedTo) return
+  if (grants === "*" && (!m.chat || !m.sender)) return
   if (m.chat && m.peerId?.className === "PeerChat" && (m.chat.className !== "Chat" || longId(m.chat.id) !== longId(m.peerId.chatId))) return
   if (m.peerId?.className === "PeerChannel" && (m.chat?.className !== "Channel" || m.chat.megagroup !== true || m.chat.broadcast ||
       longId(m.chat.id) !== longId(m.peerId.channelId))) return

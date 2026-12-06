@@ -19,11 +19,11 @@ test("routing depends on normalized data, not the native event format", () => {
     ["Another message for the group."]
   ]
   for (const historical of [false, true]) {
-    const parse = makeWhatsAppParser({ id: "1111@s.whatsapp.net" }, historical)
+    const parse = makeWhatsAppParser({ id: "1111@s.whatsapp.net", lid: "9999@lid" }, historical)
     for (const [body, kind, utterance] of cases) {
       // The WhatsApp envelope also includes an authenticated account mention. It may be stripped,
       // but it must neither authorize the unaddressed cases nor change the text sent to planning.
-      const wa = parse({ key: { remoteJid: "12345@g.us", id: "m", fromMe: false, participant: "2222@s.whatsapp.net" },
+      const wa = parse({ key: { remoteJid: "12345@g.us", id: "m", fromMe: false, participant: "2222@lid", participantAlt: "2222@s.whatsapp.net" },
         messageTimestamp: 1, message: { extendedTextMessage: { text: "@1111 " + body, contextInfo: { mentionedJid: ["1111@s.whatsapp.net"] } } } })
       const synthetic = parseFixture({ body, replayed: historical })
       assert.ok(wa && synthetic)

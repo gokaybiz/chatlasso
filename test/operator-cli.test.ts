@@ -7,7 +7,7 @@ import { test } from "node:test"
 import { fileURLToPath } from "node:url"
 import { promisify } from "node:util"
 import { Effect } from "effect"
-import type { ChatDriver, SummaryProvider } from "../src/core/bot.js"
+import type { ChatDriver, ChatMessage, SummaryProvider } from "../src/core/bot.js"
 import { makeSqliteMemory } from "../src/adapters/storage/sqlite-memory.js"
 import { activeListeners, passiveListeners, prepareListeners } from "../src/operator/listeners.js"
 
@@ -124,7 +124,7 @@ test("two plugins with identical account/actor/room IDs keep separate notes and 
     }
     return d
   })
-  const listeners = await prepareListeners({ defaultKey: "", get: key => {
+  const listeners = await prepareListeners({ get: key => {
     const i = specs.findIndex(e => e.key === key); return { ...specs[i]!, load: async () => sources[i]! }
   } }, { version: 1, listeners: specs.map(e => ({ driver: e.key, binding: e.binding, account: "same-account", chats: [{ kind: "group", id: "room" }] })) })
   const provider: SummaryProvider = { summarize: () => Effect.die("unexpected summary"), planIntent: q => {
@@ -139,11 +139,34 @@ test("two plugins with identical account/actor/room IDs keep separate notes and 
   }
 })
 
+test("a wildcard plugin still needs concrete peer/thread receipts; an unmentioned DM is independent, a group is not", async t => {
+  const root=await mkdtemp(join(tmpdir(),"plugin-all-fixture-"));t.after(()=>rm(root,{recursive:true,force:true}))
+  const direct:ChatMessage={id:"1",chatId:"peer-a",threadId:"peer-a",isDirect:true,fromSelf:false,historical:false,mentionsSelf:false,
+    speaker:"Peer",timestamp:100,text:"hello"}
+  const group={...direct,isDirect:false,chatId:"room-a",threadId:"topic",id:"2"}, calls:string[]=[]
+  const plugin:ChatDriver={
+    withSelection:s=>{assert.equal(s.account,"test-account"); return plugin},
+    run:emit=>Effect.sync(()=>[direct,group,{...group,id:"3",text:"@Fixture hello"},
+      {...direct,id:"4",chatId:"*",threadId:"*"},{...direct,id:"5",threadId:"other"}].forEach(emit)),
+    history:()=>Effect.die("unexpected history"),
+    reply:(r)=>Effect.sync(()=>{calls.push(r.chatId+":"+r.id)})
+  }
+  const get=(key:string)=>({key,label:key,binding:"c".repeat(64),load:async()=>plugin})
+  const [listener]=await prepareListeners({get},{version:1,listeners:[{driver:"plugin:unit",binding:"c".repeat(64),
+    account:"test-account",chats:[{kind:"all",id:"*"}]}]})
+  await Effect.runPromise(await activeListeners([listener!],{planIntent:()=>Effect.succeed({kind:"help",text:null,window:null}),
+    summarize:()=>Effect.die("unexpected summary")},{botName:"Fixture"},root))
+  assert.deepEqual(calls.sort(),["peer-a:1","room-a:3"])
+  await assert.rejects(Effect.runPromise(listener!.driver.reply({...direct},"not a receipt")),/outside the selected/)
+  Object.assign(direct,{chatId:"peer-b",threadId:"peer-b"})
+  await assert.rejects(Effect.runPromise(listener!.driver.reply(direct,"changed peer")),/outside the selected/)
+})
+
 test("missing passive/selection capability, duplicate drivers and fatal disconnect fail closed; siblings finalize", async () => {
   const base: ChatDriver = { run: () => Effect.void, history: () => Effect.die("unused"), reply: () => Effect.die("unused") }
   const entry = { key: "plugin:a", label: "A", load: async () => base }
   const selection = { version: 1 as const, listeners: [{ driver: entry.key, chats: [{ kind: "group" as const, id: "room" }] }] }
-  await assert.rejects(prepareListeners({ defaultKey: entry.key, get: () => entry }, selection), /cannot enforce/)
+  await assert.rejects(prepareListeners({ get: () => entry }, selection), /cannot enforce/)
   let started = 0, closed = 0
   let release!: () => void
   const ready = new Promise<void>(r => { release = r })
@@ -155,6 +178,6 @@ test("missing passive/selection capability, duplicate drivers and fatal disconne
   assert.equal(started, 1); assert.equal(closed, 1)
   const selected: ChatDriver = { ...base, withSelection: () => base }
   const second = { driver: "plugin:b", chats: selection.listeners[0]!.chats }
-  await assert.rejects(prepareListeners({ defaultKey: entry.key, get: key => ({ key, label: key, load: async () => selected }) },
+  await assert.rejects(prepareListeners({ get: key => ({ key, label: key, load: async () => selected }) },
     { version: 1, listeners: [...selection.listeners, second] }), /same messaging driver/)
 })

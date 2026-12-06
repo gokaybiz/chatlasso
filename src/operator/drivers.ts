@@ -20,7 +20,8 @@ export function isDriver(value: unknown): value is ChatDriver {
     (value.withSelection === undefined || Predicate.isFunction(value.withSelection)) &&
     (value.listenOnly === undefined || Predicate.isFunction(value.listenOnly)) &&
     (value.formatSummary === undefined || Predicate.isFunction(value.formatSummary)) &&
-    (value.memoryIdentity === undefined || Predicate.isFunction(value.memoryIdentity))
+    (value.memoryIdentity === undefined || Predicate.isFunction(value.memoryIdentity)) &&
+    (value.recordDirectOriginal === undefined || Predicate.isFunction(value.recordDirectOriginal))
 }
 const PluginMap = Schema.Record(Schema.String, Schema.String)
 const pathKey = (file: string) => {
@@ -31,14 +32,14 @@ const digest = (s: string) => createHash("sha256").update(s).digest("hex")
 
 /** Only trusted launch configuration supplies code paths. The private selections contain keys, never imports. */
 export function driverCatalog(env: NodeJS.ProcessEnv, botName?: string) {
-  const entries = new Map<string, DriverEntry>(), paths = new Map<string, string>()
+  const entries = new Map<string, DriverEntry>(), paths = new Set<string>()
   function add(key: string, label: string, factory: () => Promise<ChatDriver>, binding?: string) {
     let loaded: Promise<ChatDriver> | undefined
     entries.set(key, { key, label, binding, load: () => loaded ??= factory() })
   }
   add("whatsapp", "WhatsApp", async () => {
     const { makeWhatsAppDriver } = await import("../adapters/msgplatforms/whatsapp/index.js")
-    return makeWhatsAppDriver({ botName, allowedChats: (env.WHATSAPP_ALLOWED_CHATS ?? "").split(",").map(s => s.trim()).filter(Boolean),
+    return makeWhatsAppDriver({ botName,
       stateDir: env.CHAT_SUMMARIZER_STATE_DIR, pairingPhone: env.WHATSAPP_PAIRING_PHONE })
   })
   add("telegram", "Telegram", async () => {
@@ -46,13 +47,13 @@ export function driverCatalog(env: NodeJS.ProcessEnv, botName?: string) {
     return makeTelegramDriver(env)
   })
   for (const key of entries.keys()) for (const [dir, ext] of [["dist", "js"], ["src", "ts"]]) {
-    paths.set(pathKey(fileURLToPath(new URL(`../../${dir}/adapters/msgplatforms/${key}/index.${ext}`, import.meta.url))), key)
+    paths.add(pathKey(fileURLToPath(new URL(`../../${dir}/adapters/msgplatforms/${key}/index.${ext}`, import.meta.url))))
   }
   function register(alias: string, file: string) {
     if (!pluginAlias(alias) || !file.trim() || file.includes("\0")) throw new Error("Invalid local messaging plugin registration.")
     const path = pathKey(file), key = "plugin:" + alias
     if (paths.has(path) || entries.has(key)) throw new Error("Duplicate messaging driver registration; use one name per module.")
-    paths.set(path, key)
+    paths.add(path)
     add(key, key, async () => {
       let value: unknown
       try { value = (await import(pathToFileURL(path).href)).default }
@@ -60,7 +61,6 @@ export function driverCatalog(env: NodeJS.ProcessEnv, botName?: string) {
       if (!isDriver(value)) throw new Error("A messaging module must default-export a ChatDriver with run, history and reply methods.")
       return value
     }, digest(path))
-    return key
   }
   if (env.CHAT_DRIVER_PLUGINS !== undefined) {
     let plugins: Record<string, string>
@@ -70,14 +70,12 @@ export function driverCatalog(env: NodeJS.ProcessEnv, botName?: string) {
     } catch { throw new Error("CHAT_DRIVER_PLUGINS must be a JSON object of aliases to trusted local module paths.") }
     for (const [key, file] of Object.entries(plugins)) register(key, file)
   }
-  const legacy = env.CHAT_DRIVER_MODULE
-  const defaultKey = legacy ? paths.get(pathKey(legacy)) ?? register("local-" + digest(pathKey(legacy)).slice(0, 16), legacy) : "whatsapp"
   function get(key: string) {
     const entry = entries.get(key)
     if (!entry) throw new Error("A selected driver is not registered. Restore its registration or run --list-chats. Nothing started.")
     return entry
   }
-  return { entries: [...entries.values()], get, defaultKey }
+  return { entries: [...entries.values()], get }
 }
 
 export async function discover(entry: DriverEntry, signal: AbortSignal): Promise<ChatInventory> {

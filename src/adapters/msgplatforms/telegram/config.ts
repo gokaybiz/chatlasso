@@ -1,9 +1,10 @@
 /** Exact Telegram peer types avoid collisions between a basic group and a channel with the same numeric ID. */
 import { Effect, Schema } from "effect"
-import type { ChatSelection } from "../../../core/ports/chat-selection.js"
+import { allConversations, type ChatSelection } from "../../../core/ports/chat-selection.js"
 
 export type GroupId = `chat:${string}` | `supergroup:${string}`
-export type Grants = ReadonlyMap<string, ReadonlySet<string>>
+export type Grants = ReadonlyMap<string, ReadonlySet<string>> | "*"
+export type Authors = ReadonlySet<string> | "*"
 export interface Credentials {
   readonly apiId: number
   readonly apiHash: string
@@ -19,6 +20,7 @@ export function selectionGrants(selection: ChatSelection) {
   const account = selection.account, groups = new Map<string, ReadonlySet<string>>(), directs = new Set<string>()
   const invalid = () => new Error("Telegram selection contains an invalid chat or sender grant.")
   if (typeof account !== "string" || !account.startsWith("telegram:user:") || !humanId(account.slice(14)) || !Array.isArray(selection.chats)) throw invalid()
+  if (allConversations(selection.chats)) return { account, groups: "*" as const, directs: "*" as const }
   for (const grant of selection.chats) {
     if (!grant || typeof grant.id !== "string" || groups.has(grant.id) || directs.has(grant.id)) throw invalid()
     const { id, kind, authors } = grant

@@ -41,12 +41,15 @@ export interface ChatDriver {
   withSelection?(selection: ChatSelection): ChatDriver
   /** Optional passive session: no archive, model, or chat sends. Notify once connected. */
   listenOnly?(onConnected: () => void): Effect.Effect<void, Error>
-  /** Emit only authorized group messages. Drivers may use isNameAddress on the original text
+  /** Emit only authorized conversation messages. Drivers may use isNameAddress on the original text
    * to exclude bot interactions before history limits. It does not authenticate a mention or a sender. */
   run(onMessage: (message: ChatMessage) => void, isTrackedReply?: (chatId: string, threadId: string, nativeParentId: string) => boolean, isNameAddress?: (text: string) => boolean): Effect.Effect<void, Error>
   history(request: ChatMessage, query: HistoryQuery): Effect.Effect<HistoryPage, Error>
   /** Native drivers may publish the actual outgoing ID once reserved. The continuation is usable only if delivery succeeds. */
   reply(request: ChatMessage, text: string, onNativeId?: (outgoingId: string) => void): Effect.Effect<void, Error>
+  /** Confirm a plain 1:1 turn is conversation, not an instruction to save/read/erase notes or history.
+   * Adapters defer its evidence body until this authenticated receipt is confirmed. */
+  recordDirectOriginal?(request: ChatMessage): Effect.Effect<void, Error>
   /** Optional account namespace and author for this admitted live request; never inferred from a label. */
   memoryIdentity?(request: ChatMessage): MemoryIdentity | undefined
   /** Optional synchronous presentation hook; default delivery is readable plain text. */
@@ -84,7 +87,7 @@ export interface SummaryProvider {
   pickMemories?(input: MemoryQuery, language?: LanguageContext): Effect.Effect<readonly number[], Error>
 }
 export interface BotOptions extends BotPersona {
-  /** Exact, separately opted-in direct chat IDs for this driver. Omitted means no private chats. */
+  /** Authorized direct peer IDs, or the sole entry "*" for an explicitly account-wide listener. Omitted means none. */
   readonly allowedDirectChats?: readonly string[]
   /** Soft per-sender message limit per rolling five minutes; accepted jobs run to completion. */
   readonly rateLimit?: RateLimitOptions

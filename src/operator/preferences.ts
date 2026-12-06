@@ -4,8 +4,9 @@ import { lstat, mkdir, open, rename, unlink } from "node:fs/promises"
 import { join } from "node:path"
 import { stateRoot } from "../adapters/storage/profile-paths.js"
 import { Schema } from "effect"
+import { allConversations } from "../core/ports/chat-selection.js"
 
-const Grant = Schema.Struct({ kind: Schema.Literals(["group", "direct"]), id: Schema.String, authors: Schema.optionalKey(Schema.Array(Schema.String)) })
+const Grant = Schema.Struct({ kind: Schema.Literals(["group", "direct", "all"]), id: Schema.String, authors: Schema.optionalKey(Schema.Array(Schema.String)) })
 const Listener = Schema.Struct({ driver: Schema.String, binding: Schema.optionalKey(Schema.String), account: Schema.optionalKey(Schema.String), chats: Schema.Array(Grant) })
 const Settings = Schema.Struct({ version: Schema.Literal(1), listeners: Schema.Array(Listener) })
 export type Preferences = typeof Settings.Type
@@ -27,8 +28,9 @@ export function preferences(value: unknown): Preferences {
     for (const { driver, binding, account, chats } of p.listeners) {
       if (!(driver === "whatsapp" || driver === "telegram" || (driver.startsWith("plugin:") && pluginAlias(driver.slice(7)))) ||
           (binding !== undefined && (!driver.startsWith("plugin:") || !/^[a-f0-9]{64}$/u.test(binding))) || ((driver === "whatsapp" || driver === "telegram") && account === undefined) || (account !== undefined && !isExactId(account)) || chats.length > 4096 || !unique(chats.map(c => c.id))) throw error()
+      if (allConversations(chats) && account !== undefined) continue
       for (const { kind, id, authors } of chats) {
-        if (!isExactId(id) || (authors !== undefined &&
+        if (kind === "all" || !isExactId(id) || (authors !== undefined &&
             (kind !== "group" || !authors.length || authors.length > 4096 || !unique(authors) || !authors.every(isExactId)))) throw error()
       }
     }

@@ -37,7 +37,8 @@ async function project(file: string, publicName: string) {
   let group: string | undefined, selfExcluded = 0, unreadablePeer = 0, interactions = 0
   const seen = new Set<string>()
   const rows: { time: number; interaction: boolean }[] = []
-  const parse = makeWhatsAppParser({ id: "offline@invalid" }, true)
+  // Synthetic replay-only identity: never read or infer a real account from the capture.
+  const parse = makeWhatsAppParser({ id: "9000@s.whatsapp.net", lid: "9000@lid" }, true)
   for (const line of lines) {
     const native = decode(line), key = native.key
     const chat = key?.remoteJid, id = key?.id

@@ -8,7 +8,7 @@ export interface Peer { readonly className: string; readonly userId?: unknown; r
 export interface Entity {
   readonly className: string; readonly id?: unknown; readonly bot?: boolean; readonly deleted?: boolean; readonly megagroup?: boolean; readonly broadcast?: boolean
   readonly firstName?: string; readonly lastName?: string; readonly title?: string; readonly left?: boolean; readonly deactivated?: boolean
-  readonly self?: boolean; readonly support?: boolean; readonly migratedTo?: unknown; readonly forum?: boolean
+  readonly self?: boolean; readonly support?: boolean; readonly migratedTo?: unknown; readonly forum?: boolean; readonly noforwards?: boolean
 }
 export interface Dialog { readonly entity?: Entity; readonly isGroup?: boolean }
 export interface ReplyHeader {
@@ -37,7 +37,7 @@ export interface TelegramClient {
   getMe(): Promise<Entity>
   iterDialogs(params: { ignoreMigrated: true }): AsyncIterable<Dialog>
   getInputEntity(entity: Peer | bigint): Promise<Peer>
-  iterMessages(entity: Peer, params: { limit: number; offsetId: number; offsetDate?: number; fromUser: Peer; topMsgId?: number }): AsyncIterable<NativeMessage>
+  iterMessages(entity: Peer, params: { limit: number; offsetId: number; offsetDate?: number; fromUser?: Peer; topMsgId?: number }): AsyncIterable<NativeMessage>
   readonly session: { save(): string }
   readonly sendMessage: Send
   destroy(): Promise<void>
@@ -49,7 +49,8 @@ export interface TelegramClient {
 /** The transport binds each page reader to one verified connection and one actual incoming peer/topic. */
 export interface HistoryReader {
   readonly lifetime: AbortSignal
-  page(author: string, offsetId: number, limit: number, until: number | undefined, signal: AbortSignal): Promise<readonly NativeMessage[]>
+  verify(): Promise<void>
+  page(author: string | undefined, offsetId: number, limit: number, until: number | undefined, signal: AbortSignal): Promise<readonly NativeMessage[]>
 }
 export interface Handlers {
   readonly ready: (account: string) => void

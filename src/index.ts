@@ -11,21 +11,21 @@ import { MAX_MESSAGES, type SummaryProvider } from "./core/bot.js"
 import { readPersona } from "./core/interaction/persona.js"
 import { MAX_RATE_LIMIT, type RateLimitOptions } from "./core/runtime/rate-limit.js"
 
-const help = `ChatLasso — default driver: WhatsApp (Baileys)
+const help = `ChatLasso — messaging assistant for selected conversations
   npm start -- --session-info  show the WhatsApp session path and credential-file presence (offline)
-  npm start -- --setup [whatsapp|telegram|plugin:alias]  link one account in a private terminal
+  npm start -- --setup <whatsapp|telegram|plugin:alias>  link one account in a private terminal
   npm start -- --list-chats  check drivers and individual groups/DMs; Enter saves your choices privately
   npm start               run all selected listeners together (.env is loaded by npm start)
   CHAT_LISTEN_ONLY=1 npm start  connect without archiving, summarizing, or posting messages
   npm run demo            exercise a sample feed without credentials
 
 Register optional local drivers with CHAT_DRIVER_PLUGINS='{"alias":"./driver.mjs"}'. CHAT_PROVIDER_MODULE is independent.
-With no saved choices, CHAT_DRIVER_MODULE selects one legacy driver (default WhatsApp); its legacy group allowlist applies. Once saved, private choices replace those defaults, including an empty selection.
-Group access never selects a participant's DM. Selected DMs still require the public @handle or a supported native reply.
+Only the private selection starts listeners. No selection means no listener. Choose individual conversations or type ALL to authorize current and future eligible chats and senders on one verified account.
+Allowed 1:1 messages need no @handle. Groups still require a visible @handle or a delivered native reply.
 Use WHATSAPP_PAIRING_PHONE during setup for phone-code linking instead of QR (international digits only).
-State: ~/.chat-summarizer/{whatsapp,telegram}-account-default/; override the parent with CHAT_SUMMARIZER_STATE_DIR. Stop older listeners before upgrading; an existing WhatsApp account-default/ moves intact on first use.
+State: ~/.chat-summarizer/{whatsapp,telegram}-account-default/; override the parent with CHAT_SUMMARIZER_STATE_DIR.
 AI_BOT_NAME sets the public handle and is required for active operation. For example, with AI_BOT_NAME=Gokai, use @Gokai catch me up on the last week.
-Fresh chat does not read history. Notes are shared within the current account/group/thread; only their author can remove them.
+Fresh chat does not read history. Notes are shared within the current account/conversation/thread; only their author can remove them.
 The notes database is under CHAT_SUMMARIZER_STATE_DIR/memory/ (default ~/.chat-summarizer/memory/).
 Each sender can start 20 bot requests per rolling five minutes (CHAT_RATE_USER_REQUESTS). The cooldown expires automatically; an accepted job runs to completion.
 MOOD optionally sets the writing voice: diplomatic, friendly, playful, quirky, cynical, direct.
@@ -77,7 +77,6 @@ async function selectProvider(): Promise<SummaryProvider> {
 
 export async function main(args = process.argv.slice(2)): Promise<void> {
   if (args.length === 1 && args[0] === "--session-info") {
-    if (process.env.CHAT_DRIVER_MODULE) throw new Error("--session-info is for the built-in WhatsApp driver; custom drivers manage their own credentials.")
     const { inspectWhatsAppProfile } = await import("./adapters/msgplatforms/whatsapp/profile.js")
     console.log(JSON.stringify(await inspectWhatsAppProfile(process.env.CHAT_SUMMARIZER_STATE_DIR), null, 2))
     return
@@ -95,7 +94,8 @@ export async function main(args = process.argv.slice(2)): Promise<void> {
   process.once("SIGTERM", onSignal)
   try {
     if (mode === "setup") {
-      const catalog = driverCatalog(env), entry = catalog.get(args[1] ?? catalog.defaultKey)
+      if (!args[1]) throw new Error("Choose the account to link: --setup whatsapp, --setup telegram or --setup plugin:alias.")
+      const entry = driverCatalog(env).get(args[1])
       if (!entry.binding) requirePrivateTerminal()
       const driver = await entry.load()
       if (!driver.setup) { console.log("This driver does not require interactive setup."); return }
@@ -117,7 +117,7 @@ export async function main(args = process.argv.slice(2)): Promise<void> {
       console.log("Listener selections saved privately. Restart the listener to apply changes.")
       return
     }
-    if (prefs && !prefs.listeners.some(l => l.chats.length)) {
+    if (!prefs || !prefs.listeners.some(l => l.chats.length)) {
       console.log("No conversations selected. Nothing started. Use --list-chats to change this."); return
     }
     const flag = env.CHAT_LISTEN_ONLY ?? "0"
@@ -127,8 +127,6 @@ export async function main(args = process.argv.slice(2)): Promise<void> {
     const persona = active ? readPersona({ botName: env.AI_BOT_NAME, mood: env.MOOD }) : {}
     if (active && !persona.botName) throw new Error("Active routing requires a public bot name (AI_BOT_NAME).")
     const catalog = driverCatalog(env, persona.botName)
-    if (env.WHATSAPP_ALLOW_ALL === "1" && (prefs ? prefs.listeners.some(l => l.driver === "whatsapp" && l.chats.length) : catalog.defaultKey === "whatsapp"))
-      throw new Error("WHATSAPP_ALLOW_ALL is no longer supported. Configure exact conversations with --list-chats.")
     const listeners = await prepareListeners(catalog, prefs)
     if (!active) {
       await Effect.runPromise(passiveListeners(listeners, e => console.log(`${e.label}: Connected in listen-only mode. No chat archive, model calls, or group posts.`)), { signal: stop.signal })

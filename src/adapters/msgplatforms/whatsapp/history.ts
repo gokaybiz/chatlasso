@@ -1,18 +1,34 @@
+import { createHash } from "node:crypto"
 import type { DatabaseSync, StatementSync } from "node:sqlite"
+import { inspectPrivateDatabase } from "../../storage/private-sqlite.js"
 import { openHistoryDatabase } from "../../storage/sqlite-history.js"
-import { jidNormalizedUser, type BaileysEventMap, type WAMessageKey } from "@whiskeysockets/baileys"
+import { type BaileysEventMap, type WAMessageKey } from "@whiskeysockets/baileys"
 import type { ChatMessage, HistoryPage, HistoryQuery } from "../../../core/bot.js"
 import { MAX_MESSAGES } from "../../../core/conversation/windows.js"
 import { validHistoryQuery } from "../../../core/conversation/history.js"
 import { isControlText } from "../../../core/message.js"
 import type { Socket } from "./transport.js"
-import { participantTag, unlinkedTag } from "./messages.js"
+import { directPeer, stableLid } from "./identity.js"
 
 const PAGE_SIZE = 128
 const LARGE_PAGE_SIZE = 512
 const MAX_PAGES = Math.ceil((MAX_MESSAGES + 1) / PAGE_SIZE)
 const WEEK_MS = 7 * 24 * 60 * 60 * 1000
 interface Anchor { key: WAMessageKey; timestamp: number }
+
+// This adapter only opens its own v1 layout: rowids, the primary key and the full index are part of the contract.
+const tableDDL = `CREATE TABLE messages(chat TEXT NOT NULL, id TEXT NOT NULL, ts INTEGER NOT NULL,
+  speaker_key TEXT, speaker_name TEXT, body TEXT NOT NULL, reply_to_id TEXT, PRIMARY KEY(chat,id))`
+const indexDDL = "CREATE INDEX chat_time ON messages(chat,ts)"
+const normalizeDDL = (sql: string) => sql.trim().toUpperCase().replace(/\s+/gu, " ").replace(/\s*([(),])\s*/gu, "$1")
+
+function validateNativeArchive(db: DatabaseSync) {
+  const version = db.prepare("PRAGMA user_version").get()?.user_version
+  const objects = db.prepare("SELECT sql FROM sqlite_schema WHERE name NOT GLOB 'sqlite_*' ORDER BY type,name").all()
+  const matches = (i: number, sql: string) => typeof objects[i]?.sql === "string" && normalizeDDL(objects[i].sql) === normalizeDDL(sql)
+  if (version !== 1 || objects.length !== 2 || !matches(0, indexDDL) || !matches(1, tableDDL))
+    throw new Error("WhatsApp history uses an unsupported schema; no migration or compatibility fallback is available")
+}
 
 export class HistoryStore {
   private readonly db: DatabaseSync
@@ -24,51 +40,69 @@ export class HistoryStore {
   private readonly oldest: StatementSync
 
   constructor(directory: string, accountId: string, isNameAddress?: (text: string) => boolean) {
+    const stableAccount = stableLid(accountId)
+    if (!stableAccount) throw new Error("WhatsApp history requires a canonical native account LID")
+    // Inspect a clean file read-only or recover a private snapshot before touching the original.
+    const filename = `history-${createHash("sha256").update(stableAccount).digest("hex")}.sqlite`
+    const exists = inspectPrivateDatabase(directory, filename, validateNativeArchive)
     // Relinking another account in the same profile must never reuse the previous account's transcript.
-    this.db = openHistoryDatabase(directory, jidNormalizedUser(accountId))
-    this.db.exec(`CREATE TABLE IF NOT EXISTS messages(chat TEXT NOT NULL, id TEXT NOT NULL, ts INTEGER NOT NULL,
-        speaker TEXT NOT NULL, body TEXT NOT NULL, reply_to_id TEXT, PRIMARY KEY(chat,id));
-      CREATE INDEX IF NOT EXISTS chat_time ON messages(chat,ts);`)
-    const columns = this.db.prepare("PRAGMA table_info(messages)").all()
-    if (!columns.some(column => column.name === "reply_to_id")) this.db.exec("ALTER TABLE messages ADD COLUMN reply_to_id TEXT")
-    this.insert = this.db.prepare("INSERT OR IGNORE INTO messages(chat,id,ts,speaker,body,reply_to_id) VALUES(?,?,?,?,?,?)")
-    this.linkMissing = this.db.prepare(`UPDATE messages SET reply_to_id=? WHERE chat=? AND id=? AND ts=? AND body=?
-      AND body<>'' AND reply_to_id IS NULL AND (speaker=? OR substr(speaker, -11)=?)`)
-    this.nameMissing = this.db.prepare(`UPDATE messages SET speaker=? WHERE chat=? AND id=? AND ts=? AND body=? AND body<>'' AND speaker=?`)
-    // Empty bodies are ID receipts, not chat history (including for pagination anchors).
-    const prior = "chat=? AND (ts<? OR (ts=? AND rowid<?)) AND body<>''"
-    // Old caches may contain peer commands as text. Exclude those before LIMIT, not after paging.
-    this.db.function("is_control_text", { deterministic: true }, body => typeof body === "string" && isControlText(body) ? 1 : 0)
-    const named = isNameAddress ? " AND NOT is_name_address(body)" : ""
-    if (isNameAddress) this.db.function("is_name_address", { deterministic: true }, body => typeof body === "string" && isNameAddress(body) ? 1 : 0)
-    const eligible = `${prior} AND ts>=? AND id<>?${named} AND CASE WHEN instr(body,'/') THEN NOT is_control_text(body) ELSE 1 END`
-    this.newest = this.db.prepare(`SELECT rowid AS seq,id,ts,speaker,body,reply_to_id FROM messages WHERE ${eligible}
-      ORDER BY ts DESC,rowid DESC LIMIT ?`)
-    this.countMatching = this.db.prepare(`SELECT count(*) AS n FROM (SELECT 1 FROM messages WHERE ${eligible} LIMIT ?)`)
-    this.oldest = this.db.prepare(`SELECT ts,id FROM messages WHERE ${prior} ORDER BY ts,rowid LIMIT 1`)
+    this.db = openHistoryDatabase(directory, stableAccount)
+    try {
+      const version = Number(this.db.prepare("PRAGMA user_version").get()?.user_version ?? 0)
+      const tables = this.db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'").all().map(row => row.name)
+      if (!exists && version === 0 && tables.length === 0) {
+        this.db.exec("BEGIN IMMEDIATE")
+        try {
+          this.db.exec(`${tableDDL}; ${indexDDL}; PRAGMA user_version=1; COMMIT`)
+        } catch (error) {
+          try { this.db.exec("ROLLBACK") } catch { /* preserve the schema error */ }
+          throw error
+        }
+      } else {
+        validateNativeArchive(this.db)
+      }
+      // Preparing statements completes validation before the store becomes usable.
+      this.insert = this.db.prepare("INSERT OR IGNORE INTO messages(chat,id,ts,speaker_key,speaker_name,body,reply_to_id) VALUES(?,?,?,?,?,?,?)")
+      this.linkMissing = this.db.prepare(`UPDATE messages SET reply_to_id=? WHERE chat=? AND id=? AND ts=? AND body=?
+        AND body<>'' AND reply_to_id IS NULL AND speaker_key IS ?`)
+      this.nameMissing = this.db.prepare(`UPDATE messages SET speaker_name=? WHERE chat=? AND id=? AND ts=? AND body=? AND body<>'' AND speaker_key=? AND speaker_name IS NULL`)
+      // Empty bodies are ID receipts, not chat history (including for pagination anchors).
+      const prior = "chat=? AND (ts<? OR (ts=? AND rowid<?)) AND body<>''"
+      // Old caches may contain peer commands as text. Exclude those before LIMIT, not after paging.
+      this.db.function("is_control_text", { deterministic: true }, body => typeof body === "string" && isControlText(body) ? 1 : 0)
+      const named = isNameAddress ? " AND NOT is_name_address(body)" : ""
+      if (isNameAddress) this.db.function("is_name_address", { deterministic: true }, body => typeof body === "string" && isNameAddress(body) ? 1 : 0)
+      const eligible = `${prior} AND ts>=? AND id<>?${named} AND CASE WHEN instr(body,'/') THEN NOT is_control_text(body) ELSE 1 END`
+      this.newest = this.db.prepare(`SELECT rowid AS seq,id,ts,speaker_key,speaker_name,COALESCE(speaker_name,'Participant') AS speaker,body,reply_to_id FROM messages WHERE ${eligible}
+        ORDER BY ts DESC,rowid DESC LIMIT ?`)
+      this.countMatching = this.db.prepare(`SELECT count(*) AS n FROM (SELECT 1 FROM messages WHERE ${eligible} LIMIT ?)`)
+      this.oldest = this.db.prepare(`SELECT ts,id FROM messages WHERE ${prior} ORDER BY ts,rowid LIMIT 1`)
+    } catch (error) {
+      this.db.close()
+      throw error
+    }
   }
-  private insertOnce(chatId: string, id: string, timestamp: number, speaker: string, body: string, replyToId: string | null = null) {
-    const { changes, lastInsertRowid } = this.insert.run(chatId, id, timestamp, speaker, body, replyToId)
+  private insertOnce(chatId: string, id: string, timestamp: number, speakerKey: string | null, speakerName: string | null, body: string, replyToId: string | null = null) {
+    const { changes, lastInsertRowid } = this.insert.run(chatId, id, timestamp, speakerKey, speakerName, body, replyToId)
     return changes === 1 ? Number(lastInsertRowid) : undefined
   }
   remember(m: ChatMessage) {
     const replyToId = m.replyToId && m.text.trim() ? m.replyToId : null
-    const inserted = this.insertOnce(m.chatId, m.id, m.timestamp, m.speaker, m.text, replyToId)
-    if (inserted === undefined && m.speakerKey && m.speakerName && m.speaker === `${m.speakerName} [${m.speakerKey}]` &&
-        m.speakerKey !== unlinkedTag(m.chatId, m.id) && m.speakerKey !== participantTag(m.chatId, m.chatId)) {
-      // A history copy may omit names present on the live envelope. Fill the exact nameless original only.
-      this.nameMissing.run(m.speaker, m.chatId, m.id, m.timestamp, m.text, `Participant [${m.speakerKey}]`)
+    const inserted = this.insertOnce(m.chatId, m.id, m.timestamp, m.speakerKey ?? null, m.speakerName ?? null, m.text, replyToId)
+    if (inserted === undefined && m.speakerKey && m.speakerName) {
+      this.nameMissing.run(m.speakerName, m.chatId, m.id, m.timestamp, m.text, m.speakerKey)
     }
-    if (inserted === undefined && replyToId) {
-      // Enrich an exact redelivery without changing its text, sequence, sender, or first known link.
-      const senderTag = / \[[0-9a-f]{8}\]$/u.exec(m.speaker)?.[0] ?? null
-      this.linkMissing.run(replyToId, m.chatId, m.id, m.timestamp, m.text, m.speaker, senderTag)
-    }
+    if (inserted === undefined && replyToId) this.linkMissing.run(replyToId, m.chatId, m.id, m.timestamp, m.text, m.speakerKey ?? null)
     return inserted
+  }
+  /** Only the admitted live receipt can promote its provisional row. Replays never promote controls. */
+  confirmDirect(m: ChatMessage) {
+    this.db.prepare("UPDATE messages SET body=?,speaker_key=?,speaker_name=?,reply_to_id=? WHERE chat=? AND id=? AND rowid=? AND ts=? AND body=''")
+      .run(m.text,m.speakerKey ?? null,m.speakerName ?? null,m.replyToId ?? null,m.chatId,m.id,m.sequence ?? 0,m.timestamp)
   }
   /** Reserve a message ID in arrival order without retaining its speaker or text. */
   reserveId(chatId: string, id: string, timestamp: number) {
-    return this.insertOnce(chatId, id, timestamp, "", "")
+    return this.insertOnce(chatId, id, timestamp, null, null, "")
   }
   private bounds(m: ChatMessage, { since = 0, until, limit }: HistoryQuery) {
     const before = until === undefined ? m.timestamp : Math.min(until, m.timestamp)
@@ -83,31 +117,12 @@ export class HistoryStore {
     const rows = this.newest.all(...this.bounds(m, query)).reverse().map(row => ({
       chatId: m.chatId, threadId: m.chatId, timestamp: Number(row.ts), sequence: Number(row.seq), id: String(row.id),
       ...(typeof row.reply_to_id === "string" ? { replyToId: row.reply_to_id } : {}),
-      speaker: String(row.speaker), text: String(row.body), historical: true, isDirect: m.isDirect, mentionsSelf: false, fromSelf: false
+      speaker: String(row.speaker), speakerKey: typeof row.speaker_key === "string" ? row.speaker_key : null,
+      speakerName: typeof row.speaker_name === "string" ? row.speaker_name : null,
+      ...(typeof row.speaker_key === "string" ? { senderHash: createHash("sha256").update(String(row.speaker_key)).digest("hex").slice(0, 8) } : {}),
+      text: String(row.body), historical: true, isDirect: m.isDirect, mentionsSelf: false, fromSelf: false
     }))
-    const names = new Map<string, string | null>()
-    // Older versions hashed the group JID when the participant was unknown. That shared tag is never a sender.
-    const sharedTag = participantTag(m.chatId, m.chatId), legacy = ` [${sharedTag}]`
-    for (const row of rows) {
-      if (!m.isDirect && row.speaker.endsWith(legacy)) {
-        row.speaker = row.speaker.slice(0, -legacy.length) + ` [${unlinkedTag(m.chatId, row.id)}]`
-        continue
-      }
-      const label = /^(.+) \[([0-9a-f]{8})\]$/u.exec(row.speaker)
-      if (!label || label[1] === "Participant") continue
-      const key = label[2]!, previous = names.get(key)
-      names.set(key, previous === undefined || previous === row.speaker ? row.speaker : null)
-    }
-    for (const row of rows) {
-      const key = /^Participant \[([0-9a-f]{8})\]$/u.exec(row.speaker)?.[1]
-      if (key) row.speaker = names.get(key) ?? row.speaker
-    }
-    return rows.map(row => {
-      const name = row.speaker.replace(/ \[[0-9a-f]{8}\]$/u, "")
-      const tag = / \[([0-9a-f]{8})\]$/u.exec(row.speaker)?.[1]
-      const knownSender = tag && tag !== unlinkedTag(m.chatId, row.id) && (m.isDirect || tag !== sharedTag)
-      return { ...row, ...(tag ? { speakerKey: knownSender ? tag : null } : {}), ...(knownSender ? { senderHash: tag } : {}), speakerName: name === "Participant" ? null : name }
-    })
+    return rows
   }
   anchor(m: ChatMessage, fallback: WAMessageKey): Anchor {
     const row = this.oldest.get(m.chatId, m.timestamp, m.timestamp, m.sequence ?? 0)
@@ -125,14 +140,16 @@ interface PageStep { readonly cursor?: Anchor }
 function pageStep(event: HistoryEvent, anchor: Anchor, visited: ReadonlySet<string>): PageStep | undefined {
   let inRoom = false, cursor: Anchor | undefined
   for (const { key, messageTimestamp } of event.messages) {
-    if (key.remoteJid !== anchor.key.remoteJid) continue
+    const room = anchor.key.remoteJid
+    if (!room) continue
+    if ((room.endsWith("@lid") ? directPeer(key) : key.remoteJid) !== room) continue
     inRoom = true
     if (!key.id || visited.has(key.id)) continue
     const timestamp = Number(messageTimestamp) * 1000
     if (!Number.isSafeInteger(timestamp) || timestamp <= 0 || timestamp > anchor.timestamp) continue
     // Baileys history is newest first. At equal seconds use the last unseen native key.
     if (!cursor || timestamp <= cursor.timestamp) {
-      cursor = { key: { remoteJid: key.remoteJid, id: key.id, fromMe: key.fromMe === true }, timestamp }
+      cursor = { key: { remoteJid: room, id: key.id, fromMe: key.fromMe === true }, timestamp }
     }
   }
   if (!inRoom && (event.messages.length || (event.chats.length && !event.chats.some(c => c.id === anchor.key.remoteJid)))) return
@@ -141,7 +158,7 @@ function pageStep(event: HistoryEvent, anchor: Anchor, visited: ReadonlySet<stri
 
 // An acknowledgement is a request ID, not a page. An empty correlated page is different from a timeout.
 function requestPage(socket: Socket, anchor: Anchor, count: number, signal: AbortSignal, waitMs: number,
-  visited: ReadonlySet<string>): Promise<PageStep | undefined> {
+  visited: ReadonlySet<string>, check: () => void): Promise<PageStep | undefined> {
   if (signal.aborted) return Promise.resolve(undefined)
   return new Promise(resolve => {
     let expected: string | undefined, finished = false
@@ -171,7 +188,7 @@ function requestPage(socket: Socket, anchor: Anchor, count: number, signal: Abor
     socket.ev.on("messaging-history.set", received)
     signal.addEventListener("abort", cancel, { once: true })
     Promise.resolve().then(() => {
-      signal.throwIfAborted()
+      signal.throwIfAborted(); check()
       return socket.fetchMessageHistory(count, anchor.key, anchor.timestamp)
     }).then(id => {
       if (finished) return
@@ -182,8 +199,8 @@ function requestPage(socket: Socket, anchor: Anchor, count: number, signal: Abor
 }
 
 export async function readHistory(store: HistoryStore, socket: Socket, request: ChatMessage, key: WAMessageKey,
-  query: HistoryQuery, signal: AbortSignal, waitMs: number): Promise<HistoryPage> {
-  signal.throwIfAborted()
+  query: HistoryQuery, signal: AbortSignal, waitMs: number, check: () => void = () => {}): Promise<HistoryPage> {
+  signal.throwIfAborted(); check()
   if (!validHistoryQuery(query)) throw new Error("Invalid WhatsApp history query")
   if (key.remoteJid !== request.chatId || key.id !== request.id || !key.id) throw new Error("History anchor does not match the request")
   const { since } = query
@@ -217,8 +234,8 @@ export async function readHistory(store: HistoryStore, socket: Socket, request: 
       break
     }
     if (anchor.key.id) visited.add(anchor.key.id)
-    const step = await requestPage(socket, anchor, Math.min(pageSize, limit - covered), signal, Math.min(pageWait, timeLeft), visited)
-    signal.throwIfAborted()
+    const step = await requestPage(socket, anchor, Math.min(pageSize, limit - covered), signal, Math.min(pageWait, timeLeft), visited, check)
+    signal.throwIfAborted(); check()
     let next = step?.cursor
     if (!next && step && page === 0 && fallback && !visited.has(fallback.id)) {
       next = { key: { remoteJid: request.chatId, id: fallback.id, fromMe: false }, timestamp: fallback.timestamp }

@@ -55,8 +55,8 @@ test("direct admission is opt-in, exact, kind-separated, and preserves native re
   assert.equal((await Effect.runPromise(selected.history(received[0]!, { limit: 3 }))).complete, true)
   await Effect.runPromise(selected.reply(received[0]!, "reply"))
   await assert.rejects(Effect.runPromise(selected.reply({ ...received[0]!, isDirect: false }, "forged")), /not admitted/)
-  assert.equal(routeMessage(received[0]!, "Gokai"), undefined, "a selected peer still needs an original handle or delivered continuation")
-  assert.equal(routeMessage(received[0]!, "Gokai", undefined, new Set(["user:42"])), undefined)
+  assert.equal(routeMessage(received[0]!, "Gokai"), undefined, "no host DM grant")
+  assert.equal(routeMessage(received[0]!, "Gokai", undefined, new Set(["user:42"]))?.kind, "addressed")
   const addressed = { ...received[0]!, text: "@Gokai hello" }
   assert.equal(routeMessage(addressed, "Gokai", undefined, new Set(["user:42"]))?.kind, "addressed")
   assert.equal(routeMessage(addressed, "Gokai", undefined, new Set(["user:7"])), undefined)
@@ -73,8 +73,10 @@ test("runBot carries the exact direct opt-in through to addressed admission and 
   const driver = makeChatDriver<Event>({ allowedChats: ["group:42"], allowedDirectChats: ["user:42"], normalize,
     subscribe: emit => Effect.sync(() => events.forEach(emit)), history: { kind: "none" },
     delivery: { kind: "text", send: (where, text) => Effect.sync(() => { destinations.push(`${where.chatId}:${text}`) }) } })
-  await Effect.runPromise(runBot(driver, { planIntent: () => Effect.die("help must not invoke a model"), summarize: () => Effect.die("help must not summarize") }, { botName: "Gokai", allowedDirectChats: ["user:42"] }))
-  assert.equal(destinations.length, 1)
+  const plans: string[] = []
+  await Effect.runPromise(runBot(driver, { planIntent: q => Effect.sync(() => {plans.push(q); return {kind:"chat",window:null,text:null}}),
+    answerGeneral: () => Effect.succeed({status:"answered",answer:"Plain DM."}), summarize: () => Effect.die("unexpected history") }, { botName: "Gokai", allowedDirectChats: ["user:42"] }))
+  assert.deepEqual(plans, ["ordinary private chat"]); assert.equal(destinations.length, 2)
   assert.match(destinations[0]!, /^user:42:/u)
 })
 

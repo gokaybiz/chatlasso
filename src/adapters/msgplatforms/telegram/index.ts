@@ -53,7 +53,7 @@ export function makeTelegramDriver(env: NodeJS.ProcessEnv = process.env, supplie
       const chats = new Map<string, ChatChoice>()
       for await (const dialog of client.iterDialogs({ ignoreMigrated: true })) {
         const entity = dialog.entity
-        if (!entity || entity.left === true || entity.deactivated === true || entity.deleted === true || entity.migratedTo) continue
+        if (!entity || entity.left === true || entity.deactivated === true || entity.deleted === true || entity.noforwards || entity.migratedTo) continue
         let id: string | undefined, kind: ChatChoice["kind"] = "group", name = ""
         if (entity.className === "Chat") {
           const raw = longId(entity.id); if (raw) id = `chat:${raw}`
@@ -69,11 +69,11 @@ export function makeTelegramDriver(env: NodeJS.ProcessEnv = process.env, supplie
         if (!id || chats.has(id)) continue
         chats.set(id, { id, kind, name: name.replace(/[\p{C}]/gu, "").trim().slice(0, 100) || "(untitled)" })
       }
-      return { account: `telegram:user:${profile.accountId}`, groupAuthor: { hint: "Enter the authorized numeric sender IDs, separated by commas.", accepts: humanId }, chats: [...chats.values()].sort((a, b) => a.id.localeCompare(b.id)) }
+      return { account: `telegram:user:${profile.accountId}`, allChats: true as const, groupAuthor: { hint: "Enter the authorized numeric sender IDs, separated by commas.", accepts: humanId }, chats: [...chats.values()].sort((a, b) => a.id.localeCompare(b.id)) }
     })
   }))
   const listenerSession = Effect.gen(function*() {
-    if (!selected || (!selected.groups.size && !selected.directs.size))
+    if (!selected || (selected.groups !== "*" && !selected.groups.size && !selected.directs.size))
       return yield* Effect.fail(new Error("An explicit list of allowed conversations is required. Run --list-chats."))
     const auth = yield* credentialsEffect(), profile = yield* loadProfile()
     if (selected.account !== `telegram:user:${profile.accountId}`)
@@ -105,7 +105,7 @@ export function makeTelegramDriver(env: NodeJS.ProcessEnv = process.env, supplie
       const live = (r: Receipt) => archive !== undefined && !session.signal.aborted && !r.history?.lifetime.aborted &&
         r.update.message !== undefined && peerAuthor(r.update.message) === r.author
       const driver = makeChatDriver<Receipt>({
-        allowedChats: [...grants.keys()], allowedDirectChats: [...directChats],
+        allowedChats: grants === "*" ? ["*"] : [...grants.keys()], allowedDirectChats: directChats === "*" ? ["*"] : [...directChats],
         subscribe: receive => serve(auth, profile, {
           ready: id => {
             if (id !== account || archive) throw new Error("Telegram account changed after selection.")
@@ -116,12 +116,16 @@ export function makeTelegramDriver(env: NodeJS.ProcessEnv = process.env, supplie
             const m = parse(update), author = update.message && peerAuthor(update.message)
             if (!m || !author) return
             const parent = m.replyToId
-            if (archive.remember(m, author, !!parent && tracked?.(m.chatId, m.threadId, parent)) === undefined) return
+            if (archive.remember(m, author, !!parent && tracked?.(m.chatId, m.threadId, parent), m.isDirect && addressed !== undefined) === undefined) return
             receive({ update, send, author, history })
           }
         }),
         normalize: r => live(r) ? parse(r.update) : undefined,
         memoryIdentity: r => live(r) ? { namespace: `telegram:user:${account}`, author: `user:${r.author}` } : undefined,
+        recordDirectOriginal: (r, m) => Effect.try({ try: () => {
+          if (!archive || !live(r) || m.chatId !== `user:${r.author}`) throw new Error()
+          archive.recordDirect(m, r.author)
+        }, catch: () => new Error("Telegram direct receipt expired.") }),
         history: { kind: "platform", read: (r, root, q) => Effect.tryPromise({
           try: signal => {
             const store = archive
@@ -133,8 +137,8 @@ export function makeTelegramDriver(env: NodeJS.ProcessEnv = process.env, supplie
                 throw new Error("Telegram history receipt expired.")
             }
             if (!store) throw new Error("Telegram archive is not open.")
-            const authors = root.isDirect ? new Set([r.author]) : grants.get(root.chatId)
-            if (!authors?.has(r.author)) throw new Error("Telegram history scope changed.")
+            const authors = root.isDirect ? new Set([r.author]) : grants === "*" ? "*" : grants.get(root.chatId)
+            if (authors !== "*" && !authors?.has(r.author)) throw new Error("Telegram history scope changed.")
             return readTelegramHistory(store, root, q, authors, r.history, AbortSignal.any([signal, session.signal]), check, historical)
           }, catch: () => new Error("Telegram history unavailable.")
         }) },
@@ -151,6 +155,7 @@ export function makeTelegramDriver(env: NodeJS.ProcessEnv = process.env, supplie
     })),
     history: (request, query) => Effect.suspend(() => current?.history(request, query) ?? closed()),
     reply: (request, text, onId) => Effect.suspend(() => current?.reply(request, text, onId) ?? closed()),
+    recordDirectOriginal: request => current?.recordDirectOriginal?.(request) ?? closed(),
     memoryIdentity: request => current?.memoryIdentity?.(request)
   }
 }

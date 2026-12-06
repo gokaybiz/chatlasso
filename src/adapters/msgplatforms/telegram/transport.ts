@@ -31,7 +31,7 @@ function loadClient(auth: Credentials, session: string): TelegramClient {
 const authenticationError = () => new Error("Telegram user authentication failed or the stored account identity changed.")
 export function verifyTelegramUser(user: Entity, expected?: string): string {
   const id = longId(user.id)
-  if (user.className !== "User" || user.bot === true || user.deleted === true || !id || !/^[1-9]\d{0,18}$/u.test(id) || BigInt(id) > 0x7fff_ffff_ffff_ffffn || (expected !== undefined && id !== expected))
+  if (user.className !== "User" || user.bot === true || user.deleted === true || user.support || !id || !humanId(id) || (expected !== undefined && id !== expected))
     throw authenticationError()
   return id
 }
@@ -74,11 +74,11 @@ const inputId = (p: Peer) => p.className === "InputPeerUser" ? `user:${longId(p.
   p.className === "InputPeerChannel" ? `supergroup:${longId(p.channelId)}` : p.className === "InputPeerChat" ? `chat:${longId(p.chatId)}` : undefined
 
 /** Each iterator is at most one SDK page. The source peer is the original TL object, never a username/phone lookup. */
-async function readNativePage(client: TelegramClient, original: NativeMessage, author: string, offsetId: number, limit: number,
+async function readNativePage(client: TelegramClient, original: NativeMessage, author: string | undefined, offsetId: number, limit: number,
   until: number | undefined, check: () => void, verify: () => Promise<void>): Promise<readonly NativeMessage[]> {
   check()
   const to = original.peerId, group = groupId(to), chat = group ?? userPeerId(to)
-  if (!to || !chat || !humanId(author) || (!group && chat !== `user:${author}`) || !messageId(offsetId) || offsetId > original.id ||
+  if (!to || !chat || (author !== undefined && !humanId(author)) || (!group && (author === undefined || chat !== `user:${author}`)) || !messageId(offsetId) || offsetId > original.id ||
       !Number.isSafeInteger(limit) || limit < 1 || limit > 100) throw new Error("Invalid Telegram history scope.")
   const thread = group ? threadOf(group, original.replyTo) : directThreadOf(chat, original.id, original.replyTo)
   if (!thread) throw new Error("Invalid Telegram history topic.")
@@ -86,11 +86,11 @@ async function readNativePage(client: TelegramClient, original: NativeMessage, a
   await verify(); check()
   const peer = await client.getInputEntity(to); check()
   if (inputId(peer) !== chat) throw new Error("Telegram history peer unavailable.")
-  const sender = group ? await client.getInputEntity(BigInt(author)) : peer
+  const sender = author === undefined ? undefined : group ? await client.getInputEntity(BigInt(author)) : peer
   check()
-  if (inputId(sender) !== `user:${author}`) throw new Error("Telegram history sender unavailable.")
+  if (author !== undefined && (!sender || inputId(sender) !== `user:${author}`)) throw new Error("Telegram history sender unavailable.")
   const rows: NativeMessage[] = []
-  for await (const row of client.iterMessages(peer, { fromUser: sender, offsetId, limit,
+  for await (const row of client.iterMessages(peer, { ...(sender ? { fromUser: sender } : {}), offsetId, limit,
     ...(top === undefined ? {} : { topMsgId: top }), ...(until === undefined ? {} : { offsetDate: Math.ceil(until / 1000) }) })) {
     check()
     rows.push(row)
@@ -123,11 +123,12 @@ export function makeTeleprotoTransport(createClient: CreateTelegramClient = load
         session.abort()
         resume(Effect.fail(error))
       }
-      const verify = async () => {
-        const user = await client.getMe()
+      let verifying: Promise<void> | undefined
+      const verify = () => verifying ??= client.getMe().then(user => {
+        session.signal.throwIfAborted()
         try { verifyTelegramUser(user, account) }
         catch { const error = authenticationError(); stop(error); throw error }
-      }
+      }).finally(() => { verifying = undefined })
       try {
         stops.push(client.updates.on("connectionState", ({ state }) => {
           if (state === -1 || state === 0) stop(new Error("Telegram connection was lost."))
@@ -136,7 +137,7 @@ export function makeTeleprotoTransport(createClient: CreateTelegramClient = load
         if (receive) stops.push(client.updates.on(["newMessage", "newChannelMessage"], update => {
           const native = update.message, to = native?.peerId, id = native?.id
           if (session.signal.aborted || !native || !to) return
-          const history: HistoryReader = { lifetime: session.signal, async page(author, offset, limit, until, signal) {
+          const history: HistoryReader = { lifetime: session.signal, verify, async page(author, offset, limit, until, signal) {
             // Even if an SDK request never settles, later turns cannot accumulate unbounded abandoned RPCs.
             if (pendingPages >= 4) throw new Error("Telegram history is busy.")
             pendingPages++

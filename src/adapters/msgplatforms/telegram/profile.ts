@@ -37,7 +37,7 @@ export async function readTelegramProfile(stateDir?: string): Promise<TelegramPr
     const file = await open(sessionFile, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0))
     try {
       const info = await file.stat(), uid = process.getuid?.()
-      if (!info.isFile() || info.size > 64 * 1024 || (uid !== undefined && ((info.mode & 0o077) !== 0 || info.uid !== uid))) throw new Error(invalid)
+      if (!info.isFile() || info.nlink !== 1 || info.size > 64 * 1024 || (uid !== undefined && ((info.mode & 0o077) !== 0 || info.uid !== uid))) throw new Error(invalid)
       const profile = Schema.decodeUnknownSync(ProfileSchema)(JSON.parse(await file.readFile("utf8")), { onExcessProperty: "error" })
       if (!isTelegramId(profile.accountId) || !profile.session.trim()) throw new Error(invalid)
       return profile

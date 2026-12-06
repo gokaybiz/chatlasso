@@ -19,15 +19,15 @@ const { activeListeners, prepareListeners } = await load("operator/listeners")
 
 test("concurrent WhatsApp DM + Telegram DM + plugin: same request ID, separate evidence, native destinations and cleanup", { timeout: 10000 }, async t => {
   const root = await mkdtemp(join(tmpdir(), "chat-parallel-native-")); t.after(() => rm(root, { force: true, recursive: true }))
-  const waDM = "881@s.whatsapp.net", tgPeer = new Api.PeerUser({ userId: 881n }), me = { id: "337:4@s.whatsapp.net", lid: "338:4@lid" }
+  const waDM = "881@lid", waPN = "881@s.whatsapp.net", pluginRoom = "plugin-native-room@g.us", tgPeer = new Api.PeerUser({ userId: 881n }), me = { id: "337:4@s.whatsapp.net", lid: "338:4@lid" }
   const sent = [], transcripts = [], plans = [], ready = Array.from({ length: 3 }, () => Promise.withResolvers()), delivered = Promise.withResolvers()
   let running = false, waEvents, tgClient, plugEmit
   const ended = new Set()
   const record = (key, chat, parent, body, original) => {
     sent.push({ key, chat, parent, body, original })
-    if (sent.length === 3) delivered.resolve()
+    if (sent.filter(item => item.parent === "10").length === 3) delivered.resolve()
   }
-  const wa = makeWhatsAppDriver({ stateDir: root, allowedChats: ["774@g.us"] }, {
+  const wa = makeWhatsAppDriver({ stateDir: root }, {
     auth: async () => ({ state: { creds: { me } }, saveCreds: async () => {} }),
     connect() {
       const ev = new EventEmitter()
@@ -54,26 +54,27 @@ test("concurrent WhatsApp DM + Telegram DM + plugin: same request ID, separate e
     client.updates.on = (names, cb) => { const off = on(names, cb); if (Array.isArray(names)) ready[1].resolve(); return off }
     client.sendMessage = async (target, params) => {
       record("tg", target.userId.toString(), String(params.replyTo), params.message, params.quoteText)
-      return new Api.Message({ id: 578, out: true, peerId: target, message: params.message, date: 101 })
+      return new Api.Message({ id: 600 + params.replyTo, out: true, peerId: target, message: params.message, date: 101 })
     }
     return client
   })
-  const portable = makeChatDriver({ allowedChats: [waDM], history: { kind: "observed" }, normalize: m => m,
+  const portable = makeChatDriver({ allowedChats: [pluginRoom], history: { kind: "observed" }, normalize: m => m,
     subscribe: emit => Effect.callback(() => { plugEmit = emit; ready[2].resolve(); return Effect.sync(() => ended.add("plugin")) }),
     delivery: { kind: "native", reply: (original, body) => Effect.sync(() => record("plugin", original.chatId, original.id, body, original.text)) } })
   const plugin = { ...portable, withSelection: s => {
-    assert.deepEqual(s.chats, [{ kind: "group", id: waDM }]); return portable
+    assert.deepEqual(s.chats, [{ kind: "group", id: pluginRoom }]); return portable
   } }
   const entries = new Map([["whatsapp", wa], ["telegram", tg], ["plugin:example", plugin]])
   const [inventoryWA, inventoryTG] = await Promise.all([wa, tg].map(d => Effect.runPromise(d.discoverChats)))
   const listeners = await prepareListeners({ get: key => ({ key, label: key, load: async () => entries.get(key) }) }, { version: 1, listeners: [
     { driver: "whatsapp", account: inventoryWA.account, chats: [{ kind: "direct", id: waDM }] },
     { driver: "telegram", account: inventoryTG.account, chats: [{ kind: "direct", id: inventoryTG.chats.find(c => c.kind === "direct").id }] },
-    { driver: "plugin:example", chats: [{ kind: "group", id: waDM }] }
+    { driver: "plugin:example", chats: [{ kind: "group", id: pluginRoom }] }
   ] })
   running = true
   const stop = new AbortController(), provider = {
-    planIntent: q => Effect.sync(() => { plans.push(q); return { kind: "summary", window: "1", text: null } }),
+    planIntent: q => Effect.sync(() => { plans.push(q); return q === "recap" ? { kind: "summary", window: "1", text: null } : {kind:"chat",window:null,text:null} }),
+    answerGeneral: () => Effect.succeed({status:"answered",answer:"Noted."}),
     summarize: input => Effect.sync(() => { const rows = JSON.parse(input); transcripts.push(rows.map(r => r.text)); return { events: [rows[0].text], participants: [], discussions: [] } })
   }
   const program = await activeListeners(listeners, provider, { botName: "Fixture", defaultLanguage: "en" }, join(root, "memory"))
@@ -88,7 +89,7 @@ test("concurrent WhatsApp DM + Telegram DM + plugin: same request ID, separate e
   const utterance = "@Fixture recap", markers = ["The kettle arrived.", "The lantern arrived.", "The hammock arrived."]
   try {
     await until(Promise.all(ready.map(r => r.promise)))
-    const raw = (id, conversation, remoteJid = waDM) => ({ key: { remoteJid, id, fromMe: false }, pushName: "Same",
+    const raw = (id, conversation, remoteJid = waPN) => ({ key: { remoteJid, remoteJidAlt: remoteJid === waPN ? waDM : undefined, id, fromMe: false }, pushName: "Same",
       messageTimestamp: Number(id), message: { conversation } })
     waEvents.emit("messages.upsert", { type: "notify", messages: [raw("7", utterance, "774@g.us"), raw("8", utterance, "882@s.whatsapp.net"), raw("9", markers[0]), raw("10", utterance)] })
     const tgSend = async (id, text, other = false) => {
@@ -98,14 +99,14 @@ test("concurrent WhatsApp DM + Telegram DM + plugin: same request ID, separate e
     }
     await tgSend(8, utterance, true); await tgSend(9, markers[1]); await tgSend(10, utterance)
     for (const [id, text] of [["9", markers[2]], ["10", utterance]])
-      plugEmit({ id, chatId: waDM, threadId: waDM, timestamp: Number(id)*1000, speaker: "Same", text, historical: false, fromSelf: false, isDirect: false, mentionsSelf: false })
+      plugEmit({ id, chatId: pluginRoom, threadId: pluginRoom, timestamp: Number(id)*1000, speaker: "Same", text, historical: false, fromSelf: false, isDirect: false, mentionsSelf: false })
     await until(delivered.promise)
   } finally { stop.abort(); await done.catch(() => {}) }
-  assert.deepEqual(plans, ["recap", "recap", "recap"])
+  assert.deepEqual(plans.sort(), ["recap", "recap", "recap", markers[0], markers[1]].sort())
   assert.deepEqual(transcripts.sort(), markers.map(s => [s]).sort())
   for (const [i, key] of ["wa", "tg", "plugin"].entries()) {
-    const m = sent.find(s => s.key === key)
-    assert.equal(m.parent, "10"); assert.equal(m.original, utterance); assert.equal(m.chat, key === "tg" ? "881" : waDM)
+    const m = sent.find(s => s.key === key && s.parent === "10")
+    assert.equal(m.parent, "10"); assert.equal(m.original, utterance); assert.equal(m.chat, key === "tg" ? "881" : key === "wa" ? waDM : pluginRoom)
     assert.ok(m.body.includes(markers[i])); if (key !== "plugin") assert.ok(m.body.startsWith("🤖 "))
   }
   assert.deepEqual([...ended].sort(), ["plugin", "tg", "wa"])

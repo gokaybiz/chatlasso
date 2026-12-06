@@ -17,6 +17,7 @@ const { Effect } = await import(pathToFileURL(require.resolve("effect")))
 const load = path => import(new URL(path + (compiled ? ".js" : ".ts"), base))
 const { makeTelegramDriver } = await load("adapters/msgplatforms/telegram/index")
 const { runBot } = await load("core/bot")
+const { makeSqliteMemory } = await load("adapters/storage/sqlite-memory")
 const { Api, TelegramClient, Logger, sessions, utils } = require("teleproto")
 const exec = promisify(execFile)
 
@@ -47,7 +48,7 @@ async function fixture(mode, root) {
   const client = new TelegramClient(new sessions.StringSession(""), 77, "f".repeat(32), { baseLogger: new Logger("none"), catchUp: false })
   client._entityCache.add([...actors, forum])
   client.connect = async () => true; client.isUserAuthorized = async () => true
-  client.getMe = async () => new Api.User({ id: BigInt(activeAccount), self: true, phone: "5550001", username: mode === "seed" ? "previous" : "renamed" })
+  client.getMe = async () => new Api.User({ id: BigInt(activeAccount), self: true, phone: mode === "cache" || mode === "new-account" ? "5550099" : "5550001", username: mode === "seed" ? "previous" : "renamed" })
   client.destroy = async () => { destroyed++ }
   client.iterDialogs = async function*() { throw Error("no discovery in active history") }
   client.invoke = async req => {
@@ -56,11 +57,15 @@ async function fixture(mode, root) {
     // Keep the *serialized* MTProto request in the assertion, not only the iterMessages options.
     const wire = req.getBytes()
     assert.equal(wire.readUInt32LE(), req.CONSTRUCTOR_ID >>> 0)
-    assert(wire.includes(req.peer.getBytes())); assert(wire.includes(req.fromId.getBytes()))
-    const author = Number(req.fromId.userId)
+    assert(wire.includes(req.peer.getBytes()))
+    if (mode === "all") assert.equal(req.fromId,undefined); else assert(wire.includes(req.fromId.getBytes()))
+    const author = req.fromId ? Number(req.fromId.userId) : null
     traces.push([req.peer.className, String(req.peer.channelId ?? req.peer.userId), author, req.topMsgId ?? null, req.offsetId, req.limit, req.maxDate])
+    if (mode === "all") return new Api.messages.Messages({ users:actors, chats:[forum], topics:[], messages:[
+      native(57,"The lantern is here.",{fromId:who(799)}),native(52,"The kettle is here.",{fromId:who(712)})] })
     if (mode === "unavailable") throw Error("offline remote unavailable")
     if (mode === "dm-wire") return new Api.messages.Messages({ users: actors, chats: [], topics: [], messages: [
+      native(14,"Second direct original.",{peerId:dm,fromId:undefined,replyTo:undefined}),
       native(9,"Earlier direct original.",{peerId:dm,fromId:undefined,replyTo:undefined,date:99})] })
     if (mode === "mismatch") activeAccount = 802
     if (mode === "interrupt" || mode === "deadline") { gate.resolve(); await release.promise }
@@ -76,7 +81,7 @@ async function fixture(mode, root) {
   const env = { CHAT_SUMMARIZER_STATE_DIR: root, TELEGRAM_API_ID: "77", TELEGRAM_API_HASH: "f".repeat(32) }
   const authors = mode === "cache" ? ["711"] : ["711","712"]
   const driver = makeTelegramDriver(env, undefined, () => client).withSelection({ account: "telegram:user:" + activeAccount,
-    chats: [{ kind: "group", id: "supergroup:6100", authors }, { kind: "direct", id: "user:711" }] })
+    chats: mode === "all" ? [{kind:"all",id:"*"}] : [{ kind: "group", id: "supergroup:6100", authors }, { kind: "direct", id: "user:711" }] })
   const push = m => client.updates.dispatch(new (m.peerId.className === "PeerChannel" ? Api.UpdateNewChannelMessage : Api.UpdateNewMessage)({ message: m, pts: 1, ptsCount: 1 }), entities)
   const requests = new Map()
   const lifespan = { ...driver, run: (emit, ...rest) => driver.run(m => { requests.set(m.id, m); emit(m) }, ...rest),
@@ -84,7 +89,7 @@ async function fixture(mode, root) {
   const provider = { planIntent: text => Effect.sync(() => { plans.push(text); return { kind: "summary", window: text.endsWith("3") ? "3" : "2", text: null } }),
     summarize: text => Effect.sync(() => { const rows = JSON.parse(text); result.push(rows); return { events: [rows.map(r => r.text).join("; ")], discussions: [], participants: [] } }) }
   const ctl = new AbortController()
-  const done = Effect.runPromise(runBot(lifespan, provider, { botName: "Kordon", allowedDirectChats: ["user:711"] }), { signal: ctl.signal })
+  const done = Effect.runPromise(runBot(lifespan, provider, { botName: "Kordon", allowedDirectChats: mode === "all" ? ["*"] : ["user:711"] }), { signal: ctl.signal })
   const stopped = done.then(() => "ended", () => "failed")
   const until = async n => { for (let i=0; i<5000 && sends.length<n; i++) await tick(); assert.equal(sends.length,n); await tick() }
   try {
@@ -92,12 +97,20 @@ async function fixture(mode, root) {
     if (mode === "seed") {
       for (const [id,body,options] of [[11,"Old first."],[12,"Revoked author.",{fromId:who(712)}],[13,"Bring the scores."],[14,"Rehearse on Sunday."],
         [15,"Not permitted.",{fromId:who(799)}],[16,"Other topic.",{replyTo:header(8)}],[17,"Outgoing.",{out:true}],
-        [14,"Different dialog.",{peerId:dm,fromId:undefined,replyTo:undefined}],[18,"/control"]]) await push(native(id,body,options))
+        [14,"Different dialog.",{peerId:who(712),fromId:undefined,replyTo:undefined}],[18,"/control"]]) await push(native(id,body,options))
       await push(native(20,"@Kordon recap 2")); await until(1)
     } else if (mode === "cache") {
       await push(native(20,"@Kordon recap 2")); await push(native(1021,"2",{replyTo:header(7,1020)}))
       await push(native(1022,"@Kordon recap 2")); await until(1)
       await push(native(1023,"@Kordon recap 3")); await until(2)
+    } else if (mode === "all") {
+      await push(native(58,"unaddressed group",{fromId:who(799),replyTo:header(8)}))
+      await push(native(60,"@Kordon recap 2")); await until(1)
+      await push(native(61,"@Kordon",{peerId:who(799),fromId:who(799),replyTo:undefined})); await until(2)
+    } else if (mode === "before-cache") {
+      await push(native(11,"One")); await push(native(12,"Two"))
+      provider.planIntent = () => Effect.sync(() => { activeAccount=802; return {kind:"summary",window:"2",text:null} })
+      await push(native(20,"@Kordon recap 2")); assert.equal(await stopped,"failed"); assert.deepEqual(result,[])
     } else if (mode === "before-send") {
       // The selected account changed after admitting the turn but before native delivery; no history RPC is needed.
       await push(native(11,"One")); await push(native(12,"Two"))
@@ -108,7 +121,8 @@ async function fixture(mode, root) {
       await gate.promise; deadline.abort(); await until(1); release.resolve()
     } else if (mode === "dm-wire" || mode === "unavailable") {
       const opts = mode === "dm-wire" ? {peerId:dm,fromId:undefined,replyTo:undefined} : {replyTo:undefined}
-      await push(native(14,"Local original.",opts)); await push(native(60,"@Kordon recap 2",opts)); await until(1)
+      if (mode === "unavailable") await push(native(14,"Local original.",opts))
+      await push(native(60,mode === "dm-wire" ? "recap 2" : "@Kordon recap 2",opts)); await until(1)
     } else if (mode === "wire") {
       await push(native(60,"@Kordon recap 3",{date:101})); await until(1)
       const calendar = await Effect.runPromise(driver.history(requests.get("60"),{since:99000,until:100000,limit:4}))
@@ -120,6 +134,15 @@ async function fixture(mode, root) {
     } else if (mode === "new-account") {
       await push(native(60,"@Kordon recap 3")); await until(1)
     } else throw Error(mode)
+    if (["seed","cache","new-account"].includes(mode)) {
+      const request = requests.get(mode === "seed" ? "20" : mode === "cache" ? "1022" : "60")
+      const identity = driver.memoryIdentity(request), memory = makeSqliteMemory(join(root,"memory"))
+      assert.deepEqual(identity,{namespace:"telegram:user:"+activeAccount,author:"user:711"})
+      const scope={namespace:identity.namespace,chatId:request.chatId,threadId:request.threadId}
+      if (mode === "seed") assert.equal(await Effect.runPromise(memory.add(scope,identity.author,"practice on Sunday")),"added")
+      assert.deepEqual(await Effect.runPromise(memory.list(scope)),mode === "new-account" ? [] : ["practice on Sunday"])
+      if (mode === "new-account") assert.equal(await Effect.runPromise(memory.forget(scope,identity.author,"practice on Sunday")),false)
+    }
   } finally { ctl.abort(); release.resolve(); await stopped }
   assert.equal(sockets,0); assert.equal(foreignBodies,0); assert.equal(destroyed,1)
   assert(calls.every(c => c === "messages.Search"))
@@ -160,13 +183,20 @@ if (process.argv[2] === "--history-fixture") {
   test("private backfill is one exact peer+author; unavailable forum-General searches retain only locally known originals",async t=>{
     const dm=await run(await profile(t),"dm-wire"), partial=await run(await profile(t),"unavailable")
     assert.deepEqual(dm.traces,[["InputPeerUser","711",711,null,60,2,0]])
-    assert.deepEqual(dm.pages,[{ids:["9","14"],complete:false}]); assert.deepEqual(dm.sends[0].slice(0,4),["711",null,60,"@Kordon recap 2"])
+    assert.deepEqual(dm.pages,[{ids:["9","14"],complete:false}]); assert.deepEqual(dm.sends[0].slice(0,4),["711",null,60,"recap 2"])
     assert.deepEqual(partial.pages,[{ids:["14"],complete:false}]); assert.deepEqual(partial.traces.map(p=>p.slice(0,4)),[
       ["InputPeerChannel","6100",711,1],["InputPeerChannel","6100",712,1]])
+  })
+  test("account-wide permission backfills only the current forum topic and can reply to a new human DM", async t=>{
+    const r=await run(await profile(t),"all")
+    assert.deepEqual(r.traces.map(p=>p.slice(0,6)),[["InputPeerChannel","6100",null,7,60,2]])
+    assert.deepEqual(r.pages,[{ids:["52","57"],complete:false}]); assert.deepEqual(r.plans,["recap 2"])
+    assert.deepEqual(r.sends.map(m=>m.slice(0,3)),[["6100",7,60],["799",null,61]])
   })
   test("an expired native read returns only the cached subset; a relink after a cache hit cannot deliver", async t=>{
     const timeout = await run(await profile(t),"deadline")
     assert.deepEqual(timeout.pages,[{ids:["14"],complete:false}]); assert.equal(timeout.traces.length,1)
+    const before = await run(await profile(t),"before-cache"); assert.deepEqual(before.pages,[]); assert.deepEqual(before.sends,[])
     const relink = await run(await profile(t),"before-send")
     assert.deepEqual(relink.pages,[{ids:["11","12"],complete:false}]); assert.deepEqual(relink.traces,[]); assert.deepEqual(relink.sends,[])
   })

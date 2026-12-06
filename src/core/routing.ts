@@ -19,14 +19,16 @@ export function publicUtterance(name: string | undefined, message: UnifiedData) 
 export function routeMessage<Target>(message: UnifiedData, name: string, target?: Target, allowedDirectChats: ReadonlySet<string> = new Set()): Route<Target> | undefined {
   const direct = message.isDirect === true
   if (message.historical !== false || (direct
-      ? !allowedDirectChats.has(message.chatId) || message.threadId !== message.chatId
+      ? (allowedDirectChats.has("*") ? allowedDirectChats.size !== 1 : !allowedDirectChats.has(message.chatId)) || !message.chatId || message.chatId === "*" || message.threadId !== message.chatId
       : message.isDirect !== false) ||
       (direct ? message.fromSelf !== false || message.selfOrigin !== undefined :
         !(message.fromSelf === false && message.selfOrigin === undefined || message.fromSelf === true && message.selfOrigin === "operator"))) return
   const addressed = publicUtterance(name, message)
-  if (addressed === undefined && target === undefined) return
+  // A new plain DM has no native parent. A quote may continue only an actual, delivered branch.
+  if (addressed === undefined && target === undefined && (!direct || message.replyToId !== undefined)) return
   const utterance = addressed ?? messageBody(message)
   if (isControlText(utterance) || isControlText(message.text) || isControlText(messageBody(message)) || asksBotIdentity(utterance, name)) return
   if (!utterance || utterance.length > MAX_UTTERANCE_CHARS) return addressed === undefined ? undefined : { kind: "help" }
-  return addressed !== undefined ? { kind: "addressed", utterance, target } : { kind: "continue", utterance, target: target! }
+  if (addressed === undefined && target !== undefined) return { kind: "continue", utterance, target }
+  return { kind: "addressed", utterance, target }
 }

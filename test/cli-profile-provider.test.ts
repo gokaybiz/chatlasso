@@ -7,6 +7,8 @@ import { join } from "node:path"
 import { fileURLToPath } from "node:url"
 import { promisify } from "node:util"
 
+import { selectedFixture } from "./selected-fixture.js"
+
 const exec = promisify(execFile)
 const entry = fileURLToPath(new URL("../src/index.ts", import.meta.url))
 const cli = (cwd: string, args: string[], extra: NodeJS.ProcessEnv = {}) => exec(process.execPath,
@@ -31,7 +33,7 @@ test("--session-info resolves the active profile offline, without creating or re
   assert.equal(defaults.authDir, join(cwd, ".chat-summarizer", "whatsapp-account-default", "auth"))
   assert.equal(defaults.credentialsFileStatus, "missing")
   assert.deepEqual(await readdir(cwd), [])
-  const dir = join(cwd, "override", "account-default", "auth")
+  const dir = join(cwd, "override", "whatsapp-account-default", "auth")
   await mkdir(dir, { recursive: true })
   const file = join(dir, "creds.json")
   // Deliberately not valid JSON. The CLI must report presence, not inspect or re-save identity data.
@@ -41,10 +43,13 @@ test("--session-info resolves the active profile offline, without creating or re
   assert.equal(JSON.parse(stdout).credentialsFileStatus, "present")
   assert.doesNotMatch(stdout + stderr, /private-marker|SQLite/)
   assert.deepEqual(await readdir(dir), ["creds.json"])
-  const canonical = join(cwd, "override", "whatsapp-account-default")
-  await mkdir(canonical, { mode: 0o700 })
-  await assert.rejects(cli(cwd, ["--session-info"], { CHAT_SUMMARIZER_STATE_DIR: "override" }), /Both WhatsApp profile directories exist/)
-  assert.deepEqual(await readdir(canonical), []); assert.deepEqual(await readdir(dir), ["creds.json"])
+  assert.deepEqual(await readdir(dir), ["creds.json"])
+  const legacy = join(cwd, "override", "account-default")
+  await mkdir(legacy, { mode: 0o700 })
+  await writeFile(join(legacy, "marker"), "untouched", { mode: 0o600 })
+  const afterLegacy = JSON.parse((await cli(cwd, ["--session-info"], { CHAT_SUMMARIZER_STATE_DIR: "override" })).stdout)
+  assert.equal(afterLegacy.credentialsFile, join(cwd, "override", "whatsapp-account-default", "auth", "creds.json"))
+  assert.deepEqual(await readdir(legacy), ["marker"])
 })
 
 test("custom driver and provider are independent; stale transports fail closed before dispatch", async t => {
@@ -52,13 +57,13 @@ test("custom driver and provider are independent; stale transports fail closed b
   const driver = fileURLToPath(new URL("../examples/feed.ts", import.meta.url))
   const provider = join(cwd, "provider.mjs")
   await writeFile(provider, `import { Effect } from ${JSON.stringify(import.meta.resolve("effect"))}; export default { planIntent: () => Effect.succeed({kind:"summary",window:"2",text:null}), summarize: () => Effect.succeed({ participants: [], discussions: [], events: ["offline plugin"] }) }`)
-  const env = { CHAT_DRIVER_MODULE: driver, CHAT_PROVIDER_MODULE: provider, CODEX_BIN: join(cwd, "does-not-exist"), OPENAI_API_KEY: "synthetic-only" }
+  const env = { ...await selectedFixture(cwd, driver), CHAT_PROVIDER_MODULE: provider, CODEX_BIN: join(cwd, "does-not-exist"), OPENAI_API_KEY: "synthetic-only" }
   const result = await cli(cwd, [], env)
   assert.match(result.stdout, /offline plugin/)
   const marker = join(cwd, "driver-loaded")
   const sideEffectDriver = join(cwd, "driver.mjs")
   await writeFile(sideEffectDriver, `import { writeFileSync } from "node:fs"; writeFileSync(${JSON.stringify(marker)}, "loaded"); export default { run(){}, history(){}, reply(){} }`)
-  await assert.rejects(cli(cwd, [], { ...env, CHAT_DRIVER_MODULE: sideEffectDriver, CHAT_MODEL_TRANSPORT: "responses" }), { code: 1, stderr: /supports only codex/ })
+  await assert.rejects(cli(cwd, [], { ...env, CHAT_DRIVER_PLUGINS: JSON.stringify({ fixture: sideEffectDriver }), CHAT_MODEL_TRANSPORT: "responses" }), { code: 1, stderr: /supports only codex/ })
   assert.equal((await readdir(cwd)).includes("driver-loaded"), false)
   const help = await cli(cwd, ["--help"], { CHAT_MODEL_TRANSPORT: "responses" })
   assert.doesNotMatch(help.stdout, /externally billed|Responses/)
@@ -67,15 +72,15 @@ test("custom driver and provider are independent; stale transports fail closed b
 test("CLI passes the configured persona to a name-addressed standalone chat, rejecting invalid active configs before plugins load", async t => {
   const cwd = await temp(t), driver = join(cwd,"driver.mjs"), provider = join(cwd,"provider.mjs")
   const imports = `import {Effect} from ${JSON.stringify(import.meta.resolve("effect"))};`
-  await writeFile(driver, imports + `export default {run:emit=>Effect.sync(()=>emit({id:"q",chatId:"room",threadId:"room",timestamp:1,
+  await writeFile(driver, imports + `export default {withSelection(){return this},run:emit=>Effect.sync(()=>emit({id:"q",chatId:"room",threadId:"room",timestamp:1,
     speaker:"Peer",text:"@gOkAi 4+4=?",historical:false,fromSelf:false,isDirect:false,mentionsSelf:false})),history:()=>Effect.die("unexpected history"),
     reply:(r,text)=>Effect.sync(()=>console.log(JSON.stringify({replyTo:r.id,text})))}`)
   await writeFile(provider, imports + `export default {summarize:()=>Effect.die("unexpected summary"),
     planIntent:()=>Effect.succeed({kind:"chat",window:null,text:null}), answerGeneral:(q,ctx)=>Effect.succeed({status:"answered",answer:[ctx.botName,ctx.mood,q].join(" | ")})}`)
-  const env = {AI_BOT_NAME:"@Gokai",MOOD:"playful",CHAT_DRIVER_MODULE:driver,CHAT_PROVIDER_MODULE:provider,CODEX_BIN:"no-real-model"}
+  const env = {AI_BOT_NAME:"@Gokai",MOOD:"playful",...await selectedFixture(cwd,driver,"room"),CHAT_PROVIDER_MODULE:provider,CODEX_BIN:"no-real-model"}
   const active = await cli(cwd,[],env)
   assert.deepEqual(JSON.parse(active.stdout),{replyTo:"q",text:"Gokai | playful | 4+4=?"})
-  const invalid = {...env,CHAT_DRIVER_MODULE:join(cwd,"must-not-load.mjs")}
+  const invalid = {...env,CHAT_DRIVER_PLUGINS:JSON.stringify({fixture:join(cwd,"must-not-load.mjs")})}
   await assert.rejects(cli(cwd,[],{...invalid,MOOD:"invented"}),{code:1,stderr:/MOOD must be one of/})
   await assert.rejects(cli(cwd,[],{...invalid,AI_BOT_NAME:"@not a handle"}),{code:1,stderr:/AI_BOT_NAME/})
   assert.match((await cli(cwd,["--help"],{...invalid,MOOD:"invented"})).stdout,/AI_BOT_NAME/)
@@ -83,8 +88,9 @@ test("CLI passes the configured persona to a name-addressed standalone chat, rej
 
 test("a legacy allow-all flag cannot activate WhatsApp, even with one listed group", async t => {
   const cwd = await temp(t)
-  await assert.rejects(cli(cwd, [], { WHATSAPP_ALLOW_ALL: "1", WHATSAPP_ALLOWED_CHATS: "123456@g.us" }),
-    { code: 1, stderr: /WHATSAPP_ALLOW_ALL is no longer supported/ })
+  const {stdout} = await cli(cwd, [], { WHATSAPP_ALLOW_ALL: "1", WHATSAPP_ALLOWED_CHATS: "123456@g.us",
+    CHAT_DRIVER_MODULE: "./must-not-load.mjs", TELEGRAM_ALLOWED_GROUPS: '{"chat:44":["72"]}', CHAT_PROVIDER_MODULE: "./must-not-load.mjs" })
+  assert.match(stdout, /Nothing started.*--list-chats/)
   assert.deepEqual(await readdir(cwd), [])
 })
 
@@ -92,7 +98,7 @@ test("CLI accepts a provider independently of its driver and never loads provide
   const cwd = await temp(t)
   const file = join(cwd, "provider.mjs")
   await writeFile(file, `import { Effect } from ${JSON.stringify(import.meta.resolve("effect"))};\nexport default { planIntent: () => Effect.succeed({kind:"summary",window:"2",text:null}), summarize: transcript => Effect.succeed({ participants: [], discussions: [], events: ['records=' + JSON.parse(transcript).length] }) }`)
-  const env = { CHAT_DRIVER_MODULE: fileURLToPath(new URL("../examples/feed.ts", import.meta.url)), CHAT_PROVIDER_MODULE: file, CODEX_BIN: "does-not-exist", CHAT_MAX_TIME_MESSAGES: "20000" }
+  const env = { ...await selectedFixture(cwd, fileURLToPath(new URL("../examples/feed.ts", import.meta.url))), CHAT_PROVIDER_MODULE: file, CODEX_BIN: "does-not-exist", CHAT_MAX_TIME_MESSAGES: "20000" }
   const { stdout, stderr } = await cli(cwd, [], env)
   assert.match(stdout, /engineering\/release#3/)
   assert.match(stdout, /records=2/)
@@ -122,18 +128,18 @@ test("CLI accepts a provider independently of its driver and never loads provide
   await assert.rejects(cli(cwd, [], invalid), { code: 1, stderr: /SummaryProvider/ })
   await assert.rejects(cli(cwd, [], { ...env, CHAT_MAX_TIME_MESSAGES: "no-limit" }), { code: 1, stderr: /CHAT_MAX_TIME_MESSAGES/ })
   await assert.rejects(cli(cwd, [], { ...env, CHAT_MAX_TIME_MESSAGES: "20001" }), { code: 1, stderr: /no greater than 20000/ })
-  const result = await cli(cwd, ["setup"], { ...invalid, CHAT_PROVIDER_MODULE: "./not-installed.mjs", CHAT_MODEL_TRANSPORT: "responses" })
+  const result = await cli(cwd, ["--setup","plugin:fixture"], { ...invalid, CHAT_PROVIDER_MODULE: "./not-installed.mjs", CHAT_MODEL_TRANSPORT: "responses" })
   assert.match(result.stdout, /does not require interactive setup/)
   const help = await cli(cwd, ["--help"], { CHAT_MODEL_TRANSPORT: "responses" })
   assert.match(help.stdout, /only built-in model backend is Codex CLI/)
   assert.match(help.stdout, /@Gokai catch me up/)
   assert.doesNotMatch(help.stdout, /CHAT_INTERACTION_MODE|\/ask\b|\/summarize\b/)
-  await assert.rejects(cli(cwd, [], { AI_BOT_NAME: "", CHAT_DRIVER_MODULE: join(cwd, "not-loaded.mjs") }), { code: 1, stderr: /AI_BOT_NAME/ })
+  await assert.rejects(cli(cwd, [], { ...env, AI_BOT_NAME: "", CHAT_DRIVER_PLUGINS: '{"fixture":"./not-loaded.mjs"}' }), { code: 1, stderr: /AI_BOT_NAME/ })
   await writeFile(invalid.CHAT_PROVIDER_MODULE, "export default {summarize(){}}")
   await assert.rejects(cli(cwd, [], invalid), { code: 1, stderr: /planIntent/ })
   const malformedDriver = join(cwd, "malformed-driver.mjs")
   await writeFile(malformedDriver, "export default { run() {}, history() {}, reply() {}, memoryIdentity: true }")
-  await assert.rejects(cli(cwd, [], { CHAT_DRIVER_MODULE: malformedDriver, CHAT_PROVIDER_MODULE: file }), { code: 1, stderr: /ChatDriver/ })
+  await assert.rejects(cli(cwd, [], { ...await selectedFixture(cwd,malformedDriver), CHAT_PROVIDER_MODULE: file }), { code: 1, stderr: /ChatDriver/ })
   assert.match(help.stdout, /Counts 1-20000/)
-  await assert.rejects(cli(cwd, [], { CHAT_DRIVER_MODULE: env.CHAT_DRIVER_MODULE, CHAT_MODEL_TRANSPORT: "typo" }), { code: 1, stderr: /supports only codex/ })
+  await assert.rejects(cli(cwd, [], { ...env, CHAT_MODEL_TRANSPORT: "typo" }), { code: 1, stderr: /supports only codex/ })
 })

@@ -8,7 +8,7 @@ import { replayCapture } from "../scripts/replay-capture.js"
 
 function packet(id: string, text: string, fromMe = false, room = "12345@g.us") {
   const bytes = proto.WebMessageInfo.encode({
-    key: { id, remoteJid: room, participant: "123@s.whatsapp.net", fromMe },
+    key: { id, remoteJid: room, participant: "123@lid", fromMe },
     messageTimestamp: 100, pushName: "Fixture label", message: { conversation: text }
   }).finish()
   return JSON.stringify({ originalWebMessageInfoBase64: Buffer.from(bytes).toString("base64") })

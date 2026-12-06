@@ -2,9 +2,10 @@ import { test, type TestContext } from "node:test"
 import assert from "node:assert/strict"
 import { createHash } from "node:crypto"
 import { EventEmitter } from "node:events"
-import { mkdir, mkdtemp, readdir, rm } from "node:fs/promises"
+import { chmod, mkdir, mkdtemp, readFile, readdir, rm, stat } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
+import { pathToFileURL } from "node:url"
 import { DatabaseSync } from "node:sqlite"
 import { Effect, Fiber } from "effect"
 import { makeModelProvider, type ModelRequest } from "../src/core/model.js"
@@ -19,11 +20,19 @@ import { WhatsAppAttribution } from "../src/adapters/msgplatforms/whatsapp/attri
 import { activityReport } from "../src/core/evidence/activity.js"
 import { makeWhatsAppParser, participantTag } from "../src/adapters/msgplatforms/whatsapp/messages.js"
 import { HistoryStore, readHistory } from "../src/adapters/msgplatforms/whatsapp/history.js"
+import { makeSqliteMemory } from "../src/adapters/storage/sqlite-memory.js"
 import type { Socket } from "../src/adapters/msgplatforms/whatsapp/transport.js"
 
 const me = { id: "1111:4@s.whatsapp.net", lid: "9999:4@lid", name: "Fixture bot" }
 const parseLive = makeWhatsAppParser(me, false), parseHistorical = makeWhatsAppParser(me, true)
 const room = "123456@g.us", pn = "2222@s.whatsapp.net", lid = "9999@lid"
+
+// Programmatic equivalent of a previously saved exact group selection for these synthetic accounts.
+function selectedGroups(options: NonNullable<Parameters<typeof makeWhatsAppDriver>[0]> & { owner?: string; groups?: readonly string[] }, runtime: Parameters<typeof makeWhatsAppDriver>[1]) {
+  const { owner = lid, groups = [room], ...native } = options
+  const account = "whatsapp:" + createHash("sha256").update("namespace\0" + owner).digest("hex")
+  return makeWhatsAppDriver(native, runtime, { account, chats: groups.map(id => ({kind:"group", id})) })
+}
 const raw = (id: string, sec: number, text: string, chat = room): WAMessage => ({
   key: { remoteJid: chat, participant: pn, id, fromMe: false }, pushName: "Sample speaker",
   messageTimestamp: sec, message: { conversation: text }
@@ -51,52 +60,61 @@ async function profile(t: TestContext, linked = false) {
   return { root, authDir }
 }
 
-test("legacy SQLite schema upgrades additively and duplicate replay fills only a missing matching reply", async t => {
-  const root = await mkdtemp(join(tmpdir(), "wa-migration-")); t.after(() => rm(root, { recursive: true, force: true }))
-  const account = "3333@s.whatsapp.net", filename = join(root, `history-${createHash("sha256").update(account).digest("hex")}.sqlite`)
+test("unsupported SQLite archive rejection preserves bytes, mode, journal and directory entries", async t => {
+  const root = await mkdtemp(join(tmpdir(), "wa-obsolete-schema-")); t.after(() => rm(root, { recursive: true, force: true }))
+  const account = "9000@lid", filename = join(root, `history-${createHash("sha256").update(account).digest("hex")}.sqlite`)
   const legacy = new DatabaseSync(filename)
-  legacy.exec("CREATE TABLE messages(chat TEXT NOT NULL,id TEXT NOT NULL,ts INTEGER NOT NULL,speaker TEXT NOT NULL,body TEXT NOT NULL,PRIMARY KEY(chat,id)); INSERT INTO messages VALUES('123456@g.us','old',10,'Participant [ab12cd34]','Aynen'); INSERT INTO messages VALUES('123456@g.us','receipt',11,'','');")
+  legacy.exec("CREATE TABLE messages(chat TEXT NOT NULL,id TEXT NOT NULL,ts INTEGER NOT NULL,speaker TEXT NOT NULL,body TEXT NOT NULL,PRIMARY KEY(chat,id)); INSERT INTO messages VALUES('123456@g.us','old',10,'Participant [ab12cd34]','Aynen');")
   legacy.close()
-  const store = new HistoryStore(root, account)
-  const request = cmdForHistory(), replay = { ...request, id: "old", timestamp: 10, text: "Aynen", speaker: "Ayşe [ab12cd34]", replyToId: "parent" }
-  try {
-    assert.equal(store.select(request, { limit: 5 })[0]?.replyToId, undefined)
-    for (const change of [{ timestamp: 9 }, { text: "different" }, { speaker: "Bob [12345678]" }]) {
-      assert.equal(store.remember({ ...replay, ...change }), undefined)
-      assert.equal(store.select(request, { limit: 5 })[0]?.replyToId, undefined)
-    }
-    assert.equal(store.remember(replay), undefined)
-    assert.equal(store.remember({ ...replay, replyToId: "conflict" }), undefined)
-    assert.equal(store.remember({ ...replay, id: "receipt", timestamp: 11 }), undefined)
-  } finally { store.close() }
-  const reopened = new HistoryStore(root, account)
-  try {
-    const selected = reopened.select(request, { limit: 5 })
-    assert.equal(selected.find(row => row.id === "old")?.replyToId, "parent")
-    assert.equal(selected.some(row => row.id === "receipt"), false)
-    assert.equal(selected[0]?.sequence, 1); assert.equal(selected[0]?.text, "Aynen")
-    assert.equal(reopened.reserveId(room, "receipt", 15), undefined)
-  } finally { reopened.close() }
+  await chmod(filename, 0o640)
+  const readArchive = () => {
+    const db = new DatabaseSync(`${pathToFileURL(filename).href}?immutable=1`, { readOnly: true })
+    try { return { journal: db.prepare("PRAGMA journal_mode").get()?.journal_mode, rows: db.prepare("SELECT * FROM messages").all() } }
+    finally { db.close() }
+  }
+  const beforeBytes = await readFile(filename), beforeMode = (await stat(filename)).mode & 0o777, beforeEntries = (await readdir(root)).sort()
+  const beforeJournalAndRows = readArchive()
+  assert.throws(() => new HistoryStore(root, account), /unsupported schema/)
+  assert.deepEqual(await readFile(filename), beforeBytes)
+  assert.equal((await stat(filename)).mode & 0o777, beforeMode)
+  assert.deepEqual(readArchive(), beforeJournalAndRows, "journal mode and persisted row data remain unchanged")
+  assert.deepEqual((await readdir(root)).sort(), beforeEntries, "immutable rejection does not create WAL, SHM, or journal files")
 })
 
 const cmdForHistory = (): ChatMessage => ({ chatId: room, threadId: room, id: "request", timestamp: 100, speaker: "Alice", text: "/ask", fromSelf: false, isDirect: false, mentionsSelf: false, historical: false })
 
-test("WhatsApp memory identities bind an active receipt to account and full participant identities", async t => {
+test("current native-LID archive schema reopens and rejects phone-keyed direct construction", async t => {
+  const root = await mkdtemp(join(tmpdir(), "wa-current-schema-")); t.after(() => rm(root, { recursive: true, force: true }))
+  const message: ChatMessage = { ...cmdForHistory(), id: "durable", timestamp: 10, text: "archive ownership survives restart", speakerKey: "stable-author", speakerName: "Renamed label" }
+  const first = new HistoryStore(root, me.lid)
+  first.remember(message)
+  first.close()
+  const filename = join(root, `history-${createHash("sha256").update("9999@lid").digest("hex")}.sqlite`)
+  const inheritedCurrent = new DatabaseSync(filename)
+  inheritedCurrent.close()
+  const second = new HistoryStore(root, me.lid)
+  try {
+    assert.deepEqual(second.select({ ...cmdForHistory(), timestamp: 20 }, { limit: 10 }).map(row => [row.id, row.text, row.speakerName, row.speakerKey]),
+      [["durable", "archive ownership survives restart", "Renamed label", "stable-author"]])
+    assert.throws(() => new HistoryStore(root, "1111@s.whatsapp.net"), /canonical native account LID/)
+  } finally { second.close() }
+})
+
+test("WhatsApp memory identities bind an active receipt to account and full participant identities", { timeout: 5000 }, async t => {
   const { root } = await profile(t, true)
-  const driver = makeWhatsAppDriver({ stateDir: root, allowedChats: [room] }, {
+  let corruptReceipt: (() => void) | undefined
+  const driver = selectedGroups({ stateDir: root }, {
     connect(auth) {
       const { sock, ev } = fakeSocket(auth.creds.me)
       setImmediate(() => {
         ev.emit("connection.update", { connection: "open" })
-        const first = { ...raw("peer-one", 10, "hello"), pushName: "Same name" }
-        const second = { ...raw("peer-two", 11, "hello"), key: { ...raw("peer-two", 11, "hello").key, participant: "3333@s.whatsapp.net" }, pushName: "Same name" }
+        const first = { ...raw("peer-one", 10, "hello"), key: { ...raw("peer-one", 10, "hello").key, participant: "90001:4@lid", participantAlt: pn }, pushName: "Same name" }
+        const second = { ...raw("peer-two", 11, "hello"), key: { ...raw("peer-two", 11, "hello").key, participant: "90002@lid", participantAlt: "3333@s.whatsapp.net" }, pushName: "Same name" }
         const unknown = { ...raw("peer-unknown", 12, "hello"), key: { remoteJid: room, id: "peer-unknown", fromMe: false } }
         const alias = { ...raw("peer-alias", 13, "hello"), key: { remoteJid: room, id: "peer-alias", fromMe: false,
-          participant: "90001:4@lid", participantAlt: first.key.participant } }
+          participant: "90001:4@lid", participantAlt: "2223@s.whatsapp.net" } }
+        corruptReceipt = () => { first.key.participantAlt = "90003@lid" }
         notify(ev, [first, second, unknown, alias])
-        assert.equal(driver.memoryIdentity?.(emitted[2]!), undefined)
-        first.key.participant = second.key.participant
-        assert.equal(driver.memoryIdentity?.(emitted[0]!), undefined, "a reused native object must not retarget note ownership")
         close(ev, DisconnectReason.connectionReplaced)
       })
       return sock
@@ -108,30 +126,35 @@ test("WhatsApp memory identities bind an active receipt to account and full part
     emitted.push(message)
     const identity = driver.memoryIdentity?.(message)
     if (identity) identities.push(identity)
+    if (message.id === "peer-one") {
+      corruptReceipt?.()
+      assert.equal(driver.memoryIdentity?.(message), undefined, "receipt rechecks all current claims rather than trusting normalization")
+    }
   })), /replaced/)
   const [first, second] = identities
-  assert.ok(first && second)
+  assert.ok(first && second, `expected verified speaker events; got ${JSON.stringify(emitted)}`)
   assert.equal(first.namespace, second.namespace)
   assert.notEqual(first.author, second.author)
-  assert.deepEqual(identities[2], first, "matching native phone metadata keeps ownership stable on a LID-addressed receipt")
+  assert.deepEqual(identities[2], first, "matching native LID keeps ownership stable despite changed phone metadata")
+  assert.equal(driver.memoryIdentity?.(emitted[2]!), undefined, "a missing native participant has no trusted author")
+  assert.equal(driver.memoryIdentity?.(emitted[0]!), undefined, "a reused native object must not retarget note ownership")
   assert.match(first.namespace, /^whatsapp:[0-9a-f]{64}$/u)
   assert.match(first.author, /^[0-9a-f]{64}$/u)
-  assert.equal(driver.memoryIdentity?.(emitted[2]!), undefined, "a missing native participant has no trusted author")
   assert.equal(driver.memoryIdentity?.({ ...emitted[0]! }), undefined)
 
   const other = await profile(t)
   let otherIdentity: ReturnType<NonNullable<typeof driver.memoryIdentity>> | undefined
-  const otherDriver = makeWhatsAppDriver({ stateDir: other.root, allowedChats: [room] }, {
+  const otherDriver = selectedGroups({ stateDir: other.root, owner: "3333@lid" }, {
     async auth(directory) {
       const state = await useMultiFileAuthState(directory)
-      state.state.creds.me = { id: "3333@s.whatsapp.net" }
+      state.state.creds.me = { id: "3333@s.whatsapp.net", lid: "3333@lid" }
       return state
     },
     connect(auth) {
       const { sock, ev } = fakeSocket(auth.creds.me)
       setImmediate(() => {
         ev.emit("connection.update", { connection: "open" })
-        notify(ev, [raw("other-account", 20, "hello")])
+        notify(ev, [{ ...raw("other-account", 20, "hello"), key: { ...raw("other-account", 20, "hello").key, participant: "33331@lid" } }])
         close(ev, DisconnectReason.connectionReplaced)
       })
       return sock
@@ -140,6 +163,90 @@ test("WhatsApp memory identities bind an active receipt to account and full part
   await assert.rejects(Effect.runPromise(otherDriver.run(message => { otherIdentity = otherDriver.memoryIdentity?.(message) })), /replaced/)
   assert.ok(otherIdentity)
   assert.notEqual(otherIdentity.namespace, first.namespace, "account changes produce a separate namespace")
+})
+
+test("WhatsApp archive and note ownership survive phone changes while recycled numbers cannot reuse grants", { timeout: 5000 }, async t => {
+  const root = await mkdtemp(join(tmpdir(), "wa-stable-lid-restart-")); t.after(() => rm(root, { recursive: true, force: true }))
+  const accountLid = "7000@lid"
+  let authorLid = "9001@lid"
+  let meNow: Contact = { id: "1111@s.whatsapp.net", lid: accountLid, name: "First label" }
+  let connectCalls = 0, eventOrdinal = 0
+  const runtime = {
+    async auth(directory: string) {
+      const state = await useMultiFileAuthState(directory)
+      state.state.creds.me = meNow
+      return state
+    },
+    connect(state: Parameters<NonNullable<NonNullable<Parameters<typeof makeWhatsAppDriver>[1]>["connect"]>>[0], listing?: boolean) {
+      connectCalls++
+      const { sock, ev } = fakeSocket(state.creds.me)
+      sock.groupFetchAllParticipating = async () => ({ [room]: { id: room, subject: "Stable room" } })
+      setImmediate(() => {
+        ev.emit("connection.update", { connection: "open" })
+        if (listing) return
+        const ordinal = ++eventOrdinal
+        const message = { ...raw(`restart-${ordinal}`, 100 + ordinal, `durable ${ordinal}`), pushName: ordinal === 1 ? "Old author label" : ordinal === 2 ? "New author label" : "Recycled author label",
+          key: { ...raw(`restart-${ordinal}`, 100 + ordinal, "").key, participant: authorLid,
+            participantAlt: ordinal === 1 ? "3333@s.whatsapp.net" : "1111@s.whatsapp.net" } }
+        notify(ev, [message])
+        close(ev, DisconnectReason.connectionReplaced)
+      })
+      return sock
+    }
+  }
+  const driver = makeWhatsAppDriver({ stateDir: root }, runtime)
+  const inventory = await Effect.runPromise(driver.discoverChats)
+  const selection = { account: inventory.account!, chats: [{ kind: "group" as const, id: room }] }
+  const selected = driver.withSelection!(selection)
+  const identities: NonNullable<ReturnType<NonNullable<typeof selected.memoryIdentity>>>[] = []
+  const runStart = async () => assert.rejects(Effect.runPromise(selected.run(message => {
+    const identity = selected.memoryIdentity?.(message)
+    if (identity) identities.push(identity)
+  })), /replaced/)
+  const memory = makeSqliteMemory(join(root, "actual-notes"))
+  const scope = (identity: { namespace: string }) => ({ namespace: identity.namespace, chatId: room, threadId: room })
+  await runStart()
+  assert.equal(identities.length, 1)
+  const savedIdentity = identities[0]!
+  assert.equal(await Effect.runPromise(memory.add(scope(savedIdentity), savedIdentity.author, "persisted by native author")), "added")
+  meNow = { id: "2222@s.whatsapp.net", lid: accountLid, name: "Changed account label" }
+  await runStart()
+  assert.equal(identities.length, 2)
+  assert.deepEqual(identities[1], savedIdentity, "same native account/author LIDs preserve note ownership across phone and label changes")
+  assert.deepEqual(await Effect.runPromise(memory.list(scope(identities[1]!))), ["persisted by native author"], "actual SQLite notes reopen under the same LIDs")
+  authorLid = "9002@lid"
+  await runStart()
+  assert.equal(identities.length, 3)
+  assert.notEqual(identities[2]!.author, savedIdentity.author)
+  assert.equal(await Effect.runPromise(memory.forget(scope(identities[2]!), identities[2]!.author, "persisted by native author")), false,
+    "a recycled phone with a new native author cannot remove the prior author's note")
+  assert.deepEqual(await Effect.runPromise(memory.list(scope(savedIdentity))), ["persisted by native author"])
+  const history = new HistoryStore(join(root, "whatsapp-account-default"), accountLid)
+  try {
+    assert.deepEqual(history.select({ ...cmdForHistory(), timestamp: 200_000 }, { limit: 10 }).map(message => [message.id, message.text, message.speakerName]), [
+      ["restart-1", "durable 1", "Old author label"], ["restart-2", "durable 2", "New author label"], ["restart-3", "durable 3", "Recycled author label"]
+    ])
+  } finally { history.close() }
+  meNow = { id: "2222@s.whatsapp.net", lid: "7001@lid", name: "Recycled phone" }
+  let emitted = 0
+  const recycled = driver.withSelection!(selection)
+  const before = connectCalls
+  await assert.rejects(Effect.runPromise(recycled.run(() => { emitted++ })), /does not match the selected conversations/)
+  assert.equal(connectCalls, before, "a recycled phone is rejected before connecting or opening the selected archive")
+  assert.equal(emitted, 0)
+  const newAccount = new HistoryStore(join(root, "whatsapp-account-default"), "7001@lid")
+  try { assert.deepEqual(newAccount.select({ ...cmdForHistory(), timestamp: 200_000 }, { limit: 10 }), []) }
+  finally { newAccount.close() }
+  const fresh = await Effect.runPromise(driver.discoverChats)
+  const recycledAccount = driver.withSelection({account:fresh.account, chats:selection.chats})
+  const freshIdentity: ReturnType<NonNullable<typeof recycledAccount.memoryIdentity>>[] = []
+  await assert.rejects(Effect.runPromise(recycledAccount.run(message => {
+    const identity = recycledAccount.memoryIdentity?.(message)
+    if (identity) freshIdentity.push(identity)
+  })), /replaced/)
+  assert.equal(freshIdentity.length, 1)
+  assert.notEqual(freshIdentity[0]!.namespace, savedIdentity.namespace)
+  assert.deepEqual(await Effect.runPromise(memory.list(scope(freshIdentity[0]!))), [], "a fresh account on the recycled phone has no prior notes")
 })
 
 test("the native parser preserves owner and replay provenance without routing by text", () => {
@@ -195,9 +302,9 @@ test("the parser strips only authenticated PN/LID mentions and handles caption t
   assert.equal(candidate("@99990 recap our last three messages",[lid]).textWithoutSelfMention,"@99990 recap our last three messages")
   assert.equal(candidate("@9999 recap our last three messages",[]).mentionsSelf,false)
   for (const chat of ["status@broadcast","abc@newsletter","123@broadcast"]) assert.equal(parseLive(raw("x",10,"x",chat)),undefined)
-  assert.equal(parseLive(raw("x",10,"x",pn))?.isDirect, true)
+  assert.equal(parseLive(raw("x",10,"x",pn)), undefined, "a PN-only direct envelope has no stable peer identity")
   const lidMessage = raw("lid-direct", 10, "x", "9876@lid")
-  assert.equal(parseLive({ ...lidMessage, key: { ...lidMessage.key, participant: undefined } })?.isDirect, true)
+  assert.equal(parseLive({ ...lidMessage, key: { ...lidMessage.key, participant: undefined } }), undefined, "direct parsers require an admitted canonical peer")
   assert.equal(parseLive({ ...lidMessage, key: { ...lidMessage.key, remoteJid: lid, participant: undefined } }), undefined, "own linked LID")
   assert.equal(parseLive({ ...mention(), message:{ viewOnceMessage:{ message:{ imageMessage:{caption:"private"} } } } }),undefined)
 })
@@ -223,10 +330,39 @@ test("setup: display QR, persist creds, recreate socket after pre-open 515, exit
   assert.deepEqual(await readdir(join(root,"whatsapp-account-default")),["auth"])
 })
 
+test("setup never saves an unconfirmed or changed account, even after an early creds.update", async t => {
+  for (const mode of ["missing-live","missing-creds","conflict","replaced"] as const) {
+    const {root,authDir} = await profile(t,mode === "replaced")
+    const file = join(authDir,"creds.json")
+    const before = mode === "replaced" ? await readFile(file) : undefined
+    const next = {...me,lid:"81234@lid"}
+    let saves = 0
+    const driver = makeWhatsAppDriver({stateDir:root},{
+      async auth(dir) {
+        const {state,saveCreds} = await useMultiFileAuthState(dir)
+        return {state,saveCreds:async()=>{ saves++; await saveCreds() }}
+      },
+      connect(auth) {
+        const {sock,ev} = fakeSocket(mode === "missing-live" ? undefined : mode === "conflict" ? me : next)
+        setImmediate(()=>{
+          auth.creds.me = mode === "missing-creds" ? {id:me.id} : next
+          ev.emit("creds.update",{me:auth.creds.me})
+          setImmediate(()=>ev.emit("connection.update",{connection:"open"}))
+        })
+        return sock
+      }
+    })
+    await assert.rejects(Effect.runPromise(driver.setup),/did not confirm the linked account LID/,mode)
+    assert.equal(saves,0,mode)
+    if (before) assert.deepEqual(await readFile(file),before)
+    else await assert.rejects(readFile(file),{code:"ENOENT"})
+  }
+})
+
 test("phone-code setup is optional; missing unattended auth fails without opening any socket", async t => {
   const { root } = await profile(t); let connects = 0
-  const opts = { stateDir:root, allowedChats:[room] }
-  await assert.rejects(Effect.runPromise(makeWhatsAppDriver(opts,{connect(){ connects++; throw Error() }}).run(()=>{})),/setup/)
+  const opts = { stateDir:root }
+  await assert.rejects(Effect.runPromise(selectedGroups(opts,{connect(){ connects++; throw Error() }}).run(()=>{})),/setup/)
   assert.equal(connects,0)
   const seen: string[]=[]
   const driver = makeWhatsAppDriver({ ...opts, pairingPhone:"1234567890" }, {
@@ -244,7 +380,7 @@ test("active and passive listeners require explicit group IDs before opening a p
   for (const opts of [{}, { allowedChats: [pn] }, { allowedChats: [room, lid] }, { allowedChats: [room], allowAllChats: true }]) {
     const driver = makeWhatsAppDriver({ stateDir: root, ...opts }, { connect() { throw Error("unexpected connection") } })
     for (const effect of [driver.run(() => {}), driver.listenOnly!(() => {})]) {
-      await assert.rejects(Effect.runPromise(effect), /WHATSAPP_ALLOWED_CHATS/)
+      await assert.rejects(Effect.runPromise(effect), /--list-chats/)
     }
   }
   assert.deepEqual(await readdir(root), [])
@@ -254,7 +390,7 @@ test("only allowlisted groups enter the live feed or archive, including synced h
   const { root } = await profile(t, true), { sock, ev } = fakeSocket(me)
   const stop = new AbortController(), seen: ChatMessage[] = []
   const foreign = "765432@g.us"
-  const driver = makeWhatsAppDriver({ stateDir: root, allowedChats: [room] }, { connect() {
+  const driver = selectedGroups({ stateDir: root }, { connect() {
     setImmediate(() => {
       ev.emit("connection.update", { connection: "open" })
       for (const chat of [room, pn, lid, foreign]) {
@@ -267,7 +403,7 @@ test("only allowlisted groups enter the live feed or archive, including synced h
   } })
   await assert.rejects(Effect.runPromise(driver.run(m => seen.push(m)), { signal: stop.signal }))
   assert.deepEqual(seen.map(m => [m.chatId, m.id, m.mentionsSelf]), [[room, "ask", false]])
-  const db = new HistoryStore(join(root, "whatsapp-account-default"), me.id)
+  const db = new HistoryStore(join(root, "whatsapp-account-default"), me.lid)
   try {
     const count = (chat: string) => db.count({ ...seen[0]!, id: "after", timestamp: 300_000, chatId: chat }, { limit: 50 })
     assert.deepEqual([room, pn, lid, foreign].map(count), [1, 0, 0, 0]) // peer ask is a replay receipt, not a second original
@@ -275,18 +411,43 @@ test("only allowlisted groups enter the live feed or archive, including synced h
   } finally { db.close() }
 })
 
-test("the native parser recognizes exact human direct JIDs and binds the peer to the remote JID", () => {
-  const direct = (id: string, fromMe = false, participant?: string): WAMessage => ({
-    key: { remoteJid: pn, id, fromMe, ...(participant ? { participant } : {}) }, pushName: "Direct peer", messageTimestamp: 300,
+test("native identity claims agree before body access and device-qualified direct JIDs normalize safely", () => {
+  const a = "8123@lid"
+  const native = { ...raw("claims", 10, "private body"), participant: "8123:7@lid",
+    key: { ...raw("claims", 10, "").key, participant: "8123:2@lid", participantAlt: "8123:9@lid" } }
+  assert.equal(parseLive(native)?.speakerKey, participantTag(room, a), "device-qualified aliases resolve to one native author")
+  const conflict = { ...native, participant: "9123@lid" }
+  let bodyRead = false
+  Object.defineProperty(conflict, "message", { get() { bodyRead = true; return { conversation: "private body" } } })
+  assert.equal(parseLive(conflict), undefined)
+  assert.equal(bodyRead, false, "conflicting claims are rejected before message-body access")
+  for (const malformed of ["0@lid", "12:device@lid", "12:3:4@lid", "12:3@lid:other"]) {
+    assert.equal(parseLive({ ...raw("bad-claim", 10, "secret"), key: { ...raw("bad-claim", 10, "").key, participant: malformed } }), undefined, malformed)
+  }
+  const direct = { ...raw("device-direct", 10, "hello", "2222:4@s.whatsapp.net"), key: {
+    ...raw("device-direct", 10, "", "2222:4@s.whatsapp.net").key, remoteJid: "2222:4@s.whatsapp.net", remoteJidAlt: "8888:6@lid",
+    participant: "8888:2@lid", participantAlt: "8888:9@lid"
+  } }
+  assert.equal(makeWhatsAppParser(me, false, "8888@lid")(direct)?.chatId, "8888@lid")
+  assert.equal(makeWhatsAppParser(me, false, "8888@lid")({ ...direct, participant: "9999@lid" }), undefined)
+  const pnOnly = parseLive({ ...raw("pn-group", 10, "hello"), key: { ...raw("pn-group", 10, "").key, participant: pn } })
+  assert.equal(pnOnly?.speakerKey, null, "phone-only group evidence remains unlinked")
+})
+
+test("the native parser binds a direct PN envelope only to its matching authenticated LID", () => {
+  const peerLid = "8888@lid"
+  const direct = (id: string, fromMe = false, participant?: string, alternate: string | null = peerLid): WAMessage => ({
+    key: { remoteJid: pn, ...(alternate ? { remoteJidAlt: alternate } : {}), id, fromMe, ...(participant ? { participant } : {}) }, pushName: "Direct peer", messageTimestamp: 300,
     message: { conversation: "hello" }
   })
-  assert.equal(parseLive(direct("direct"))?.isDirect, true)
-  assert.equal(parseLive(direct("conflict", false, "3333@s.whatsapp.net")), undefined)
-  assert.equal(parseLive(direct("from-me", true)), undefined)
-  assert.equal(parseLive({ ...direct("missing-origin"), key: { remoteJid: pn, id: "missing-origin" } }), undefined)
-  assert.equal(parseLive(direct("normal"))?.speakerKey, participantTag(pn, pn))
-  assert.equal(parseLive({ ...direct("broadcast"), key: { ...direct("broadcast").key, remoteJid: "status@broadcast" } }), undefined)
-  assert.equal(parseLive({ ...direct("group"), key: { ...direct("group").key, remoteJid: room } })?.isDirect, false)
+  const parseDirect = makeWhatsAppParser(me, false, peerLid)
+  assert.equal(parseDirect(direct("direct"))?.chatId, peerLid)
+  assert.equal(parseDirect(direct("conflict", false, "3333@s.whatsapp.net")), undefined)
+  assert.equal(parseDirect(direct("from-me", true)), undefined)
+  assert.equal(parseDirect(direct("missing-alt", false, undefined, null)), undefined)
+  assert.equal(parseDirect(direct("foreign-alt", false, undefined, "7777@lid")), undefined)
+  assert.equal(parseDirect(direct("normal"))?.speakerKey, participantTag(peerLid, peerLid))
+  assert.equal(parseDirect({ ...direct("broadcast"), key: { ...direct("broadcast").key, remoteJid: "status@broadcast" } }), undefined)
 })
 
 test("WhatsApp direct selection is exact and account-bound before native history or delivery", async t => {
@@ -301,36 +462,37 @@ test("WhatsApp direct selection is exact and account-bound before native history
     setImmediate(() => {
       ev.emit("chats.upsert", [{ id: "8888@lid", name: "Before verification" }])
       ev.emit("connection.update", { connection: "open" })
-      ev.emit("messaging-history.set", { get messages() { return assert.fail("listing accessed the preview") }, chats: [{ id: pn, name: "Fixture peer" }], contacts: [] })
-      ev.emit("chats.upsert", [{ id: "7777@lid", name: "Second" }, { id: "1111@s.whatsapp.net", name: "Self" }])
+      ev.emit("messaging-history.set", { get messages() { return assert.fail("listing accessed the preview") }, chats: [{ id: pn, lidJid: "8888@lid", name: "Fixture peer" }], contacts: [] })
+      ev.emit("chats.upsert", [{ id: "7777@lid", name: "Second" }, { id: "1111@s.whatsapp.net", lidJid: me.lid, name: "Self" }])
     })
     return sock
   } })
   const inventory = await Effect.runPromise(discovery.discoverChats!)
   assert.match(inventory.account!, /^whatsapp:/u)
-  assert.deepEqual(inventory.chats, [{ id: room, name: "Fixture group", kind: "group" }, { id: pn, name: "Fixture peer", kind: "direct" }, { id: "7777@lid", name: "Second", kind: "direct" }])
+  assert.deepEqual(inventory.chats, [{ id: room, name: "Fixture group", kind: "group" }, { id: "8888@lid", name: "Fixture peer", kind: "direct" }, { id: "7777@lid", name: "Second", kind: "direct" }])
   assert.equal(inventory.manualDirect?.accepts("7777@lid"), true)
   assert.equal(inventory.manualDirect?.accepts("1111@s.whatsapp.net"), false)
   assert.equal(discoveryHistoryReads, 0)
   assert.throws(() => discovery.withSelection!({ account: inventory.account!, chats: [{ kind: "group", id: room, authors: ["1"] }] }), /without author grants/)
   const empty = discovery.withSelection!({ account: inventory.account!, chats: [] })
-  await assert.rejects(Effect.runPromise(empty.run(() => {})), /WHATSAPP_ALLOWED_CHATS/)
+  await assert.rejects(Effect.runPromise(empty.run(() => {})), /--list-chats/)
   assert.throws(() => discovery.withSelection!({ account: inventory.account!, chats: [{ kind: "group", id: pn }, { kind: "direct", id: pn }] }), /invalid conversation kind/)
-  const mismatched = discovery.withSelection!({ account: "whatsapp:wrong", chats: [{ kind: "direct", id: pn }] })
+  const mismatched = discovery.withSelection!({ account: "whatsapp:" + "0".repeat(64), chats: [{ kind: "direct", id: "8888@lid" }] })
   await assert.rejects(Effect.runPromise(mismatched.run(() => {})), /does not match the selected conversations/)
   const direct = (id: string, sec: number, text: string, peer = pn, fromMe = false): WAMessage => ({
-    key: { remoteJid: peer, id, fromMe }, pushName: "Direct peer", messageTimestamp: sec, message: { conversation: text }
+    key: { remoteJid: peer, remoteJidAlt: peer === pn ? "8888@lid" : undefined, id, fromMe }, pushName: "Direct peer", messageTimestamp: sec, message: { conversation: text }
   })
   const old = direct("old-direct", 299, "private context")
   const command = direct("direct-command", 300, "@Gokai hello")
-  const unselected = direct("unselected", 301, "@Gokai do not retain", "3333@s.whatsapp.net")
+  const stale = direct("pre-open-direct", 298, "@Gokai stale event")
+  const unselected = { ...direct("unselected", 301, "@Gokai do not retain", "3333@s.whatsapp.net"), key: { ...direct("unselected", 301, "@Gokai do not retain", "3333@s.whatsapp.net").key, remoteJidAlt: "3333@lid" } }
   const ownOutgoing = direct("own-outgoing", 301, "@Gokai do not retain", pn, true)
-  const liveDriver = makeWhatsAppDriver({ stateDir: root, allowedChats: [room] }, { historyWaitMs: 1, connect() {
-    setImmediate(() => { ev.emit("connection.update", { connection: "open" }); notify(ev, [old, unselected, ownOutgoing, command]) })
+  const liveDriver = makeWhatsAppDriver({ stateDir: root }, { historyWaitMs: 1, connect() {
+    setImmediate(() => { notify(ev, [stale]); ev.emit("connection.update", { connection: "open" }); notify(ev, [old, stale, unselected, ownOutgoing, command]) })
     return sock
   } })
-  // Use the immutable account-bound selection rather than the original broad legacy configuration.
-  const selected = liveDriver.withSelection!({ account: inventory.account!, chats: [{ kind: "direct", id: pn }] })
+  // Bind this listener to the account that supplied the inventory.
+  const selected = liveDriver.withSelection!({ account: inventory.account!, chats: [{ kind: "direct", id: "8888@lid" }] })
   let finish!: () => void, handlingError: unknown
   const handled = new Promise<void>(resolve => { finish = resolve })
   const fiber = Effect.runFork(selected.run(message => {
@@ -344,9 +506,9 @@ test("WhatsApp direct selection is exact and account-bound before native history
   await handled
   assert.equal(handlingError, undefined)
   await Effect.runPromise(Fiber.interrupt(fiber))
-  assert.deepEqual(received.map(message => message.id), ["old-direct", "direct-command"])
+  assert.deepEqual(received.map(message => message.id), ["old-direct", "direct-command"], "PN-primary + native LID pre-open replay is suppressed")
   assert.equal(sends.length, 1)
-  assert.equal(sends[0]![0], pn)
+  assert.equal(sends[0]![0], "8888@lid")
   assert.equal(sends[0]![2].quoted.key.id, "direct-command")
 })
 
@@ -370,10 +532,10 @@ test("a changed live WhatsApp account is rejected before selected traffic is ret
         sock.user = openedAs; ev.emit("connection.update", { connection: "open" }); notify(ev, [early("after", pn)])
       })
       return sock
-    } }).withSelection({ account, chats: [{ kind: "direct", id: pn }, { kind: "group", id: room }] })
+    } }).withSelection({ account, chats: [{ kind: "direct", id: "8888@lid" }, { kind: "group", id: room }] })
     const bot = runBot({ ...driver, run: (emit, ...rest) => driver.run(m => { emitted++; emit(m) }, ...rest) },
       { planIntent: () => { plans++; return Effect.die("unexpected intent") }, summarize: () => Effect.die("unexpected summary") },
-      { botName: "Gokai", allowedDirectChats: [pn] })
+      { botName: "Gokai", allowedDirectChats: ["8888@lid"] })
     await assert.rejects(Effect.runPromise(bot), /account identity changed/)
     assert.deepEqual({ bodyReads, emitted, plans, sends }, { bodyReads: 0, emitted: 0, plans: 0, sends: 0 })
     assert.deepEqual(await readdir(join(root, "whatsapp-account-default")), ["auth"], "not even an empty history database or receipt")
@@ -384,7 +546,7 @@ test("WhatsApp re-verifies every socket before resuming the account archive", { 
   const { root } = await profile(t, true)
   let connections = 0, sends = 0
   const seen: ChatMessage[] = []
-  const driver = makeWhatsAppDriver({ stateDir: root, allowedChats: [room] }, { retryMs: 1, connect() {
+  const driver = selectedGroups({ stateDir: root }, { retryMs: 1, connect() {
     const { sock, ev } = fakeSocket(), first = ++connections === 1
     sock.sendMessage = async () => { sends++ }
     setImmediate(() => {
@@ -429,7 +591,7 @@ test("listen-only connects without ingesting, archiving, backfilling, or sending
   let reads = 0, sends = 0, ready = 0
   sock.sendMessage = async () => { sends++ }
   sock.fetchMessageHistory = async () => { reads++; return "unexpected" }
-  const driver = makeWhatsAppDriver({ stateDir: root, allowedChats: [room, "second@g.us"] }, { connect(_auth, passive) {
+  const driver = selectedGroups({ stateDir: root, groups: [room, "second@g.us"] }, { connect(_auth, passive) {
     assert.equal(passive, true)
     setImmediate(() => ev.emit("connection.update", { connection: "open" }))
     return sock
@@ -448,7 +610,7 @@ test("unattended saved QR auth retries transient pre-open close; replaced/revoke
   const { root }=await profile(t,true)
   for (const [terminal, expected] of [[DisconnectReason.connectionReplaced,/replaced/],[DisconnectReason.loggedOut,/revoked/],[DisconnectReason.badSession,/invalid/],[DisconnectReason.forbidden,/refused/]] as const) {
     let connections=0
-    const driver=makeWhatsAppDriver({stateDir:root,allowedChats:[room]}, {
+    const driver=selectedGroups({stateDir:root}, {
       retryMs:1, connect(auth) {
         const { sock,ev }=fakeSocket(auth.creds.me), code=++connections===1?DisconnectReason.connectionLost:terminal
         setImmediate(()=>close(ev,code));return sock
@@ -464,7 +626,7 @@ test("an empty public mention uses the real adapter sendMessage with native quot
   let reads = 0, providerCalls = 0
   sock.fetchMessageHistory = async () => { reads++; throw Error("Help must not fetch history") }
   sock.sendMessage = async (...args) => { sent.push(args); setImmediate(() => stop.abort()) }
-  const driver = makeWhatsAppDriver({ stateDir: root, allowedChats: [room] }, { connect() {
+  const driver = selectedGroups({ stateDir: root }, { connect() {
     setImmediate(() => { ev.emit("connection.update", { connection:"open" }); notify(ev, [request]) })
     return sock
   } })
@@ -498,7 +660,7 @@ test("addressed owner requests work while synchronously echoed mentions are supp
     if (sent.length === 1) setImmediate(() => notify(ev, [owner("H2")]))
     else { setImmediate(() => stop.abort()); throw Error("synthetic acknowledgement lost") }
   }
-  const driver = makeWhatsAppDriver({ stateDir: root, allowedChats: [room] }, { connect() {
+  const driver = selectedGroups({ stateDir: root }, { connect() {
     setImmediate(() => { ev.emit("connection.update", { connection: "open" }); notify(ev, [owner("H1"), owner("H1")]) })
     return sock
   } })
@@ -511,7 +673,7 @@ test("addressed owner requests work while synchronously echoed mentions are supp
   assert.ok(sent.every(([, , opts]) => !!opts.messageId))
   assert.notEqual(sent[0]![2].messageId, sent[1]![2].messageId)
 
-  const restart = makeWhatsAppDriver({ stateDir: root, allowedChats: [room] }, { connect() {
+  const restart = selectedGroups({ stateDir: root }, { connect() {
     const { sock: reopened, ev: bus } = fakeSocket(me)
     setImmediate(() => {
       notify(bus, [owner("pre-open")]); bus.emit("connection.update", { connection: "open" })
@@ -532,7 +694,7 @@ test("a live linked owner may use the callsign, while a synchronous callsign ech
   const sent: Parameters<Socket["sendMessage"]>[] = []
   sock.sendMessage = async (...args) => { sent.push(args); notify(ev, [{ ...raw(args[2]!.messageId!, 301, "@Gokai 2+2?"), key: { remoteJid: room, id: args[2]!.messageId, fromMe: true } }]); setImmediate(() => stop.abort()) }
   const owner: WAMessage = { ...raw("owner-name", 300, "@Gokai 2+2?"), key: { remoteJid: room, id: "owner-name", fromMe: true } }
-  const driver = makeWhatsAppDriver({ stateDir: root, allowedChats: [room], botName: "@Gokai" }, { connect() {
+  const driver = selectedGroups({ stateDir: root, botName: "@Gokai" }, { connect() {
     setImmediate(() => {
       ev.emit("connection.update", { connection: "open" })
       const replay = { ...owner, key: { ...owner.key, id: "historical-owner-ping" } }
@@ -554,42 +716,37 @@ test("a live linked owner may use the callsign, while a synchronous callsign ech
   assert.equal(sent[0]![1].text, "🤖 2+2 is 4.")
 })
 
-test("history resolves missing push names only through a stable observed group participant tag", async t => {
+test("history captures labels per row and binds authors only through native LIDs", async t => {
   const directory = await mkdtemp(join(tmpdir(), "chat-history-attribution-"))
   t.after(() => rm(directory, { recursive: true, force: true }))
-  const store = new HistoryStore(directory, me.id)
+  const store = new HistoryStore(directory, me.lid)
   t.after(() => store.close())
-  const missing = parseHistorical({ ...raw("old", 10, "I am leaving because of my shift."), pushName: undefined })!
-  const named = parseHistorical({ ...raw("new", 20, "Ayşe Yılmaz"), pushName: "Ayşe Yılmaz" })!
-  assert.match(missing.speaker, /^Participant \[[0-9a-f]{8}\]$/)
-  assert.equal(named.speaker.replace(/^Ayşe Yılmaz/, "Participant"), missing.speaker)
+  const nativeAuthor = "90001@lid"
+  const missing = parseHistorical({ ...raw("old", 10, "I am leaving because of my shift."), key: { ...raw("old", 10, "").key, participant: nativeAuthor }, pushName: undefined })!
+  const named = parseHistorical({ ...raw("new", 20, "Ayşe Yılmaz"), key: { ...raw("new", 20, "").key, participant: nativeAuthor }, pushName: "Ayşe Yılmaz" })!
+  assert.equal(missing.speaker, "Participant")
+  assert.equal(named.speaker, "Ayşe Yılmaz")
   const noIdentityA = parseHistorical({ ...raw("anonymous-a", 30, "A"), key: { remoteJid: room, id: "anonymous-a", fromMe: false, participant: undefined }, pushName: undefined })!
   const noIdentityB = parseHistorical({ ...raw("anonymous-b", 31, "B"), key: { remoteJid: room, id: "anonymous-b", fromMe: false, participant: undefined }, pushName: undefined })!
-  assert.notEqual(noIdentityA.speaker, noIdentityB.speaker)
+  assert.equal(noIdentityA.speaker, noIdentityB.speaker, "unlinked group participants are not assigned transferable author identities")
   store.remember(missing); store.remember(named); store.remember(noIdentityA); store.remember(noIdentityB)
   const selected = store.select({ chatId: room, threadId: room, id: "anchor", timestamp: 100_000, speaker: "operator", text: "/ask", fromSelf: false, isDirect: false, mentionsSelf: false, historical: false }, { limit: 4 })
-  assert.equal(selected[0]!.speaker, named.speaker)
+  assert.equal(selected[0]!.speaker, "Participant", "a later push name is not backfilled onto an older archive row")
   assert.equal(selected[1]!.speaker, named.speaker)
-  assert.notEqual(selected[2]!.speaker, selected[3]!.speaker)
+  assert.equal(selected[2]!.speaker, selected[3]!.speaker)
   assert.ok(selected[0]!.speakerKey); assert.equal(selected[0]!.speakerKey, selected[1]!.speakerKey)
-  assert.deepEqual(selected.map(m => m.senderHash), [participantTag(room,pn),participantTag(room,pn),undefined,undefined])
+  const nativeAuthorHash = createHash("sha256").update(participantTag(room,nativeAuthor)).digest("hex").slice(0, 8)
+  assert.deepEqual(selected.map(m => m.senderHash), [nativeAuthorHash,nativeAuthorHash,undefined,undefined])
   assert.equal(selected[2]!.speakerKey, null); assert.equal(selected[3]!.speakerKey, null)
-  // Earlier databases assigned *every* missing sender the group hash. Never transfer a name across that tag.
-  const legacy = participantTag(room, room)
-  store.remember({ ...missing, id: "legacy-unknown", speaker: `Participant [${legacy}]` })
-  store.remember({ ...named, id: "legacy-named", speaker: `Someone else [${legacy}]` })
-  store.remember({ ...named, id: "changed", speaker: named.speaker.replace("Ayşe Yılmaz", "Different name") })
+  store.remember({ ...named, id: "changed", speaker: "Different name" })
   const later = store.select({ ...missing, timestamp: 100_000, id: "later" }, { limit: 10 })
-  assert.equal(later.find(m => m.id === "old")!.speaker, missing.speaker) // conflicting names, no backfill
-  const unknown = later.find(m => m.id === "legacy-unknown")!.speaker
-  assert.match(unknown, /^Participant /); assert.ok(!unknown.includes(legacy))
-  assert.ok(later.filter(m=>m.id.startsWith("legacy-")).every(m=>m.speakerKey === null && m.senderHash === undefined))
-  assert.notEqual(unknown.slice(-10), later.find(m => m.id === "legacy-named")!.speaker.slice(-10))
+  assert.equal(later.find(m => m.id === "old")!.speaker, missing.speaker)
+  assert.equal(later.find(m => m.id === "changed")!.speaker, "Ayşe Yılmaz", "presentation text does not replace stored identity/name fields")
 })
 
 test("public attribution never prints archive tags and does not merge colliding or unnamed senders", () => {
   const attribution = new WhatsAppAttribution(), first = cmdForHistory()
-  const person = (id: string, key: string, name: string | null, linked = true) => ({ ...first, id, speaker: (name ?? "Participant") + " [" + key + "]", speakerName: name, speakerKey: linked ? key : null, ...(linked ? { senderHash: key } : {}) })
+  const person = (id: string, key: string, name: string | null, linked = true) => ({ ...first, id, speaker: name ?? "Participant", speakerName: name, speakerKey: linked ? key : null, ...(linked ? { senderHash: key } : {}) })
   const rows = [person("1","aaaaaaaa","Sam"), person("2","bbbbbbbb","Sam"), person("3","cccccccc","Sam (1)"),
     person("4","dddddddd",null), person("5","eeeeeeee",null,false), person("6","ffffffff",null,false), person("7","aaaaaaaa","Sam")]
   const visible = attribution.window(rows)
@@ -607,19 +764,19 @@ test("public attribution never prints archive tags and does not merge colliding 
   assert.equal(attribution.outgoing(room, "senderFAAAAAAAA!"), "senderF…!")
   const commit = "aaaaaaaa" + "12ff".repeat(8)
   assert.equal(attribution.outgoing(room, `commit [${commit}]`), `commit [${commit}]`)
-  assert.equal(attribution.outgoing(room, `Old: Alex [${participantTag(room,room)}]`), "Old: Alex […]")
+  assert.equal(attribution.outgoing(room, `Old: Alex [${participantTag(room,room)}]`), `Old: Alex [${participantTag(room,room)}]`, "historical tag-like text is not parsed as an identity")
 })
 
 test("the native send hides participant keys in summaries, citations, clarification options and standalone answers", {timeout: 5000}, async t => {
   const { root } = await profile(t, true), stop = new AbortController(), {sock, ev} = fakeSocket(me)
-  const jids = [pn, "3333@s.whatsapp.net"], tags = jids.map(j => participantTag(room,j))
-  const a = { ...raw("src-a",100,"The choir chose Friday for rehearsal."), pushName:"Alex" }
-  const b = { ...raw("src-b",101,"The choir booked the hall."), key:{remoteJid:room,id:"src-b",participant:jids[1],fromMe:false}, pushName:"Alex" }
+  const jids = ["90001@lid", "90002@lid"], tags = jids.map(j => createHash("sha256").update(participantTag(room,j)).digest("hex").slice(0, 8))
+  const a = { ...raw("src-a",100,"The choir chose Friday for rehearsal."), key:{remoteJid:room,id:"src-a",participant:jids[0],participantAlt:pn,fromMe:false}, pushName:"Alex" }
+  const b = { ...raw("src-b",101,"The choir booked the hall."), key:{remoteJid:room,id:"src-b",participant:jids[1],participantAlt:"3333@s.whatsapp.net",fromMe:false}, pushName:"Alex" }
   const questions = ["Recap the last two", "Who booked the hall?", "What did Alex say?", "What is the example code?"]
   const cmds = questions.map((s,i)=>raw("cmd-"+i,200+i,"@Gokai "+s))
   const sends: Parameters<Socket["sendMessage"]>[] = []; let summaryCalls=0, questionCalls=0, historyCalls=0
   sock.sendMessage = async (...args) => { sends.push(args); if(sends.length===cmds.length) setImmediate(()=>stop.abort()) }
-  const driver = makeWhatsAppDriver({stateDir:root,allowedChats:[room]}, {connect:()=>{setImmediate(()=>{ev.emit("connection.update",{connection:"open"});sync(ev,[a,b]);notify(ev,cmds)});return sock}})
+  const driver = selectedGroups({stateDir:root}, {connect:()=>{setImmediate(()=>{ev.emit("connection.update",{connection:"open"});sync(ev,[a,b]);notify(ev,cmds)});return sock}})
   await assert.rejects(Effect.runPromise(runBot({...driver,history:(...args)=>{ historyCalls++; return driver.history(...args) }},{
     planIntent:q=>Effect.succeed(q===questions[3]?{kind:"chat",window:null,text:null}:{kind:q===questions[0]?"summary":"ask",window:"2",text:null}),
     summarize:s=>Effect.sync(()=>{summaryCalls++;const rows=JSON.parse(s);assert.deepEqual(rows.map((m:ChatMessage)=>m.speaker),["Alex","Alex"]);assert.deepEqual(rows.map((m:ChatMessage)=>m.senderHash),tags);assert.ok(rows.every((m:ChatMessage)=>!m.speakerKey));assert.ok(!s.includes(jids[0]!));assert.ok(!s.includes(jids[1]!));return {participants:[],events:[`Alex (1) and Alex (2) booked the hall for 2028. Private: _${tags[0]!.toUpperCase()}_.`],discussions:[]}}),
@@ -648,7 +805,7 @@ test("WhatsApp: replying to the delivered date question summarizes the chosen da
       setImmediate(() => notify(ev, [raw("ambient", march(8), "80"), fill, fill]))
     } else setImmediate(() => stop.abort())
   }
-  const driver = makeWhatsAppDriver({ stateDir: root, allowedChats: [room] }, { connect() {
+  const driver = selectedGroups({ stateDir: root }, { connect() {
     setImmediate(() => {
       ev.emit("connection.update", { connection: "open" })
       sync(ev, [raw("first", march(1), "First day."), raw("last", march(4) - 1, "Last day."), raw("later", march(4), "Outside.")])
@@ -699,7 +856,7 @@ test("WhatsApp native summary clarifications resolve count, duration and yearles
         setImmediate(() => notify(ev, [continuation]))
       } else setImmediate(() => stop.abort())
     }
-    const driver = makeWhatsAppDriver({ stateDir: root, allowedChats: [room], botName: "Gokai" }, { connect() {
+    const driver = selectedGroups({ stateDir: root, botName: "Gokai" }, { connect() {
       setImmediate(() => {
         ev.emit("connection.update", { connection: "open" })
         sync(ev, rows)
@@ -741,11 +898,12 @@ test("WhatsApp native summary clarifications resolve count, duration and yearles
 })
 
 test("group username on the native live key fills only the matching anonymous history row", async t => {
-  const { root } = await profile(t), store = new HistoryStore(root, me.id)
+  const { root } = await profile(t), store = new HistoryStore(root, me.lid)
   t.after(() => store.close())
   const { fullMessage } = decodeMessageNode({ tag: "message", attrs: {
-    from: room, id: "original", t: "10", participant: pn, participant_username: "rana_OS"
+    from: room, id: "original", t: "10", participant: "90001@lid", participant_username: "rana_OS"
   } }, me.id, me.lid)
+  fullMessage.key.participantAlt = pn
   fullMessage.message = { conversation: "Same original body." }
   const parse = (r: WAMessage) => parseHistorical(r)!
   const live = parse(fullMessage), historical = parse(proto.WebMessageInfo.decode(proto.WebMessageInfo.encode(fullMessage).finish()) as WAMessage)
@@ -753,9 +911,10 @@ test("group username on the native live key fills only the matching anonymous hi
   assert.equal(parse({ ...fullMessage, pushName: "Rana" }).speakerName, "Rana")
   for (const key of [{ ...fullMessage.key, participant: undefined }, { ...fullMessage.key, participantUsername: pn },
     { ...fullMessage.key, participantUsername: "123456" }, { ...fullMessage.key, participantUsername: undefined, remoteJidUsername: "NotTheSender" }]) {
-    assert.equal(parse({ ...fullMessage, key }).speakerName, null)
+    assert.equal(parse({ ...fullMessage, key, ...(key.participant === undefined ? { participant: undefined } : {}) }).speakerName, null)
   }
-  assert.equal(parse({ ...fullMessage, key: { ...fullMessage.key, fromMe: true }, message: { conversation: "/help" } }).speakerName, null)
+  assert.equal(parseHistorical({ ...fullMessage, key: { ...fullMessage.key, fromMe: true } }), undefined, "a peer username cannot authenticate the owner")
+  assert.equal(parse({ ...fullMessage, key: { ...fullMessage.key, fromMe: true, participant:me.lid, participantAlt:me.id, participantUsername:"own_name" } }).speakerName, "own_name")
   const anchor = { ...live, id: "end", timestamp: 20000 }, select = () => store.select(anchor, { limit: 3 })
   const seq = store.remember(historical)
   for (const changes of [{ text: "Other" }, { timestamp: live.timestamp + 1 }, { speakerKey: "ffffffff", speaker: "Rana [ffffffff]" }]) {
@@ -778,7 +937,7 @@ test("an addressed history question posts one quoted fallback or grounded answer
     if (sent.length === 1) setImmediate(() => notify(ev, [second, second]))
     else setImmediate(() => stop.abort())
   }
-  const driver = makeWhatsAppDriver({ stateDir: root, allowedChats: [room] }, { connect() {
+  const driver = selectedGroups({ stateDir: root }, { connect() {
     setImmediate(() => {
       ev.emit("connection.update", { connection: "open" })
       sync(ev, [{ ...raw("reason", 10, explanation), pushName: "Ayşe" }, ...activity,
@@ -826,7 +985,7 @@ test("native quotes of another member, the account owner's command, or a deliver
       quoted("q-error", options.messageId), raw("end-help", 301, "@Gokai")])
     if (options.quoted.key.id === "end-help") setImmediate(() => stop.abort())
   }
-  const driver = makeWhatsAppDriver({ stateDir: root, allowedChats: [room] }, { connect() {
+  const driver = selectedGroups({ stateDir: root }, { connect() {
     setImmediate(() => { ev.emit("connection.update", { connection: "open" }); notify(ev, [raw("peer-source", 100, "Which participant do you mean?"), command]) })
     return sock
   } })
@@ -848,7 +1007,7 @@ test("a linked owner can quote a delivered grounded answer and continue the orig
     else if(sends.length===2) notify(ev,[ownerQuote(args[2].messageId)])
     else setImmediate(()=>stop.abort())
   }
-  const driver=makeWhatsAppDriver({stateDir:root,allowedChats:[room]},{connect(){setImmediate(()=>{ev.emit("connection.update",{connection:"open"});sync(ev,[raw("source",100,"We agreed to meet Friday.")]);notify(ev,[command])});return sock}})
+  const driver=selectedGroups({stateDir:root},{connect(){setImmediate(()=>{ev.emit("connection.update",{connection:"open"});sync(ev,[raw("source",100,"We agreed to meet Friday.")]);notify(ev,[command])});return sock}})
   const provider={planIntent:()=>Effect.succeed({kind:"ask" as const,window:"2",text:null}),summarize:()=>Effect.die("unused"),answer:(input:{question:string})=>Effect.sync(()=>{observedQuestions.push(input.question);return {found:true,language:"en",answer:"We agreed to meet Friday.",evidence:[{message:1,quote:"We agreed to meet Friday."}]}})}
   await assert.rejects(Effect.runPromise(runBot(driver,provider,{botName:"Gokai"}),{signal:AbortSignal.any([stop.signal,t.signal])}))
   assert.equal(sends.length,3)
@@ -856,7 +1015,7 @@ test("a linked owner can quote a delivered grounded answer and continue the orig
   assert.deepEqual(sends.slice(1).map(s=>s[2].quoted.key.id),["peer-followup","owner-followup"])
   assert.match(observedQuestions[1]!, /Follow-up: please clarify/)
   assert.doesNotMatch(observedQuestions[1]!, /Gokai/)
-  const cache = new HistoryStore(join(root,"whatsapp-account-default"),me.id)
+  const cache = new HistoryStore(join(root,"whatsapp-account-default"),me.lid)
   try { assert.deepEqual(cache.select({...cmdForHistory(), timestamp:400_000},{limit:10}).map(r=>r.id),["source"]) }
   finally { cache.close() }
 })
@@ -878,7 +1037,7 @@ test("real adapter: sync/notify, correlated older page, duplicate suppression an
     decodedQuote=generateWAMessageFromContent(chat,{extendedTextMessage:{text:content.text}},{userJid:me.id,quoted:options.quoted})
     replies.push(content.text);setImmediate(()=>stop.abort())
   }
-  const driver=makeWhatsAppDriver({stateDir:root,allowedChats:[room]},{connect(){
+  const driver=selectedGroups({stateDir:root},{connect(){
     setImmediate(()=>{
       ev.emit("connection.update",{connection:"open"});sync(ev,[raw("a",100,"Toplantıda cuma günü buluşmaya karar verdik.")]);notify(ev,[raw("b",300,"Herkes yeni planın cuma günü hazır olmasını kabul etti.")]);
       notify(ev,[{...raw("echo",250,"bot response"),key:{remoteJid:room,id:"echo",fromMe:true}}]);
@@ -898,12 +1057,12 @@ test("real adapter: sync/notify, correlated older page, duplicate suppression an
   assert.equal(ev.listenerCount("messages.upsert"),0)
   // Replaying the same notify after process restart cannot run the command again.
   let delivered=0
-  const restart=makeWhatsAppDriver({ stateDir:root,allowedChats:[room] },{connect(){ const {sock,ev}=fakeSocket(me);setImmediate(()=>{ev.emit("connection.update",{connection:"open"});notify(ev,[request]);close(ev,DisconnectReason.connectionReplaced)});return sock }})
+  const restart=selectedGroups({ stateDir:root },{connect(){ const {sock,ev}=fakeSocket(me);setImmediate(()=>{ev.emit("connection.update",{connection:"open"});notify(ev,[request]);close(ev,DisconnectReason.connectionReplaced)});return sock }})
   await assert.rejects(Effect.runPromise(restart.run(()=>delivered++)),/replaced/);assert.equal(delivered,0)
 })
 
 test("old cached slash commands do not displace originals before the SQL count limit", async t => {
-  const { root } = await profile(t, true), store = new HistoryStore(join(root,"whatsapp-account-default"),me.id)
+  const { root } = await profile(t, true), store = new HistoryStore(join(root,"whatsapp-account-default"),me.lid)
   const request = {...cmdForHistory(), timestamp:300}
   try {
     for (const [i,text] of ["original A","original B","@123 /ask 1 why?","/help"].entries()) {
@@ -916,7 +1075,7 @@ test("old cached slash commands do not displace originals before the SQL count l
 
 test("durable receipts share row order but never become transcript text or older anchors", async t => {
   const { root } = await profile(t)
-  const store = new HistoryStore(root, me.id)
+  const store = new HistoryStore(root, me.lid)
   t.after(() => store.close())
   const first = parseLive(raw("before", 100, "before receipt"))!
   const last = parseLive(raw("after", 100, "after receipt"))!
@@ -937,7 +1096,7 @@ test("durable receipts share row order but never become transcript text or older
 })
 
 test("invalid native history queries are rejected before SQLite or remote reads", async t => {
-  const { root } = await profile(t), store = new HistoryStore(root, me.id)
+  const { root } = await profile(t), store = new HistoryStore(root, me.lid)
   t.after(() => store.close())
   const { sock } = fakeSocket(me), envelope = mention(), request = parseLive(envelope)!
   store.remember(parseHistorical(raw("one", 1, "earlier"))!)
@@ -951,7 +1110,7 @@ test("invalid native history queries are rejected before SQLite or remote reads"
 })
 
 test("configured name interactions are excluded by SQLite before count and LIMIT", async t => {
-  const { root } = await profile(t), store = new HistoryStore(root, me.id, text => addressedText("Gokai", text) !== undefined)
+  const { root } = await profile(t), store = new HistoryStore(root, me.lid, text => addressedText("Gokai", text) !== undefined)
   t.after(() => store.close())
   const original = parseLive(raw("original", 100, "Gokai, do archive this ordinary speech"))!
   const ping = parseLive(raw("ping", 200, "@Gokai do not archive"))!
@@ -963,7 +1122,7 @@ test("configured name interactions are excluded by SQLite before count and LIMIT
 
 test("month pagination seeds from request, stops at lower bound; unknown response ID cannot advance the request", async t => {
   const {root}=await profile(t)
-  const store=new HistoryStore(root,me.id); t.after(()=>store.close())
+  const store=new HistoryStore(root,me.lid); t.after(()=>store.close())
   const request=parseLive(mention())!, {sock,ev}=fakeSocket(me)
   ev.on("messaging-history.set",(e:{messages:WAMessage[]})=>e.messages.forEach(m=>{const n=parseHistorical(m);if(n)store.remember(n)}))
   const anchors: string[]=[]
@@ -979,11 +1138,11 @@ test("month pagination seeds from request, stops at lower bound; unknown respons
   // A socket that never acknowledges the fetch must not block the rest of the bot.
   sock.fetchMessageHistory=()=>new Promise(()=>{})
   assert.equal((await read({limit:50})).messages.length,3)
-  const other=new HistoryStore(root,"3333@s.whatsapp.net");try { assert.deepEqual(other.select(request,{limit:5}),[]) }finally {other.close()}
+  assert.throws(() => new HistoryStore(root,"3333@s.whatsapp.net"), /canonical native account LID/)
 })
 
 test("calendar end bounds cached results and native page counts without substituting a made-up request key", async t => {
-  const { root } = await profile(t), store = new HistoryStore(root, me.id)
+  const { root } = await profile(t), store = new HistoryStore(root, me.lid)
   t.after(() => store.close())
   const req = mention("range-request", 400), message = parseLive(req)!, { sock, ev } = fakeSocket(me)
   const query = { since: 100_000, until: 200_000, limit: 2 }
@@ -1004,7 +1163,7 @@ test("calendar end bounds cached results and native page counts without substitu
 })
 
 test("underfilled month walks the phone, not sparse cached dates or the oldest eligible text on a page", async t => {
-  const { root } = await profile(t), store = new HistoryStore(root, me.id)
+  const { root } = await profile(t), store = new HistoryStore(root, me.lid)
   t.after(() => store.close())
   const end = 3_000_000, start = end - 30 * 86_400, rawCommand = mention("month-query", end)
   const request = parseLive(rawCommand)!, { sock, ev } = fakeSocket(me)
@@ -1045,7 +1204,7 @@ test("underfilled month walks the phone, not sparse cached dates or the oldest e
 })
 
 test("short native pages must traverse the recent span before an older cached island can satisfy a count", async t => {
-  const { root } = await profile(t), store = new HistoryStore(root, me.id)
+  const { root } = await profile(t), store = new HistoryStore(root, me.lid)
   t.after(() => store.close())
   const end = 50_000, rawCommand = mention("count-query", end), request = parseLive(rawCommand)!
   const { sock, ev } = fakeSocket(me)
@@ -1066,7 +1225,7 @@ test("short native pages must traverse the recent span before an older cached is
 })
 
 test("large traversal removes its listener on abort and stops on a repeated key", async t => {
-  const { root } = await profile(t), store = new HistoryStore(root, me.id); t.after(() => store.close())
+  const { root } = await profile(t), store = new HistoryStore(root, me.lid); t.after(() => store.close())
   const rawCommand = mention("large", 50_000), request = parseLive(rawCommand)!, { sock, ev } = fakeSocket(me)
   const stop = new AbortController()
   let sent!: () => void, calls = 0
@@ -1087,7 +1246,7 @@ test("large traversal removes its listener on abort and stops on a repeated key"
 
 for (const mode of ["count", "time"] as const) test(`maximum ${mode} backfill reaches its limit within 157 bounded pages`, async t => {
   const { root } = await profile(t)
-  const store = new HistoryStore(root, me.id); t.after(() => store.close())
+  const store = new HistoryStore(root, me.lid); t.after(() => store.close())
   const limit = mode === "count" ? 20_000 : 20_001 // one overflow row for a rolling window
   const commandSecond = mode === "time" ? 1_000_000 : 50_000
   const rawCommand = mention("max-window", commandSecond), request = parseLive(rawCommand)!, { sock, ev } = fakeSocket(me)
@@ -1109,7 +1268,7 @@ for (const mode of ["count", "time"] as const) test(`maximum ${mode} backfill re
 
 test("month backfill follows available pages beyond the count-command budget", async t => {
   const { root } = await profile(t)
-  const store = new HistoryStore(root, me.id); t.after(() => store.close())
+  const store = new HistoryStore(root, me.lid); t.after(() => store.close())
   const rawCommand = mention("month", 2000), request = parseLive(rawCommand)!, { sock, ev } = fakeSocket(me)
   ev.on("messaging-history.set", (e: { messages: WAMessage[] }) => e.messages.forEach(m => store.remember(parseHistorical(m)!)))
   let pages = 0
@@ -1127,6 +1286,6 @@ test("month backfill follows available pages beyond the count-command budget", a
 test("interrupting the running driver removes listeners and closes the socket without logging out", async t => {
   const { root }=await profile(t,true), stop=new AbortController(), {sock,ev}=fakeSocket(me)
   let ended=0;sock.end=async()=>{ended++}
-  const driver=makeWhatsAppDriver({stateDir:root,allowedChats:[room]},{connect(){ setImmediate(()=>stop.abort());return sock }})
+  const driver=selectedGroups({stateDir:root},{connect(){ setImmediate(()=>stop.abort());return sock }})
   await assert.rejects(Effect.runPromise(driver.run((_m: ChatMessage)=>{}),{signal:stop.signal}));assert.equal(ended,1);assert.equal(ev.eventNames().length,0)
 })

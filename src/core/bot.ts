@@ -40,6 +40,7 @@ export const runBot = Effect.fn("ChatLasso.run")(function*(driver: ChatDriver, p
     catch: error => error instanceof Error ? error : new Error("Invalid bot name or mood") })
   const { botName } = persona
   const allowedDirectChats = new Set(options.allowedDirectChats ?? [])
+  if (allowedDirectChats.has("*") && allowedDirectChats.size !== 1) return yield* Effect.fail(new Error("An account-wide DM grant cannot be mixed with individual peers."))
   const defaultLanguage = languageCode(options.defaultLanguage ?? "en")
   if (!defaultLanguage) return yield* Effect.fail(new Error("Expected a language code such as en or tr"))
   const max = options.maxMessages ?? MAX_MESSAGES
@@ -116,6 +117,7 @@ export const runBot = Effect.fn("ChatLasso.run")(function*(driver: ChatDriver, p
     // Recheck after classification: an expired quote must not swallow an independently addressed request.
     const target = parent && replies.confirmed(parent) ? parent : undefined
     if (action.kind === "chat") {
+      if (message.isDirect && driver.recordDirectOriginal) yield* driver.recordDirectOriginal(message)
       if (target?.kind === "grounded" && provider.planFollowUp && provider.verifyFollowUp) {
         return yield* handleTask({ message, task: { kind: "ask", question: utterance, window: target.window }, followup: target, inheritWindow: true, dialogueOnly: true })
       }

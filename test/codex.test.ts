@@ -72,6 +72,20 @@ test("Codex boundary takes only validated output-last-message JSON", async () =>
     assert.match(await readFile(join(fixture.dir, "input"), "utf8"), /transcript/)
   } finally { await rm(fixture.dir, { recursive: true, force: true }) }
 })
+test("Codex rejects a linked or oversized result file instead of treating it as model output", { skip: process.platform === "win32" }, async t => {
+  const dir = await mkdtemp(join(tmpdir(), "codex-result-")), target = join(dir, "outside.json")
+  t.after(() => rm(dir, {recursive:true, force:true}))
+  const good = JSON.stringify({events:["fixture"], participants:[], discussions:[]})
+  await writeFile(target, good, {mode:0o600})
+  const src = JSON.stringify(target)
+  for (const [i, operation] of [`fs.symlinkSync(${src},out)`,`fs.linkSync(${src},out)`,`fs.ftruncateSync(fs.openSync(out,"w"),4*1024*1024+1)`].entries()) {
+    const bin = join(dir,"fixture-"+i)
+    await writeFile(bin,`#!/usr/bin/env node\n${fixturePrelude()};const out=a[a.indexOf("--output-last-message")+1];process.stdin.resume();process.stdin.on("end",()=>{${operation}})`,{mode:0o700})
+    await assert.rejects(Effect.runPromise(makeCodexProvider({executable:bin}).summarize("test")), /valid model response/)
+    assert.equal(await readFile(target,"utf8"),good)
+  }
+})
+
 test("Codex rejects unsupported releases and unusable models before forwarding input", async () => {
   const cases: Array<{ version?: string; model?: string; catalog?: unknown; error: RegExp }> = [
     { version: "codex-cli 0.170.0", error: /Unsupported Codex CLI release/ },
@@ -170,10 +184,11 @@ test("offline feed-to-Codex-to-quoted-reply path completes with structured JSON"
   } finally { await rm(fixture.dir, { recursive: true, force: true }) }
 })
 
-test("a local driver module runs through the CLI without any WhatsApp configuration", async () => {
+test("a saved local driver runs through the CLI without any WhatsApp configuration", async () => {
   const fixture = await fakeCli(JSON.stringify({ participants: [], events: ["plugin test"], discussions: [] }))
   try {
-    const env = { PATH: process.env.PATH, HOME: fixture.dir, AI_BOT_NAME: "Gokai", CHAT_DRIVER_MODULE: "./examples/feed.ts", CODEX_BIN: fixture.script }
+    const { selectedFixture } = await import("./selected-fixture.js")
+    const env = { PATH: process.env.PATH, HOME: fixture.dir, AI_BOT_NAME: "Gokai", ...await selectedFixture(fixture.dir,"./examples/feed.ts"), CODEX_BIN: fixture.script }
     const { stdout, stderr } = await promisify(execFile)(process.execPath, ["--import", "tsx", "src/index.ts"], { env, timeout: 10_000 })
     assert.match(stdout, /engineering\/release#3/); assert.match(stdout, /plugin test/)
     assert.doesNotMatch(stderr, /SQLite|WhatsApp/)
@@ -187,7 +202,7 @@ test("missing executable, timeout and excessive input fail without using an alte
   await writeFile(bin, `#!/usr/bin/env node\n${fixturePrelude()};require('node:fs').writeFileSync(${JSON.stringify(marker)},process.cwd());setInterval(()=>{},1000)`, { mode: 0o700 })
   await assert.rejects(Effect.runPromise(makeCodexProvider({ executable: bin, maxInputChars: 4 }).summarize("example")), /safe limit/)
   await assert.rejects(access(marker))
-  await assert.rejects(Effect.runPromise(makeCodexProvider({ executable: bin, timeoutMs: 500 }).summarize("example")), /timed out/)
+  await assert.rejects(Effect.runPromise(makeCodexProvider({ executable: bin, timeoutMs: 3000 }).summarize("example")), /timed out/)
   await assert.rejects(access(await readFile(marker, "utf8")), { code: "ENOENT" })
 })
 

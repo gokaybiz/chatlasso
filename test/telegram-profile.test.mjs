@@ -1,5 +1,5 @@
 import assert from "node:assert/strict"
-import { chmod, mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises"
+import { chmod, link, mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import test from "node:test"
@@ -13,6 +13,8 @@ test("saved synthetic session cannot be replaced by a different account or read 
   await assert.rejects(saveTelegramProfile(root, { accountId: "68", session: "other-fixture" }), /different Telegram account/)
   assert.deepEqual(await readTelegramProfile(root), original)
   if (process.platform !== "win32") {
+    const duplicate = join(root, "hardlink"); await link(p.sessionFile, duplicate)
+    await assert.rejects(readTelegramProfile(root), /invalid or insecure/); await rm(duplicate)
     await chmod(p.sessionFile, 0o644); await assert.rejects(readTelegramProfile(root), /invalid or insecure/)
     await chmod(p.sessionFile, 0o600); await chmod(p.accountDir, 0o755)
     await assert.rejects(telegramProfileExists(root), /invalid or insecure/)

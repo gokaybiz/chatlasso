@@ -3,6 +3,7 @@ import { MAX_MESSAGES } from "../../../core/conversation/windows.js"
 import { isControlText, type ChatMessage } from "../../../core/message.js"
 import type { HistoryPage, HistoryQuery } from "../../../core/ports/capabilities.js"
 import { openHistoryDatabase } from "../../storage/sqlite-history.js"
+import { humanId, type Authors } from "./config.js"
 import { directThreadOf, groupId, messageId, peerAuthor, speakerKey, threadOf, userPeerId } from "./messages.js"
 import type { HistoryReader, NativeMessage } from "./native.js"
 
@@ -31,16 +32,22 @@ export class TelegramHistory {
       this.db.function("is_addressed", { deterministic: true }, body => typeof body === "string" && this.addressed?.(body) ? 1 : 0)
       this.original = this.db.prepare("SELECT 1 FROM events WHERE peer=? AND thread=? AND id=? AND author=? AND role='original' AND NOT is_addressed(body)")
       this.window = this.db.prepare(`SELECT id,ts,author,name,body,parent FROM events WHERE peer=? AND thread=? AND role='original'
-        AND author IN (SELECT value FROM json_each(?)) AND id<? AND ts<=? AND (? IS NULL OR ts>=?) AND (? IS NULL OR ts<?)
+        AND (? IS NULL OR author IN (SELECT value FROM json_each(?))) AND id<? AND ts<=? AND (? IS NULL OR ts>=?) AND (? IS NULL OR ts<?)
         AND NOT is_addressed(body) ORDER BY ts DESC,id DESC LIMIT ?`)
     } catch (error) { this.db.close(); throw error }
   }
-  remember(m: ChatMessage, author: string, tracked = false) {
+  remember(m: ChatMessage, author: string, tracked = false, provisional = false) {
     const control = tracked || isControlText(m.text) || this.addressed?.(m.text) ||
       (m.replyToId !== undefined && this.sent.get(m.chatId, m.threadId, Number(m.replyToId)) !== undefined)
-    const { changes } = this.insert.run(m.chatId, m.threadId, Number(m.id), m.timestamp, control ? "control" : "original",
-      control ? null : author, control ? null : m.speakerName ?? null, control ? null : m.text, m.replyToId ? Number(m.replyToId) : null)
-    return changes === 1 ? control ? "control" : "original" : undefined
+    const role = control ? "control" : provisional ? "pending" : "original"
+    const { changes } = this.insert.run(m.chatId, m.threadId, Number(m.id), m.timestamp, role,
+      role === "original" ? author : null, role === "original" ? m.speakerName ?? null : null, role === "original" ? m.text : null,
+      m.replyToId ? Number(m.replyToId) : null)
+    return changes === 1 ? role : undefined
+  }
+  recordDirect(m: ChatMessage, author: string) {
+    this.db.prepare("UPDATE events SET role='original',author=?,name=?,body=? WHERE peer=? AND thread=? AND id=? AND ts=? AND role='pending'")
+      .run(author,m.speakerName ?? null,m.text,m.chatId,m.threadId,Number(m.id),m.timestamp)
   }
   hasOriginal(m: ChatMessage, author: string) {
     return this.original.get(m.chatId, m.threadId, Number(m.id), author) !== undefined
@@ -49,11 +56,12 @@ export class TelegramHistory {
     if (this.insert.run(m.chatId, m.threadId, Number(id), m.timestamp, "sent", null, null, null, null).changes !== 1)
       throw new Error("Conflicting outgoing Telegram message ID.")
     // A native update may have arrived before its parent's send acknowledgement. It is not evidence.
-    this.db.prepare("UPDATE events SET role='control',author=NULL,name=NULL,body=NULL WHERE peer=? AND thread=? AND parent=? AND role='original'")
+    this.db.prepare("UPDATE events SET role='control',author=NULL,name=NULL,body=NULL WHERE peer=? AND thread=? AND parent=? AND role IN ('original','pending')")
       .run(m.chatId, m.threadId, Number(id))
   }
-  select(root: ChatMessage, q: HistoryQuery, authors: ReadonlySet<string>): HistoryPage {
-    const rows = this.window.all(root.chatId, root.threadId, JSON.stringify([...authors]), Number(root.id), root.timestamp,
+  select(root: ChatMessage, q: HistoryQuery, authors: Authors): HistoryPage {
+    const grant = authors === "*" ? null : JSON.stringify([...authors])
+    const rows = this.window.all(root.chatId, root.threadId, grant, grant, Number(root.id), root.timestamp,
       q.since ?? null, q.since ?? null, q.until ?? null, q.until ?? null, q.limit)
     return { complete: false, messages: rows.reverse().map(row => {
       const name = typeof row.name === "string" ? row.name : null
@@ -77,25 +85,28 @@ function whileActive<A>(promise: Promise<A>, signal: AbortSignal): Promise<A> {
 }
 
 /** Filter headers before touching a returned body, even if an SDK search returns a non-matching row. */
-function inPeer(m: NativeMessage, author: string, root: ChatMessage) {
-  if (m.className !== "Message" || !messageId(m.id) || m.id >= Number(root.id) || peerAuthor(m) !== author ||
-      !Number.isSafeInteger(m.date) || !Number.isSafeInteger(m.date * 1000)) return false
+function inPeer(m: NativeMessage, author: string | undefined, root: ChatMessage) {
+  const actor = peerAuthor(m)
+  if (m.className !== "Message" || !messageId(m.id) || m.id >= Number(root.id) || !actor || !humanId(actor) || (author !== undefined && actor !== author) ||
+      m.date < 0 || !Number.isSafeInteger(m.date) || !Number.isSafeInteger(m.date * 1000)) return false
   const group = groupId(m.peerId), peer = group ?? userPeerId(m.peerId)
   if (peer !== root.chatId || root.isDirect !== !group) return false
   return (group ? threadOf(group, m.replyTo) : directThreadOf(peer, m.id, m.replyTo))?.threadId === root.threadId
 }
 
 const MAX_PAGES = 240, PAGE_SIZE = 100, MAX_AUTHORS = 32
-export async function readTelegramHistory(store: TelegramHistory, root: ChatMessage, query: HistoryQuery, authors: ReadonlySet<string>,
+export async function readTelegramHistory(store: TelegramHistory, root: ChatMessage, query: HistoryQuery, authors: Authors,
   reader: HistoryReader | undefined, signal: AbortSignal, check: () => void, parse: (m: NativeMessage) => ChatMessage | undefined): Promise<HistoryPage> {
   const q = { ...query, limit: Math.min(query.limit, MAX_MESSAGES + (query.since === undefined ? 0 : 1)) }
   check()
   const select = () => store.select(root, q, authors)
-  const cached = select()
-  if (!reader || cached.messages.length === q.limit || authors.size > MAX_AUTHORS) return cached
+  if (!reader) return select() // trusted custom transport with no native page capability
   const scope = AbortSignal.any([signal, reader.lifetime]), budget = AbortSignal.any([scope, AbortSignal.timeout(q.limit > 1000 ? 45_000 : 10_000)])
+  await whileActive(reader.verify(), budget); budget.throwIfAborted(); check()
+  const cached = select()
+  if (cached.messages.length === q.limit || (authors !== "*" && authors.size > MAX_AUTHORS)) return cached
   // Visit authors in rounds from the same frozen cutoff, not just the first author who fills the count.
-  const cursors = [...authors].map(author => ({ author, offset: Number(root.id), found: 0 }))
+  const cursors = (authors === "*" ? [undefined] : [...authors]).map(author => ({ author, offset: Number(root.id), found: 0 }))
   const maxPages = Math.min(MAX_PAGES, (Math.ceil(q.limit / PAGE_SIZE) + 4) * cursors.length)
   for (let pages = 0; cursors.length && pages < maxPages && !budget.aborted; pages++) {
     const cursor = cursors.shift()!, take = Math.min(PAGE_SIZE, q.limit - cursor.found)
@@ -113,8 +124,9 @@ export async function readTelegramHistory(store: TelegramHistory, root: ChatMess
       if (time > root.timestamp || (q.until !== undefined && time >= q.until)) continue
       const record = parse(m)
       if (record) {
-        const saved = store.remember(record, cursor.author)
-        if (saved === "original" || saved === undefined && store.hasOriginal(record, cursor.author)) cursor.found++
+        const actor = peerAuthor(m)!
+        const saved = store.remember(record, actor)
+        if (saved === "original" || saved === undefined && store.hasOriginal(record, actor)) cursor.found++
       }
     }
     if (!passedSince && rows.length === take && oldest < cursor.offset && cursor.found < q.limit) cursors.push({ ...cursor, offset: oldest })

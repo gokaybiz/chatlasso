@@ -1,6 +1,6 @@
 import { Effect } from "effect"
 import { createHash } from "node:crypto"
-import { DisconnectReason, jidDecode, jidNormalizedUser, useMultiFileAuthState, type BaileysEventMap, type WAMessage } from "@whiskeysockets/baileys"
+import { DisconnectReason, useMultiFileAuthState, type BaileysEventMap, type WAMessage } from "@whiskeysockets/baileys"
 import qrcode from "qrcode-terminal"
 import { prepareWhatsAppProfile } from "./profile.js"
 import { setTimeout as delay } from "node:timers/promises"
@@ -15,7 +15,8 @@ import { HistoryStore, readHistory } from "./history.js"
 import { makeWhatsAppParser } from "./messages.js"
 export { makeWhatsAppParser } from "./messages.js"
 import { connect, type Socket } from "./transport.js"
-import { directJid, groupJid, pairingPhone, requireAllowedGroups, type WhatsAppOptions } from "./config.js"
+import { directJid, groupJid, isServiceJid, lidJid, pairingPhone, whatsAppGrants, type WhatsAppOptions } from "./config.js"
+import { directPeer, envelopeIdentity, nativeUsers, verifiedContactLid } from "./identity.js"
 import { makeWhatsAppReply } from "./delivery.js"
 
 export type { WhatsAppOptions } from "./config.js"
@@ -34,7 +35,7 @@ const defaults: Runtime = {
     else console.log("WhatsApp linking code:", value)
   }
 }
-const needsSetup = "WhatsApp needs linking. Run npm start -- --setup in a private terminal."
+const needsSetup = "WhatsApp needs linking. Run npm start -- --setup whatsapp in a private terminal."
 const accountChanged = "WhatsApp account identity changed. Restart after verifying the linked device."
 const maxPreOpenKeys = 4096
 function fatalClose(code: number | undefined): string | undefined {
@@ -46,57 +47,34 @@ function fatalClose(code: number | undefined): string | undefined {
     case DisconnectReason.forbidden: return "WhatsApp refused this account's connection. Check account access before retrying."
   }
 }
-interface Live { socket: Socket; store: HistoryStore; signal: AbortSignal; accountId: string }
+interface Live { socket: Socket; verifiedUser: () => Socket["user"]; store: HistoryStore; signal: AbortSignal; accountId: string }
 type Mode = "start" | "setup" | "list" | "listen-only"
 type Chats = readonly { id: string; name: string }[]
 interface End { kind: "stop" | "retry" | "restart" | "fatal"; reason?: string }
 const memoryDigest = (...parts: string[]) => createHash("sha256").update(parts.join("\0")).digest("hex")
-function memoryJid(value: string | undefined): string | undefined {
-  if (!value) return
-  try {
-    const jid = jidNormalizedUser(value)
-    const decoded = jidDecode(jid)
-    if (!decoded?.user || !/^\d+$/u.test(decoded.user) || (decoded.server !== "s.whatsapp.net" && decoded.server !== "lid")) return
-    return jid
-  } catch { return }
-}
-
-function memoryAuthor(raw: WAMessage, request: ChatMessage, account: string) {
-  if (request.isDirect) {
-    if (raw.key.fromMe !== false || request.fromSelf || request.selfOrigin !== undefined || raw.key.remoteJid !== request.chatId) return
-    return memoryJid(request.chatId)
-  }
-  if (raw.key.fromMe === true && request.fromSelf && request.selfOrigin === "operator") return memoryJid(account)
-  if (raw.key.fromMe !== false || request.fromSelf || request.selfOrigin !== undefined) return
-  const primary = memoryJid(raw.key.participant ?? raw.participant ?? undefined)
-  if (primary?.endsWith("@lid") && raw.key.participant) {
-    // Baileys derives participantAlt from the authenticated stanza, not the body or a quote.
-    const phone = memoryJid(raw.key.participantAlt)
-    if (phone?.endsWith("@s.whatsapp.net")) return phone
-  }
-  return primary
-}
 
 export function makeWhatsAppDriver(options: WhatsAppOptions = {}, overrides: Partial<Runtime> = {}, selection?: ChatSelection): ChatDriver & { readonly setup: Effect.Effect<void, Error>; readonly listChats: Effect.Effect<Chats, Error>; readonly discoverChats: Effect.Effect<ChatInventory, Error>; withSelection(selection: ChatSelection): ChatDriver } {
   const runtime = { ...defaults, ...overrides }
   readPersona({ botName: options.botName })
-  const expectedAccount = selection?.account
-  const allowed = new Set(selection ? selection.chats.filter(g => g.kind === "group").map(g => g.id) : options.allowedChats)
-  const allowedDirect = new Set(selection?.chats.filter(grant => grant.kind === "direct").map(grant => grant.id))
+  const { account: expectedAccount, groups: allowed, directs: allowedDirect, all } = whatsAppGrants(selection)
   const permits = (chat: string, direct: boolean) => direct
-    ? directJid(chat) && allowedDirect.has(chat)
-    : groupJid(chat) && allowed.has(chat)
+    ? lidJid(chat) && (all || allowedDirect.has(chat))
+    : groupJid(chat) && (all || allowed.has(chat))
   const attribution = new WhatsAppAttribution()
   // The originating message object is the reply capability. No unbounded global raw-message cache.
-  const receipts = new WeakMap<ChatMessage, { live: Live; raw: WAMessage; author?: string }>()
+  const receipts = new WeakMap<ChatMessage, { live: Live; raw: WAMessage; author?: string; pending: boolean }>()
   let active: Live | undefined
   function receipt(request: ChatMessage) {
     const stored = receipts.get(request)
-    if (!stored || stored.live !== active || stored.live.signal.aborted || !permits(request.chatId, request.isDirect) ||
-        !stored.live.socket.user?.id || jidNormalizedUser(stored.live.socket.user.id) !== stored.live.accountId ||
-        request.threadId !== request.chatId || stored.raw.key.remoteJid !== request.chatId || stored.raw.key.id !== request.id) {
+    if (!stored || stored.live !== active || stored.live.signal.aborted || !permits(request.chatId, request.isDirect)) throw new Error("WhatsApp request no longer belongs to an active chat")
+    const me = stored.live.verifiedUser()
+    if (!me) throw new Error("WhatsApp request no longer belongs to an active chat")
+    const identity = envelopeIdentity(stored.raw, me)
+    if (!identity || verifiedContactLid(me) !== stored.live.accountId || identity.chat !== request.chatId || identity.direct !== request.isDirect ||
+        identity.author !== stored.author || request.threadId !== request.chatId || stored.raw.key.id !== request.id || stored.raw.key.fromMe !== request.fromSelf)
       throw new Error("WhatsApp request no longer belongs to an active chat")
-    }
+    const actual = makeWhatsAppParser(me, false, request.isDirect ? request.chatId : undefined)(stored.raw)
+    if (!actual || actual.text !== request.text || actual.timestamp !== request.timestamp) throw new Error("WhatsApp native request changed")
     return stored
   }
 
@@ -105,21 +83,22 @@ export function makeWhatsAppDriver(options: WhatsAppOptions = {}, overrides: Par
     const directs = new Map<string, string>()
     const setup = mode === "setup"
     const phone = setup ? pairingPhone(options.pairingPhone) : undefined
-    if (mode === "start" || mode === "listen-only") requireAllowedGroups(options, allowed, allowedDirect)
+    if ((mode === "start" || mode === "listen-only") && (!expectedAccount || (!all && !allowed.size && !allowedDirect.size)))
+      throw new Error("An explicit list of allowed conversations is required. Run --list-chats.")
     const { accountDir, authDir } = await prepareWhatsAppProfile(options.stateDir)
     const { state, saveCreds } = await runtime.auth(authDir)
-    const identity = state.creds.me?.id && jidNormalizedUser(state.creds.me.id)
-    if (!setup && !identity) throw new Error(needsSetup)
+    const identity = verifiedContactLid(state.creds.me)
+    if (!setup && !identity) throw new Error("WhatsApp setup requires a verified stable LID. Link or relink using a Baileys version that supplies the account LID.")
     const account = identity ? `whatsapp:${memoryDigest("namespace", identity)}` : undefined
     if (selection && (!account || expectedAccount !== account)) throw new Error("WhatsApp account does not match the selected conversations")
-    const ownJids = new Set([state.creds.me?.id, state.creds.me?.lid, state.creds.me?.phoneNumber].flatMap(alias => alias ? [jidNormalizedUser(alias)] : []))
-    if ([...allowedDirect].some(id => ownJids.has(id))) throw new Error("Cannot select the linked WhatsApp account as a private peer.")
+    const ownLid = identity
+    if ([...allowedDirect].some(id => id === ownLid)) throw new Error("Cannot select the linked WhatsApp account as a private peer.")
     const inventory = (): ChatInventory => ({
-      account, manualDirect: { hint: "Enter the exact individual WhatsApp JID (digits@s.whatsapp.net or digits@lid).", accepts: id => directJid(id) && !ownJids.has(id) },
+      account, allChats: true, manualDirect: { hint: "Enter the exact individual WhatsApp LID (digits@lid). Use --list-chats to discover verified private chats.", accepts: id => lidJid(id) && id !== ownLid },
       chats: [...chats.map(c => ({ ...c, kind: "group" as const })), ...Array.from(directs, ([id, name]) => ({ id, name, kind: "direct" as const }))]
     })
     let store: HistoryStore | undefined
-    let attempts = 0
+    let attempts = 0, credsDirty = false
     try {
       while (!signal.aborted) {
         const socket = runtime.connect(state, mode === "listen-only" || mode === "list")
@@ -128,8 +107,8 @@ export function makeWhatsAppDriver(options: WhatsAppOptions = {}, overrides: Par
         let live: Live | undefined
         const preOpenKeys = new Set<string>()
         const verifiedUser = () => {
-          const user = socket.user
-          return user?.id && jidNormalizedUser(user.id) === identity ? user : undefined
+          const user = socket.user, lid = verifiedContactLid(user)
+          return lid && lid === verifiedContactLid(state.creds.me) && (lid === identity || (setup && !identity)) ? user : undefined
         }
         let finish!: (end: End) => void
         const ended = new Promise<End>(r => { finish = r })
@@ -142,19 +121,35 @@ export function makeWhatsAppDriver(options: WhatsAppOptions = {}, overrides: Par
           finish(end)
         }
         const abort = () => end({ kind: "stop" })
-        const persist = () => {
-          saves = saves.then(saveCreds).catch(() => {
+        const persist = (accountLid: string) => {
+          credsDirty = false
+          saves = saves.then(() => {
+            if (verifiedContactLid(verifiedUser()) !== accountLid) throw new Error(accountChanged)
+            return saveCreds()
+          }).catch(() => {
             saveFailed = true
             end({ kind: "fatal", reason: "Could not save WhatsApp credentials" })
           })
+        }
+        const credsUpdated = () => {
+          if (settled) return
+          credsDirty = true
+          // Baileys updates the shared in-memory creds before open, including across a pairing restart.
+          if (!opened) return
+          const lid = verifiedContactLid(verifiedUser())
+          if (lid) persist(lid)
+          else end({ kind: "fatal", reason: accountChanged })
         }
         const ingest = (batch: WAMessage[], historical: boolean) => {
           if (settled) return
           if (!live) {
             // Suppress stale notifications replayed after open, without keeping any bodies or receipts.
-            for (const { key: { remoteJid: chat, id } } of batch) {
-              if (!chat || !id || !permits(chat, directJid(chat))) continue
-              preOpenKeys.add(memoryDigest(chat, id))
+            for (const { key } of batch) {
+              const chat = key.remoteJid
+              const direct = typeof chat === "string" && directJid(chat)
+              const nativeChat = direct ? directPeer(key) : chat
+              if (!key.id || !nativeChat || !permits(nativeChat, direct)) continue
+              preOpenKeys.add(memoryDigest(nativeChat, key.id))
               if (preOpenKeys.size > maxPreOpenKeys) { end({ kind: "fatal", reason: "Too much pre-open WhatsApp traffic to safely verify" }); return }
             }
             return
@@ -162,13 +157,18 @@ export function makeWhatsAppDriver(options: WhatsAppOptions = {}, overrides: Par
           const me = verifiedUser()
           if (!me) { end({ kind: "fatal", reason: accountChanged }); return }
           try {
-            const parse = makeWhatsAppParser(me, historical)
             for (const raw of batch) {
               const chat = raw.key.remoteJid
-              if (!chat || !permits(chat, directJid(chat))) continue
-              if (preOpenKeys.size && raw.key.id && preOpenKeys.has(memoryDigest(chat, raw.key.id))) continue
-              const tracked = (id: string) => isTrackedReply?.(chat, chat, id) === true
-              const message = parse(raw)
+              const direct = typeof chat === "string" && directJid(chat)
+              const canonicalChat = direct ? directPeer(raw.key) : chat
+              if (!chat || !canonicalChat || !permits(canonicalChat, direct)) continue
+              // A wildcard is still a native peer policy; it is not permission for service endpoints.
+              const participantClaims = [raw.key.participant, raw.participant, raw.key.participantAlt]
+              if ((direct && [chat, raw.key.remoteJidAlt].some(isServiceJid)) || participantClaims.some(isServiceJid) ||
+                  (all && !direct && raw.key.fromMe === false && !participantClaims.some(jid => jid && directJid(jid)))) continue
+              if (preOpenKeys.size && raw.key.id && preOpenKeys.has(memoryDigest(canonicalChat, raw.key.id))) continue
+              const tracked = (id: string) => isTrackedReply?.(canonicalChat, canonicalChat, id) === true
+              const message = makeWhatsAppParser(me, historical, direct ? canonicalChat : undefined)(raw)
               if (!message || (message.isDirect && message.fromSelf)) continue
               attribution.remember(message)
               const body = messageBody(message)
@@ -177,11 +177,12 @@ export function makeWhatsAppDriver(options: WhatsAppOptions = {}, overrides: Par
               // A shared account is not a second inbox. Never archive its ordinary speech or infer bot authorship from text.
               if (message.fromSelf && !addressed && !continuation) continue
               const interaction = message.fromSelf || isControlText(body) || addressed || continuation
-              const sequence = interaction ? live.store.reserveId(chat, message.id, message.timestamp) : live.store.remember(message)
+              const pending = !interaction && message.isDirect && !message.historical && isNameAddress !== undefined
+              const sequence = interaction || pending ? live.store.reserveId(message.chatId, message.id, message.timestamp) : live.store.remember(message)
               if (sequence === undefined || message.historical) continue
               // Only now is a live account-sent request known not to be a reply we reserved.
               const event: ChatMessage = Object.freeze({ ...attribution.event(message), sequence, selfOrigin: message.fromSelf ? "operator" : undefined })
-              receipts.set(event, { raw, live, author: memoryAuthor(raw, event, live.accountId) })
+              receipts.set(event, { raw, live, pending, author: envelopeIdentity(raw, me)?.author })
               emit(event)
             }
           } catch { end({ kind: "fatal", reason: "Could not process WhatsApp history" }) }
@@ -190,9 +191,10 @@ export function makeWhatsAppDriver(options: WhatsAppOptions = {}, overrides: Par
         const directory = (items: BaileysEventMap["chats.upsert"]) => {
           const user = verifiedUser()
           if (!opened || settled || !user) return
-          const own = new Set([user.id, user.lid, user.phoneNumber].flatMap(alias => alias ? [jidNormalizedUser(alias)] : []))
-          for (const { id, name } of items) {
-            if (id && directJid(id) && !own.has(id) && (directs.size < 4096 || directs.has(id))) directs.set(id, name?.trim() || id)
+          const own = verifiedContactLid(user)
+          for (const { id, name, lidJid: contactLid, pnJid } of items) {
+            const candidate = nativeUsers(id, contactLid, pnJid)?.lid
+            if (candidate && candidate !== own && (directs.size < 4096 || directs.has(candidate))) directs.set(candidate, name?.trim() || candidate)
           }
         }
         const sync = (e: BaileysEventMap["messaging-history.set"]) => {
@@ -209,8 +211,13 @@ export function makeWhatsAppDriver(options: WhatsAppOptions = {}, overrides: Par
           } else if (e.connection === "open") {
             if (opened) return
             opened = true
-            if (setup) { persist(); end({ kind: "stop" }) }
-            else if (!identity || !verifiedUser()) end({ kind: "fatal", reason: accountChanged })
+            const linked = verifiedContactLid(verifiedUser())
+            if (!linked) {
+              end({ kind: "fatal", reason: setup ? "WhatsApp setup did not confirm the linked account LID." : accountChanged })
+              return
+            }
+            if (setup || credsDirty) persist(linked)
+            if (setup) end({ kind: "stop" })
             else if (mode === "list") {
               socket.groupFetchAllParticipating().then(groups => {
                 if (settled) return
@@ -220,9 +227,9 @@ export function makeWhatsAppDriver(options: WhatsAppOptions = {}, overrides: Par
               }).catch(() => end({ kind: "fatal", reason: "Could not list WhatsApp groups" }))
             } else if (mode === "listen-only") onConnected?.()
             else {
-              try { store ??= new HistoryStore(accountDir, identity, isNameAddress) }
+              try { store ??= new HistoryStore(accountDir, linked, isNameAddress) }
               catch { end({ kind: "fatal", reason: "Could not open WhatsApp history" }); return }
-              live = { socket, store, signal: lifetime.signal, accountId: identity }
+              live = { socket, verifiedUser, store, signal: lifetime.signal, accountId: linked }
               active = live
             }
           } else if (e.qr) {
@@ -237,7 +244,7 @@ export function makeWhatsAppDriver(options: WhatsAppOptions = {}, overrides: Par
             }
           }
         }
-        socket.ev.on("creds.update", persist)
+        socket.ev.on("creds.update", credsUpdated)
         socket.ev.on("connection.update", update)
         if (mode === "start") socket.ev.on("messages.upsert", upsert)
         if (mode === "start" || mode === "list") socket.ev.on("messaging-history.set", sync)
@@ -248,7 +255,7 @@ export function makeWhatsAppDriver(options: WhatsAppOptions = {}, overrides: Par
         try { outcome = await ended } finally {
           active = undefined
           signal.removeEventListener("abort", abort)
-          socket.ev.off("creds.update", persist)
+          socket.ev.off("creds.update", credsUpdated)
           socket.ev.off("connection.update", update)
           socket.ev.off("messages.upsert", upsert)
           socket.ev.off("messaging-history.set", sync)
@@ -278,34 +285,30 @@ export function makeWhatsAppDriver(options: WhatsAppOptions = {}, overrides: Par
     setup: session("setup", () => {}).pipe(Effect.asVoid),
     listChats: session("list", () => {}).pipe(Effect.map(i => i.chats.filter(c => c.kind === "group").map(({ id, name }) => ({ id, name })))),
     discoverChats: session("list", () => {}),
-    withSelection: (selected: ChatSelection) => {
-      if (typeof selected.account !== "string" || !selected.account || !Array.isArray(selected.chats)) throw new Error("WhatsApp selection must include a verified account and conversation list")
-      const ids = new Set<string>()
-      for (const grant of selected.chats) {
-        if (!grant || typeof grant.id !== "string" || !grant.id || (grant.kind !== "group" && grant.kind !== "direct")) throw new Error("WhatsApp selection contains an invalid conversation kind or address")
-        if (ids.has(grant.id) || grant.authors !== undefined) throw new Error("WhatsApp selections must be distinct conversations without author grants")
-        ids.add(grant.id)
-        if (!(grant.kind === "group" ? groupJid(grant.id) : directJid(grant.id))) throw new Error("WhatsApp selection contains an invalid conversation kind or address")
-      }
-      return makeWhatsAppDriver(options, overrides, selected)
-    },
+    withSelection: chosen => makeWhatsAppDriver(options, overrides, chosen),
     listenOnly: onConnected => session("listen-only", () => {}, onConnected).pipe(Effect.asVoid),
     run: (emit, isTrackedReply, isNameAddress) => session("start", emit, undefined, isTrackedReply, isNameAddress).pipe(Effect.asVoid),
     history: (request, query) => Effect.tryPromise({
       try: async signal => {
         const { raw, live } = receipt(request)
-        const page = await readHistory(live.store, live.socket, request, raw.key, query, AbortSignal.any([signal, live.signal]), runtime.historyWaitMs)
+        const key = request.isDirect ? { ...raw.key, remoteJid: request.chatId } : raw.key
+        const page = await readHistory(live.store, live.socket, request, key, query, AbortSignal.any([signal, live.signal]), runtime.historyWaitMs, () => { receipt(request) })
         receipt(request) // A backfill may have waited across a disconnect or account change.
         return { ...page, messages: attribution.window(page.messages) }
       }, catch: () => new Error("WhatsApp history unavailable")
     }),
+    recordDirectOriginal: request => Effect.try({ try: () => {
+      const handle = receipt(request)
+      if (!handle.pending || !request.isDirect) return
+      handle.pending = false
+      handle.live.store.confirmDirect(request)
+    }, catch: () => new Error("WhatsApp direct receipt expired.") }),
     formatSummary: formatWhatsAppSummary,
     memoryIdentity: (request: ChatMessage): MemoryIdentity | undefined => {
       let stored: ReturnType<typeof receipt>
       try { stored = receipt(request) } catch { return }
-      const { live, raw, author: authorJid } = stored
-      if (request.historical !== false || !authorJid || memoryJid(live.socket.user?.id ?? live.accountId) !== live.accountId ||
-          memoryAuthor(raw, request, live.accountId) !== authorJid) return
+      const { live, author: authorJid } = stored
+      if (request.historical !== false || !authorJid) return
       const namespace = `whatsapp:${memoryDigest("namespace", live.accountId)}`
       return { namespace, author: memoryDigest("author", live.accountId, authorJid) }
     },

@@ -1,4 +1,5 @@
 import type { ChatChoice, ChatGrant, ChatInventory, ChatSelection } from "../core/ports/chat-selection.js"
+import { allConversations } from "../core/ports/chat-selection.js"
 import { cancelled, display, type PrivateTerminal, type Row } from "./checkbox.js"
 import { isExactId, preferences, type ListenerChoice, type Preferences } from "./preferences.js"
 
@@ -10,7 +11,7 @@ export interface SelectableDriver {
 }
 
 async function editChats(entry: SelectableDriver, old: ChatSelection | undefined, t: PrivateTerminal): Promise<ChatSelection> {
-  const { chats, account, manualDirect, groupAuthor } = await entry.discover()
+  const { chats, account, manualDirect, groupAuthor, allChats } = await entry.discover()
   if ((account !== undefined && !isExactId(account)) || !Array.isArray(chats) || chats.length > 100_000)
     throw new Error("The driver returned an invalid conversation inventory.")
   const choices = new Map<string, ChatChoice>()
@@ -30,7 +31,14 @@ async function editChats(entry: SelectableDriver, old: ChatSelection | undefined
     const list = [...choices.values()]
     const rows: Row[] = list.map(c => ({ label: `[${c.kind === "group" ? "Group" : "DM"}] ${display(c.name).slice(0, 100)}  (${c.id})`, detail: c.id, checked: selected.has(c.id) }))
     if (manualDirect) rows.push({ label: "+ Add an exact direct conversation…" })
+    const wildcard = rows.length
+    if (allChats === true && account !== undefined) rows.push({ label: "* All eligible conversations and human senders, including future ones", checked: allConversations(known) })
     const indices = await t.choose(`${entry.label}: allow only these conversations`, rows)
+    if (allChats === true && account !== undefined && indices.includes(wildcard)) {
+      if (indices.length !== 1) throw new Error("Choose either * or individual conversations, not both. Nothing saved.")
+      if (await t.input("Type ALL to authorize current and future eligible conversations and senders on this account. Only proceed with the required consent.") !== "ALL") throw cancelled()
+      return { account, chats: [{ kind: "all", id: "*" }] }
+    }
     selected.clear()
     for (const i of indices) if (list[i]) selected.add(list[i].id)
     if (!manualDirect || !indices.includes(list.length)) break
@@ -70,7 +78,7 @@ export async function configureListeners(catalog: readonly SelectableDriver[], p
       ...await editChats(entry, before?.binding === entry.binding ? before : undefined, t) })
   }
   const count = listeners.reduce((n, l) => n + l.chats.length, 0)
-  const confirmation = count ? await t.input(`Save ${count} authorized conversation(s) on ${listeners.length} driver(s)? Press Enter to save; Esc cancels. Only select conversations whose participants consent to archiving and model use.`) :
+  const confirmation = count ? await t.input(`Save ${count} permission choice(s) on ${listeners.length} driver(s)? Press Enter to save; Esc cancels. Only select conversations whose participants consent to archiving and model use.`) :
     await t.input("No conversations will be listened to. Type NONE to save this and disable all listeners.")
   if (confirmation !== (count ? "" : "NONE")) throw cancelled()
   return preferences({ version: 1, listeners })

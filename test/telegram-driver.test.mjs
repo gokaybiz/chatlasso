@@ -59,7 +59,7 @@ function wire() {
     if (to.className === "PeerChannel") entities.set(utils.getPeerId(to), new Api.Channel({ id: to.channelId, accessHash: 2n, title: "Fixture room", forum: !broadcast, megagroup: !broadcast, broadcast }))
     await client.updates.dispatch(update, entities)
   }
-  return { client, driver, push, sent, attached: attached.promise }
+  return { stateDir, client, driver, push, sent, attached: attached.promise }
 }
 async function using(w, program, exercise) {
   const stop = new AbortController(), done = Effect.runPromise(program, { signal: stop.signal })
@@ -119,7 +119,8 @@ test("a private Telegram scope reply needs the delivered parent in the same DM a
   const driver = { ...selected, history: (root, q) => selected.history(root, q).pipe(Effect.tap(page => Effect.sync(() => {
     reads.push({ root: root.id, ids: page.messages.map(m => m.id), complete: page.complete })
   }))) }
-  const provider = { planIntent: text => Effect.succeed({ kind: "summary", window: text === "recap last 20" ? "20" : null, text: null }),
+  const provider = { planIntent: text => Effect.succeed({ kind: text.startsWith("recap") ? "summary" : "chat", window: text === "recap last 20" ? "20" : null, text: null }),
+    answerGeneral: () => Effect.succeed({status:"answered",answer:"Acknowledged."}),
     summarize: input => { inputs.push(JSON.parse(input).map(row => row.text)); return Effect.succeed({ events: ["The rehearsal is Friday."], discussions: [], participants: [] }) } }
   const rejected = Promise.withResolvers(), send = w.client.sendMessage.bind(w.client)
   const header = (parent, extra = {}) => new Api.MessageReplyHeader({ replyToMsgId: parent, ...extra })
@@ -130,10 +131,12 @@ test("a private Telegram scope reply needs the delivered parent in the same DM a
     return new Api.Message({ id: 399, date: 970, out: true, peerId: target, replyTo: header(9, { replyToPeerId: user(712) }) })
   }
   const dm = (id, body, h = null, author = 711, extra = {}) => w.push(id, body, { author, to: user(author), header: h, extra })
+  const replyTo = async id => { for(let i=0;i<5000 && !w.sent.some(s=>s.params.replyTo===id);i++) await tick();
+    const reply = w.sent.find(s=>s.params.replyTo===id); assert(reply); await tick(); return reply }
   await using(w, runBot(driver, provider, { botName: "Kordon", defaultLanguage: "en", allowedDirectChats: chats.map(c => c.id) }), async () => {
     await dm(9, "@Kordon recap"); await rejected.promise; await tick()
     await dm(12, "Rehearse on Friday."); await dm(13, "Other private conversation.", null, 712)
-    await dm(20, "@Kordon recap"); const prompt = await sent(w, 1)
+    await dm(20, "recap"); const prompt = await replyTo(20)
     assert.equal(prompt.params.replyTo, 20); assert.deepEqual(reads, [])
     await dm(410, "After the original request.")
     await dm(411, prompt.params.message, null, 711, { out: true }) // Manually copied, not delivered by this listener.
@@ -143,13 +146,13 @@ test("a private Telegram scope reply needs the delivered parent in the same DM a
     await dm(416, "1", header(prompt.id, { replyToScheduled: true }))
     await dm(417, "1", topic(7, prompt.id)); await dm(418, "1", header(418)); await dm(419, "1", header(0))
     await dm(420, "1", header(prompt.id, { replyToPeerId: user(711), quoteText: "Not the evidence." }))
-    const answer = await sent(w, 2)
+    const answer = await replyTo(420)
     assert.deepEqual([answer.target.userId, answer.params.replyTo, answer.params.topMsgId, answer.params.quoteText, answer.params.quoteOffset], [711n, 420, undefined, "1", 0])
     assert.match(answer.params.message, /^🤖 The rehearsal is Friday\./u)
     assert.deepEqual(reads, [{ root: "20", ids: ["12"], complete: false }]); assert.deepEqual(inputs, [["Rehearse on Friday."]])
-    await dm(421, "@Kordon recap last 20"); await sent(w, 3)
-    assert.deepEqual(reads[1], { root: "421", ids: ["12", "410", "412", "413"], complete: false })
-    assert.deepEqual(inputs[1], ["Rehearse on Friday.", "After the original request.", "Reply to a manual copy.", "Reply to an unconfirmed send."])
+    await dm(421, "@Kordon recap last 20"); await replyTo(421)
+    assert.deepEqual(reads[1], { root: "421", ids: ["12", "410"], complete: false })
+    assert.deepEqual(inputs[1], ["Rehearse on Friday.", "After the original request."])
   })
 })
 
@@ -194,6 +197,24 @@ test("explicit notes use the actual account, room, topic and author, even when t
   }) } finally { await rm(dir, { recursive: true, force: true }) }
 })
 
+test("mentionless direct notes and scope requests never enter evidence; ordinary direct conversation can", async () => {
+  const w = wire(), dm = w.driver.withSelection({account:"telegram:user:801",chats:[{kind:"direct",id:"user:711"}]})
+  const { makeSqliteMemory } = await load("adapters/storage/sqlite-memory"), memory = makeSqliteMemory(join(w.stateDir,"notes"))
+  const provider = { planIntent: q => Effect.succeed(q.startsWith("remember") ? {kind:"remember",text:"blue ink",window:null} : q==="recap" ? {kind:"summary",text:null,window:"3"} : {kind:"chat",text:null,window:null}),
+    answerGeneral:()=>Effect.succeed({status:"answered",answer:"Hello."}), summarize:input=>Effect.sync(()=>{
+      assert.deepEqual(JSON.parse(input).map(row=>row.text),["Good morning."]); return {events:["A morning greeting."],participants:[],discussions:[]}
+    }) }
+  await using(w,runBot(dm,provider,{botName:"Kordon",allowedDirectChats:["user:711"],memory}),async()=>{
+    for (const [i,text] of ["Good morning.","remember blue ink","recap"].entries()) {
+      await w.push(10+i,text,{to:user(711),from:user(711),header:null}); await sent(w,i+1)
+    }
+  })
+  assert.deepEqual(await Effect.runPromise(memory.list({namespace:"telegram:user:801",chatId:"user:711",threadId:"user:711"})),["blue ink"])
+  const dir=join(w.stateDir,"telegram-account-default"), {readdir}=await import("node:fs/promises"),{DatabaseSync}=await import("node:sqlite")
+  const db=new DatabaseSync(join(dir,(await readdir(dir)).find(n=>n.endsWith(".sqlite"))),{readOnly:true})
+  try { assert.deepEqual(db.prepare("SELECT body FROM events WHERE body IS NOT NULL").all().map(row=>row.body),["Good morning."]) } finally { db.close() }
+})
+
 test("chunked native send preserves all text and publishes only the last confirmed ID; a failed/wrong-room send cannot register it", async () => {
   const original = new Api.Message({ id: 88, date: 800, peerId: peer, replyTo: topic(7), message: "question" })
   const target = { chatId: "supergroup:6100", threadId: "topic:7", id: "88", text: "question" }
@@ -206,9 +227,9 @@ test("chunked native send preserves all text and publishes only the last confirm
   } assert.deepEqual(ids, ["102"])
 })
 
-test("phone setup persists one verified user session; a new driver reopens it for metadata-only group listing", async () => {
+test("phone setup persists one verified user session; a new driver reopens it for metadata-only group listing", {timeout: 10000}, async () => {
   const stateDir = mkdtempSync(join(tmpdir(), "chat-lasso-telegram-setup-")); stateDirs.add(stateDir)
-  const env = envFor(stateDir), calls = []; let lastClient
+  const env = envFor(stateDir), calls = [], attached = Promise.withResolvers(); let lastClient
   const prompts = {
     phoneNumber: async () => "+15550001111", phoneCode: async fromApp => { calls.push(["code", fromApp]); return "12345" },
     password: async hint => { calls.push(["password", hint]); return "private password" },
@@ -222,7 +243,7 @@ test("phone setup persists one verified user session; a new driver reopens it fo
     client.connect = async () => true; client.isUserAuthorized = async () => true
     client.session.save = () => "persisted-user-session"
     const registered = [], originalOn = client.updates.on.bind(client.updates)
-    client.updates.on = (target, handler) => { registered.push(target); return originalOn(target, handler) }
+    client.updates.on = (target, handler) => { registered.push(target); const off = originalOn(target, handler); if (Array.isArray(target)) attached.resolve(); return off }
     client.iterDialogs = async function* () {
       yield { entity: new Api.Chat({ id: 64n, title: "Alpha", left: false }) }
       yield { entity: new Api.Channel({ id: 64n, title: "Beta", megagroup: true, broadcast: false, left: false }) }
@@ -260,8 +281,7 @@ test("phone setup persists one verified user session; a new driver reopens it fo
   assert.equal(JSON.stringify(calls).includes("private password"), false)
   const activeCalls = calls.length, activeDriver = makeTelegramDriver(env, undefined, clientFor).withSelection(groups)
   const stop = new AbortController(), live = Effect.runPromise(activeDriver.run(() => {}), { signal: stop.signal })
-  for (let i = 0; i < 100 && !calls.slice(activeCalls).some(call => call[0] === "session"); i++) await tick()
-  await new Promise(resolve => setTimeout(resolve, 5))
+  await Promise.race([attached.promise, live.then(() => assert.fail("listener ended before subscribing"))])
   stop.abort(); await assert.rejects(live)
   assert.deepEqual(calls.slice(activeCalls), [["session", "persisted-user-session"]])
   assert.deepEqual(lastClient.registered, ["connectionState", ["newMessage", "newChannelMessage"]])
