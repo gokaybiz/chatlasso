@@ -45,6 +45,12 @@ To use the library in another ESM project, run `npm install <git-url>#<commit>` 
 
 A public name and a provider with `planIntent` are required for an active listener. Missing either stops startup, rather than enabling a different interface. The name is case-insensitive, starts with an ASCII letter, and may contain letters, digits and underscores (up to 32 characters). `MOOD` is optional: `diplomatic`, `friendly`, `playful`, `quirky`, `cynical` or `direct`. It changes prose, not evidence requirements. WhatsApp replies start with `🤖 `, not the bot’s name. The adapter reserves outgoing message IDs before sending to suppress echoes, including after a restart; the emoji is only for readers.
 
+## Usage limits
+
+Each active listener enforces a rolling ten-minute window. A sender can start **10 model-capable turns** and use **40 provider calls**; the whole listener can start **120 turns** and use **120 calls**. A chat answer normally costs two calls (interpretation and writing). Summary batches, merges, repairs, follow-ups and evidence checks each spend a call, even if they fail. An exhausted budget stops the job; Gokai gives a local retry time rather than queuing it for later or sending a partial answer. Repeated intake denials are coalesced. Bare-handle help is free.
+
+Change the ceilings with `CHAT_RATE_USER_REQUESTS`, `CHAT_RATE_USER_CALLS` and `CHAT_RATE_TOTAL_CALLS` (integers from 1 to 10000). Library callers can pass `rateLimit: { userRequests, userCalls, totalCalls }` to `runBot`. A verified account/author shares one allowance across groups and threads; all senders without a trusted identity share one fallback allowance. These are **calls, not billed tokens**. A trusted custom provider can do its own work inside a call. Counters live in this listener’s memory: restarts reset them and separate instances do not share them.
+
 ## How routing works
 
 ```text

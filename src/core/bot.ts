@@ -1,4 +1,4 @@
-import { DateTime, Effect, Fiber, Option, Schema } from "effect"
+import { Cause, Clock, DateTime, Effect, Fiber, Option, Schema } from "effect"
 import { DispatchQueue } from "./dispatch-queue.js"
 import { activityIntent, activityResult } from "./activity.js"
 import type { ActivitySnapshot } from "./activity-reference.js"
@@ -27,7 +27,7 @@ import { languageCode, questionLanguage, selectLanguage, type LanguageContext } 
 export type { ParticipantHint } from "./participants.js"
 import type { WindowReasoner, WindowScope } from "./window-reasoning.js"
 import type { IntentPlan } from "./intent.js"
-import type { RateLimitOptions } from "./rate-limit.js"
+import { ListenerRateLimit, quotaNotice, quotaSubject, type Admission, type RateLimitOptions } from "./rate-limit.js"
 export type { RateLimitOptions } from "./rate-limit.js"
 import type { LinkReader } from "./link-reader.js"
 export type { LinkReader } from "./link-reader.js"
@@ -129,7 +129,7 @@ interface Job {
   /** A chat intent may edit a quoted grounded draft but never authorizes reading its archive. */
   dialogueOnly?: true
 }
-interface Incoming { readonly message: ChatMessage; readonly route: Route<ReplyTarget> }
+interface Incoming { readonly message: ChatMessage; readonly route: Route<ReplyTarget>; readonly quota: Admission | "local" }
 function referenceFor(job: Job): AskOrigin | undefined {
   const prior = job.followup
   if (!prior || prior.kind === "standalone" || job.inheritWindow) return prior
@@ -289,22 +289,31 @@ export const runBot = Effect.fn("ChatSummarizer.run")(function*(driver: ChatDriv
   }
   if (!botName) return yield* Effect.fail(new Error("Active routing requires a public bot name (AI_BOT_NAME)."))
   if (typeof provider.planIntent !== "function") return yield* Effect.fail(new Error("Active routing requires a provider with planIntent."))
+  const clock = yield* Clock.Clock
+  const quota = yield* Effect.try({ try: () => new ListenerRateLimit(options.rateLimit, () => Number(clock.monotonicTimeNanosUnsafe() / 1_000_000n)),
+    catch: () => new Error("Invalid rate limits: expected positive integer ceilings.") })
   const jobs = yield* DispatchQueue.make<Incoming>()
   let capacityRejects = 0
+  const warnOverflow = Effect.suspend(() => {
+    const count = capacityRejects; capacityRejects = 0
+    return count ? Effect.logWarning(`Chat dispatch capacity rejected ${count} requests`) : Effect.void
+  })
+  yield* Effect.forkChild(Effect.forever(Effect.andThen(Effect.sleep("5 seconds"), warnOverflow)))
   const replies = new AskReplies()
   const feed = driver.run(message => {
     const target = message.replyToId ? replies.lookup(message.chatId, message.threadId, message.replyToId) : undefined
     const route = routeMessage(message, botName, target)
     if (!route) return
-    const status = jobs.admit(JSON.stringify([message.chatId, message.threadId]), message.id, { message, route })
+    const status = jobs.admit(JSON.stringify([message.chatId, message.threadId]), message.id, () => {
+      if (route.kind === "help") return { message, route, quota: "local" }
+      const admission = quota.admit(quotaSubject(driver, message))
+      return admission && { message, route, quota: admission }
+    })
     if (status === "full") capacityRejects++
   }, (chat, thread, id) => replies.lookup(chat, thread, id) !== undefined,
-    text => addressedText(botName, text) !== undefined).pipe(Effect.tap(() => Effect.gen(function*() {
-      yield* jobs.end()
-      if (capacityRejects > 0) yield* Effect.logWarning(`Chat dispatch capacity rejected ${capacityRejects} requests`)
-    })))
+    text => addressedText(botName, text) !== undefined).pipe(Effect.tap(() => jobs.end()), Effect.ensuring(warnOverflow))
 
-  const handleTask = (job: Job) => {
+  const handleTask = (provider: SummaryProvider, job: Job) => {
     const branch = referenceFor(job)
     const fallback = job.followup?.language ?? (job.task.kind === "summary" ? job.task.language : questionLanguage(job.task.question, defaultLanguage))
     // The branch can answer without a history read. Protect its exact tags until *this* send,
@@ -342,23 +351,23 @@ export const runBot = Effect.fn("ChatSummarizer.run")(function*(driver: ChatDriv
     )
   }
 
-  const summaryStep = (message: ChatMessage, root: ChatMessage, language: string, step: SummaryDecision) =>
-    step.kind === "summary" ? handleTask({ message, task: { ...step, root, language } }) :
+  const summaryStep = (provider: SummaryProvider, message: ChatMessage, root: ChatMessage, language: string, step: SummaryDecision) =>
+    step.kind === "summary" ? handleTask(provider, { message, task: { ...step, root, language } }) :
       replies.send(driver, message, mentionText(language).summaryScope(step.slot, botName, driver.providesReplyIds === true), { kind: "summary-scope", root, language, slot: step.slot })
 
-  const handle = Effect.fnUntraced(function*({ message, route }: Incoming) {
+  const handle = Effect.fnUntraced(function*({ message, route }: Incoming, provider: SummaryProvider) {
     if (route.kind === "help") return yield* replies.send(driver, message, mentionText(defaultLanguage).help(botName))
     const { utterance, target: parent } = route
     if (parent?.kind === "summary-scope") {
       if (!replies.confirmed(parent)) return
       const step = yield* fillSummaryScope(provider, parent.slot, utterance, { language: parent.language, botName }, parent.root.timestamp, max, maxChars)
       if (!replies.consumeScope(parent)) return // it may have expired during interpretation
-      return yield* summaryStep(message, parent.root, parent.language, step)
+      return yield* summaryStep(provider, message, parent.root, parent.language, step)
     }
     if (route.kind === "continue") {
       const prior = parent
       if (!prior || !replies.confirmed(prior)) return
-      return yield* handleTask({ message, followup: prior, inheritWindow: true, task: prior.kind === "standalone"
+      return yield* handleTask(provider, { message, followup: prior, inheritWindow: true, task: prior.kind === "standalone"
         ? { kind: "general", question: utterance } : { kind: "ask", question: utterance, window: prior.window } })
     }
     const language = parent && replies.confirmed(parent) ? parent.language : questionLanguage(utterance, defaultLanguage)
@@ -369,20 +378,31 @@ export const runBot = Effect.fn("ChatSummarizer.run")(function*(driver: ChatDriv
       const sender = senderHashOf(message)
       return yield* replies.send(driver, message, sender ? redactSenderHashes(action.text, h => h === sender) : action.text)
     }
-    if (action.kind === "summary-needs-input" || action.kind === "summary") return yield* summaryStep(message, message, language, action)
+    if (action.kind === "summary-needs-input" || action.kind === "summary") return yield* summaryStep(provider, message, message, language, action)
     // Recheck after classification: an expired quote must not swallow an independently addressed request.
     const target = parent && replies.confirmed(parent) ? parent : undefined
     if (action.kind === "chat") {
       if (target?.kind === "grounded" && provider.planFollowUp && provider.verifyFollowUp) {
-        return yield* handleTask({ message, task: { kind: "ask", question: utterance, window: target.window }, followup: target, inheritWindow: true, dialogueOnly: true })
+        return yield* handleTask(provider, { message, task: { kind: "ask", question: utterance, window: target.window }, followup: target, inheritWindow: true, dialogueOnly: true })
       }
-      return yield* handleTask({ message, task: { kind: "general", question: utterance }, followup: target?.kind === "standalone" ? target : undefined })
+      return yield* handleTask(provider, { message, task: { kind: "general", question: utterance }, followup: target?.kind === "standalone" ? target : undefined })
     }
     const inherit = !action.explicitWindow && target?.kind === "grounded" ? target : undefined
-    return yield* handleTask({ message, task: { kind: "ask", window: inherit?.window ?? action.window, question: utterance }, followup: target, inheritWindow: !!inherit })
+    return yield* handleTask(provider, { message, task: { kind: "ask", window: inherit?.window ?? action.window, question: utterance }, followup: target, inheritWindow: !!inherit })
   })
-  const workers = yield* jobs.runWorkers(queued =>
-    handle(queued).pipe(Effect.catch(() => Effect.logWarning("Could not deliver a chat reply")))).pipe(Effect.forkChild)
+  const dispatch = Effect.fnUntraced(function*(queued: Incoming) {
+    const { message, route, quota: admission } = queued
+    if (route.kind === "help") return yield* handle(queued, provider)
+    if ((route.kind === "continue" || route.target?.kind === "summary-scope") && !replies.confirmed(route.target!)) return
+    if (admission === "local") return // only explicitly host-only routes may bypass model metering
+    const retryAt = admission.kind === "limited" ? admission.retryAt : yield* quota.run(admission.subject, provider, p => handle(queued, p))
+    if (retryAt !== undefined) {
+      const language = route.target && replies.confirmed(route.target) ? route.target.language : questionLanguage(route.utterance, defaultLanguage)
+      return yield* replies.send(driver, message, quotaNotice(language, quota.retrySeconds(retryAt)))
+    }
+  })
+  const workers = yield* jobs.runWorkers(queued => dispatch(queued).pipe(Effect.catchCause(cause =>
+    Cause.hasInterrupts(cause) ? Effect.interrupt : Effect.logWarning("Could not deliver a chat reply")))).pipe(Effect.forkChild)
   // Ensure consumers are waiting before a synchronous finite feed can close the ready queue.
   yield* Effect.yieldNow
   // Finite feeds drain every admitted job. A disconnect error or interruption cancels all runners.
