@@ -154,7 +154,7 @@ test("the native parser preserves owner and replay provenance without routing by
   const ownerPing: WAMessage = { ...command, key: { ...command.key, id: "owner-ping" }, message: { conversation: "@Gokai 2+2?" } }
   assert.equal(parseLive(ownerPing)?.text, "@Gokai 2+2?")
   assert.equal(parseHistorical(ownerPing)?.historical, true)
-  assert.equal(parseLive({ ...command, key: { ...command.key, remoteJid: pn } })?.isDirect, true)
+  assert.equal(parseLive({ ...command, key: { ...command.key, remoteJid: pn } }), undefined, "outgoing DM is never a peer request")
 })
 
 test("reply normalization keeps only native same-room stanza IDs and never quoted payloads", () => {
@@ -186,8 +186,9 @@ test("the parser strips only authenticated PN/LID mentions and handles caption t
   assert.equal(candidate("@9999 recap our last three messages",[]).mentionsSelf,false)
   for (const chat of ["status@broadcast","abc@newsletter","123@broadcast"]) assert.equal(parseLive(raw("x",10,"x",chat)),undefined)
   assert.equal(parseLive(raw("x",10,"x",pn))?.isDirect, true)
-  const lidMessage = raw("lid-direct", 10, "x", lid)
+  const lidMessage = raw("lid-direct", 10, "x", "9876@lid")
   assert.equal(parseLive({ ...lidMessage, key: { ...lidMessage.key, participant: undefined } })?.isDirect, true)
+  assert.equal(parseLive({ ...lidMessage, key: { ...lidMessage.key, remoteJid: lid, participant: undefined } }), undefined, "own linked LID")
   assert.equal(parseLive({ ...mention(), message:{ viewOnceMessage:{ message:{ imageMessage:{caption:"private"} } } } }),undefined)
 })
 
@@ -270,9 +271,10 @@ test("the native parser recognizes exact human direct JIDs and binds the peer to
     message: { conversation: "hello" }
   })
   assert.equal(parseLive(direct("direct"))?.isDirect, true)
-  const remote = parseLive(direct("conflict", false, "3333@s.whatsapp.net"))!
-  assert.equal(remote.chatId, pn)
-  assert.equal(remote.speakerKey, participantTag(pn, pn))
+  assert.equal(parseLive(direct("conflict", false, "3333@s.whatsapp.net")), undefined)
+  assert.equal(parseLive(direct("from-me", true)), undefined)
+  assert.equal(parseLive({ ...direct("missing-origin"), key: { remoteJid: pn, id: "missing-origin" } }), undefined)
+  assert.equal(parseLive(direct("normal"))?.speakerKey, participantTag(pn, pn))
   assert.equal(parseLive({ ...direct("broadcast"), key: { ...direct("broadcast").key, remoteJid: "status@broadcast" } }), undefined)
   assert.equal(parseLive({ ...direct("group"), key: { ...direct("group").key, remoteJid: room } })?.isDirect, false)
 })
@@ -287,14 +289,18 @@ test("WhatsApp direct selection is exact and account-bound before native history
   sock.fetchMessageHistory = async () => { discoveryHistoryReads++; throw new Error("discovery must not fetch message bodies") }
   const discovery = makeWhatsAppDriver({ stateDir: root }, { connect() {
     setImmediate(() => {
-      ev.emit("messaging-history.set", { messages: [], chats: [{ id: pn, name: "Fixture peer" }], contacts: [] })
+      ev.emit("chats.upsert", [{ id: "8888@lid", name: "Before verification" }])
       ev.emit("connection.update", { connection: "open" })
+      ev.emit("messaging-history.set", { get messages() { return assert.fail("listing accessed the preview") }, chats: [{ id: pn, name: "Fixture peer" }], contacts: [] })
+      ev.emit("chats.upsert", [{ id: "7777@lid", name: "Second" }, { id: "1111@s.whatsapp.net", name: "Self" }])
     })
     return sock
   } })
   const inventory = await Effect.runPromise(discovery.discoverChats!)
   assert.match(inventory.account!, /^whatsapp:/u)
-  assert.deepEqual(inventory.chats, [{ id: room, name: "Fixture group", kind: "group" }, { id: pn, name: "Fixture peer", kind: "direct" }])
+  assert.deepEqual(inventory.chats, [{ id: room, name: "Fixture group", kind: "group" }, { id: pn, name: "Fixture peer", kind: "direct" }, { id: "7777@lid", name: "Second", kind: "direct" }])
+  assert.equal(inventory.manualDirect?.accepts("7777@lid"), true)
+  assert.equal(inventory.manualDirect?.accepts("1111@s.whatsapp.net"), false)
   assert.equal(discoveryHistoryReads, 0)
   assert.throws(() => discovery.withSelection!({ account: inventory.account!, chats: [{ kind: "group", id: room, authors: ["1"] }] }), /without author grants/)
   const empty = discovery.withSelection!({ account: inventory.account!, chats: [] })

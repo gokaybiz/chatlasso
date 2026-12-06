@@ -1,5 +1,6 @@
 /** Exact Telegram peer types avoid collisions between a basic group and a channel with the same numeric ID. */
 import { Effect, Schema } from "effect"
+import type { ChatSelection } from "../../../core/ports/chat-selection.js"
 
 export type GroupId = `chat:${string}` | `supergroup:${string}`
 export type Grants = ReadonlyMap<string, ReadonlySet<string>>
@@ -10,7 +11,25 @@ export interface Credentials {
 const CredentialsInput = Schema.Struct({ apiId: Schema.Number, apiHash: Schema.String })
 const GrantInput = Schema.Record(Schema.String, Schema.Array(Schema.String))
 const positiveId = /^[1-9]\d{0,18}$/u
-export const isTelegramId = (id: string) => positiveId.test(id) && BigInt(id) <= 0x7fff_ffff_ffff_ffffn
+export const isTelegramId = (id: string) => typeof id === "string" && positiveId.test(id) && BigInt(id) <= 0x7fff_ffff_ffff_ffffn
+// Telegram's documented internal users are not private human correspondents (core.telegram.org/api/peers).
+const serviceUsers = new Set(["777000", "1271266957", "1087968824", "136817688", "5434988373"])
+export const humanId = (id: string) => isTelegramId(id) && !serviceUsers.has(id)
+
+export function selectionGrants(selection: ChatSelection) {
+  const account = selection.account, groups = new Map<string, ReadonlySet<string>>(), directs = new Set<string>()
+  const invalid = () => new Error("Telegram selection contains an invalid chat or sender grant.")
+  if (typeof account !== "string" || !account.startsWith("telegram:user:") || !humanId(account.slice(14)) || !Array.isArray(selection.chats)) throw invalid()
+  for (const grant of selection.chats) {
+    if (!grant || typeof grant.id !== "string" || groups.has(grant.id) || directs.has(grant.id)) throw invalid()
+    const { id, kind, authors } = grant
+    if (kind === "direct" && id.startsWith("user:") && humanId(id.slice(5)) && `telegram:${id}` !== account && authors === undefined) directs.add(id)
+    else if (kind === "group" && /^(chat|supergroup):/u.test(id) && isTelegramId(id.slice(id.indexOf(":") + 1)) &&
+        Array.isArray(authors) && authors.length && authors.every(humanId) && new Set(authors).size === authors.length) groups.set(id, new Set(authors))
+    else throw invalid()
+  }
+  return { account, groups, directs }
+}
 
 export function credentials(env: NodeJS.ProcessEnv): Effect.Effect<Credentials, Error> {
   const id = env.TELEGRAM_API_ID ?? "", apiHash = env.TELEGRAM_API_HASH ?? ""

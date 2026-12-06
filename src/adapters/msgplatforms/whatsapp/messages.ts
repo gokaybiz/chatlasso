@@ -2,6 +2,7 @@ import { createHash } from "node:crypto"
 import {
   getContentType, isJidGroup, jidDecode, jidNormalizedUser, normalizeMessageContent, type Contact, type WAMessage
 } from "@whiskeysockets/baileys"
+import { directJid } from "./config.js"
 import type { PlatformParser } from "../../../core/message.js"
 
 // Keep the established per-group tag for known senders, including existing SQLite rows.
@@ -20,9 +21,12 @@ function groupUsername(value: string | undefined) {
 export const makeWhatsAppParser = (me: Contact, historical: boolean): PlatformParser<WAMessage> => raw => {
   const { remoteJid: chatId, id, fromMe } = raw.key
   const isSelf = fromMe === true
-  const direct = typeof chatId === "string" && /^[1-9]\d*@(s\.whatsapp\.net|lid)$/u.test(chatId)
+  const direct = typeof chatId === "string" && directJid(chatId)
   const timestamp = Number(raw.messageTimestamp) * 1000
   if (!id || !chatId || (!isJidGroup(chatId) && !direct) || !Number.isSafeInteger(timestamp) || timestamp <= 0) return
+  const aliases = new Set([me.id, me.lid, me.phoneNumber].filter((jid): jid is string => !!jid).map(jidNormalizedUser))
+  if (direct && (fromMe !== false || aliases.has(chatId) || aliases.has(jidNormalizedUser(raw.key.remoteJidAlt)) ||
+      [raw.key.participant, raw.participant].some(p => p != null && jidNormalizedUser(p) !== chatId))) return
   const outer = raw.message
   if (!outer || outer.ephemeralMessage || outer.viewOnceMessage || outer.viewOnceMessageV2 || outer.viewOnceMessageV2Extension || outer.editedMessage) return
   const content = normalizeMessageContent(outer)
@@ -32,7 +36,6 @@ export const makeWhatsAppParser = (me: Contact, historical: boolean): PlatformPa
     kind === "imageMessage" || kind === "videoMessage" || kind === "documentMessage" ? content[kind] : undefined
   const text = kind === "conversation" ? content.conversation : payload && ("text" in payload ? payload.text : "caption" in payload ? payload.caption : undefined)
   if (!text?.trim() || payload?.contextInfo?.expiration || (payload && "viewOnce" in payload && payload.viewOnce)) return
-  const aliases = new Set([me.id, me.lid, me.phoneNumber].filter((jid): jid is string => !!jid).map(jidNormalizedUser))
   const mentionsSelf = payload?.contextInfo?.mentionedJid?.some(jid => aliases.has(jidNormalizedUser(jid))) ?? false
   const selfTokens = new Set([...aliases].map(jid => "@" + jidDecode(jid)?.user))
   const textWithoutSelfMention = mentionsSelf ? text.replace(/\S+/g, word => selfTokens.has(word) ? "" : word).trim() : undefined

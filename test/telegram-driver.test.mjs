@@ -187,6 +187,8 @@ test("phone setup persists one verified user session; a new driver reopens it fo
       yield { entity: new Api.Channel({ id: 65n, title: "News", megagroup: false, broadcast: true }) }
       yield { entity: new Api.ChatForbidden({ id: 66n, title: "Forbidden" }) }
       yield { entity: new Api.User({ id: 712n, firstName: "Direct" }) }
+      yield { entity: new Api.User({ id: 777000n, firstName: "Notifications" }) }
+      yield { entity: new Api.Chat({ id: 68n, title: "Migrated", migratedTo: new Api.InputChannel({ channelId: 99n, accessHash: 1n }) }) }
       yield { entity: new Api.User({ id: 713n, firstName: "Bot", bot: true }) }
       yield { entity: new Api.User({ id: 714n, firstName: "Deleted", deleted: true }) }
       yield { entity: new Api.User({ id: 801n, firstName: "Self" }) }
@@ -208,6 +210,9 @@ test("phone setup persists one verified user session; a new driver reopens it fo
   assert.deepEqual(await Effect.runPromise(reopened.listChats), [{ id: "chat:64", name: "Alpha" }, { id: "supergroup:64", name: "Beta" }])
   const inventory = await Effect.runPromise(reopened.discoverChats)
   assert.equal(inventory.account, "telegram:user:801")
+  assert.equal(inventory.groupAuthor.accepts("631"), true)
+  assert.equal(inventory.groupAuthor.accepts("777000"), false)
+  assert.equal(inventory.chats.some(c => ["chat:68", "user:777000"].includes(c.id)), false)
   assert(inventory.chats.some(chat => chat.id === "user:712" && chat.kind === "direct" && chat.name === "Direct"))
   assert.deepEqual(calls.slice(before), [["session", "persisted-user-session"], ["session", "persisted-user-session"]])
   assert.equal(JSON.stringify(calls).includes("private password"), false)

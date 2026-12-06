@@ -8,6 +8,7 @@ export interface Peer { readonly className: string; readonly userId?: unknown; r
 export interface Entity {
   readonly className: string; readonly id?: unknown; readonly bot?: boolean; readonly deleted?: boolean; readonly megagroup?: boolean; readonly broadcast?: boolean
   readonly firstName?: string; readonly lastName?: string; readonly title?: string; readonly left?: boolean; readonly deactivated?: boolean
+  readonly self?: boolean; readonly support?: boolean; readonly migratedTo?: unknown
 }
 export interface Dialog { readonly entity?: Entity; readonly isGroup?: boolean }
 export interface ReplyHeader {
