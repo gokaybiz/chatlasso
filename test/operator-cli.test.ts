@@ -6,10 +6,12 @@ import { join } from "node:path"
 import { test } from "node:test"
 import { fileURLToPath } from "node:url"
 import { promisify } from "node:util"
-import { Effect } from "effect"
+import { Effect, Layer } from "effect"
 import type { ChatDriver, ChatMessage, SummaryProvider } from "../src/core/bot.js"
 import { makeSqliteMemory } from "../src/adapters/storage/sqlite-note-store.js"
 import { activeListeners, passiveListeners, prepareListeners } from "../src/operator/listeners.js"
+import { liveNoteStores } from "../src/operator/sqlite-note-store-layer.js"
+import { NoteStores } from "../src/operator/note-store-service.js"
 
 const exec = promisify(execFile), loader = import.meta.resolve("tsx"), cli = fileURLToPath(new URL("../src/index.ts", import.meta.url))
 const utilLinux = process.platform === "linux" && String(spawnSync("script", ["--version"]).stdout).includes("util-linux")
@@ -109,6 +111,58 @@ test("corrupt settings or a rebound plugin cannot start the legacy fallback or i
   await assert.rejects(readFile(marker), { code: "ENOENT" })
 })
 
+test("active listeners use the injected note-store layer and keep plugin directories isolated", async () => {
+  const directories: string[] = []
+  const saved: { directory: string; author: string; text: string }[] = []
+  const layer = Layer.succeed(NoteStores, NoteStores.of({ forDirectory: directory => {
+    directories.push(directory)
+    return Effect.succeed({
+      list: () => Effect.succeed([] as readonly string[]),
+      add: (_scope, author, text) => Effect.sync(() => {
+        saved.push({ directory, author, text })
+        return "added" as const
+      }),
+      forget: () => Effect.succeed(false)
+    })
+  } }))
+  const entries = ["a", "b"].map(key => ({ key: `plugin:${key}`, binding: key.repeat(64), label: key }))
+  const drivers: ChatDriver[] = entries.map(({ label }) => ({
+    withSelection: () => drivers[entries.findIndex(e => e.label === label)]!,
+    memoryIdentity: () => ({ namespace: "same", author: label }),
+    run: (emit: Parameters<ChatDriver["run"]>[0]) => Effect.sync(() => emit({ id: label, chatId: "room", threadId: "room", timestamp: 1, text: "@Fixture remember marker", speaker: label,
+      historical: false, fromSelf: false, isDirect: false, mentionsSelf: false })),
+    history: () => Effect.die("unused"), reply: () => Effect.void
+  }))
+  const listeners = await prepareListeners({ get: key => { const i = entries.findIndex(entry => entry.key === key); return { ...entries[i]!, load: async () => drivers[i]! } } },
+    { version: 1, listeners: entries.map(entry => ({ driver: entry.key, binding: entry.binding, account: "same", chats: [{ kind: "group", id: "room" }] })) })
+  const provider: SummaryProvider = { summarize: () => Effect.die("unused"), planIntent: () => Effect.succeed({ kind: "remember", text: "marker", window: null }) }
+  await Effect.runPromise(activeListeners(listeners, provider, { botName: "Fixture" }, "/memory").pipe(Effect.provide(layer)))
+  assert.deepEqual(directories.sort(), entries.map(entry => `/memory/plugins/${entry.binding}`).sort())
+  assert.equal(new Set(directories).size, 2)
+  assert.deepEqual(saved.sort((a, b) => a.author.localeCompare(b.author)), entries.map(entry => ({
+    directory: `/memory/plugins/${entry.binding}`, author: entry.label, text: "marker"
+  })))
+})
+
+test("note-free active listeners never acquire a note store", async () => {
+  let stores = 0, replies = 0
+  const layer = Layer.succeed(NoteStores, {
+    forDirectory: () => { stores++; return Effect.die("Note-free listener must not acquire storage") }
+  })
+  const driver: ChatDriver = {
+    run: emit => Effect.sync(() => emit({ id: "request", chatId: "room", threadId: "room", timestamp: 1,
+      text: "@Fixture help", speaker: "Peer", historical: false, fromSelf: false, isDirect: false, mentionsSelf: false })),
+    history: () => Effect.die("unused history"), reply: () => Effect.sync(() => { replies++ })
+  }
+  const provider: SummaryProvider = {
+    summarize: () => Effect.die("unused summary"), planIntent: () => Effect.succeed({ kind: "help", text: null, window: null })
+  }
+  await Effect.runPromise(activeListeners([{ entry: { key: "fixture", label: "Fixture", load: async () => driver }, driver }],
+    provider, { botName: "Fixture" }, "/unused").pipe(Effect.provide(layer)))
+  assert.equal(replies, 1)
+  assert.equal(stores, 0)
+})
+
 test("two plugins with identical account/actor/room IDs keep separate notes and sender limits", async t => {
   const dir = await mkdtemp(join(tmpdir(), "chat-isolated-notes-")); t.after(() => rm(dir, { recursive: true, force: true }))
   const plans: string[] = [], replyIds: string[] = []
@@ -130,7 +184,7 @@ test("two plugins with identical account/actor/room IDs keep separate notes and 
   const provider: SummaryProvider = { summarize: () => Effect.die("unexpected summary"), planIntent: q => {
     plans.push(q); return Effect.succeed({ kind: "remember", window: null, text: q.replace("remember ", "") })
   } }
-  await Effect.runPromise(await activeListeners(listeners, provider, { botName: "Fixture", rateLimit: { userRequests: 1 } }, dir))
+  await Effect.runPromise(activeListeners(listeners, provider, { botName: "Fixture", rateLimit: { userRequests: 1 } }, dir).pipe(Effect.provide(liveNoteStores)))
   assert.deepEqual(plans.sort(), ["remember marker a1","remember marker b1"])
   assert.deepEqual(replyIds.sort(), ["a1","a2","b1","b2"])
   for (const { binding, label } of specs) {
@@ -154,8 +208,8 @@ test("a wildcard plugin still needs concrete peer/thread receipts; an unmentione
   const get=(key:string)=>({key,label:key,binding:"c".repeat(64),load:async()=>plugin})
   const [listener]=await prepareListeners({get},{version:1,listeners:[{driver:"plugin:unit",binding:"c".repeat(64),
     account:"test-account",chats:[{kind:"all",id:"*"}]}]})
-  await Effect.runPromise(await activeListeners([listener!],{planIntent:()=>Effect.succeed({kind:"help",text:null,window:null}),
-    summarize:()=>Effect.die("unexpected summary")},{botName:"Fixture"},root))
+  await Effect.runPromise(activeListeners([listener!],{planIntent:()=>Effect.succeed({kind:"help",text:null,window:null}),
+    summarize:()=>Effect.die("unexpected summary")},{botName:"Fixture"},root).pipe(Effect.provide(liveNoteStores)))
   assert.deepEqual(calls.sort(),["peer-a:1","room-a:3"])
   await assert.rejects(Effect.runPromise(listener!.driver.reply({...direct},"not a receipt")),/outside the selected/)
   Object.assign(direct,{chatId:"peer-b",threadId:"peer-b"})

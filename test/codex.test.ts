@@ -31,6 +31,24 @@ const fakeCli = async (result: string, version?: string, catalog?: unknown) => {
   await chmod(script, 0o700)
   return { dir, script }
 }
+test("Codex rejects invalid Node timer delays before creating temp state or spawning", async t => {
+  const dir = await mkdtemp(join(tmpdir(), "codex-invalid-timeout-")); t.after(() => rm(dir, { recursive: true, force: true }))
+  const marker = join(dir, "spawned"), executable = join(dir, "codex")
+  await writeFile(executable, `#!/usr/bin/env node\nrequire('node:fs').writeFileSync(${JSON.stringify(marker)},'called')\n`)
+  await chmod(executable, 0o700)
+  // Positive control: this executable really writes the marker when started.
+  await promisify(execFile)(executable, [], { env: { PATH: process.env.PATH, HOME: dir }, timeout: 5000 })
+  assert.equal(await readFile(marker, "utf8"), "called")
+  await rm(marker)
+  for (const timeoutMs of [null, 0, -1, 2_147_483_648, Number.NaN, Number.POSITIVE_INFINITY, 1.5]) {
+    await assert.rejects(Effect.runPromise(makeCodexProvider({ executable, timeoutMs: timeoutMs as never }).summarize("fixture")), /timeoutMs must be an integer/)
+  }
+  await assert.rejects(access(marker))
+  const valid = await fakeCli(JSON.stringify({ participants: [], events: ["offline"], discussions: [] }))
+  try { await Effect.runPromise(makeCodexProvider({ executable: valid.script, timeoutMs: 2_147_483_647 }).summarize("fixture")) }
+  finally { await rm(valid.dir, { recursive: true, force: true }) }
+})
+
 test("Codex forwards selected catalog-supported effort and defaults to medium", async () => {
   for (const [effort, expected] of [[undefined, "medium"], ["high", "high"], ["low", "low"], ["fixture-fast", "fixture-fast"]] as const) {
     const fixture = await fakeCli(JSON.stringify({ participants: [], events: ["effort"], discussions: [] }))

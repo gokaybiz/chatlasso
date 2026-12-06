@@ -3,6 +3,7 @@ import { Effect } from "effect"
 import type { BotOptions, ChatDriver, ChatMessage, ChatSelection, SummaryProvider } from "../core/bot.js"
 import { allConversations } from "../core/ports/chat-selection.js"
 import { runBot } from "../core/bot.js"
+import { NoteStores } from "./note-store-service.js"
 import { isDriver, type DriverEntry } from "./drivers.js"
 import { isExactId, preferences, type Preferences } from "./preferences.js"
 
@@ -67,12 +68,14 @@ export function passiveListeners(listeners: readonly RunningDriver[], connected:
   return Effect.forEach(listeners, ({ entry, driver }) => driver.listenOnly!(() => connected(entry)), { concurrency: "unbounded", discard: true })
 }
 
-export async function activeListeners(listeners: readonly RunningDriver[], provider: SummaryProvider, options: BotOptions, memoryDir: string) {
-  const makeMemory = listeners.some(l => l.driver.memoryIdentity) ? (await import("../adapters/storage/sqlite-note-store.js")).makeSqliteNoteStore : undefined
-  return Effect.forEach(listeners, ({ entry, driver, direct }) => {
+export const activeListeners = Effect.fn("activeListeners")(function*(listeners: readonly RunningDriver[], provider: SummaryProvider, options: BotOptions, memoryDir: string) {
+  const noteStores = yield* NoteStores
+  return yield* Effect.forEach(listeners, ({ entry, driver, direct }) => {
     // Stock accounts keep their existing notes. Newly configured plugins can't collide by returning the same native namespace.
     const path = entry.binding ? join(memoryDir, "plugins", entry.binding) : memoryDir
-    const memory = driver.memoryIdentity ? makeMemory?.(path) : undefined
-    return runBot(driver, provider, { ...options, memory, allowedDirectChats: direct })
+    const run = driver.memoryIdentity
+      ? Effect.flatMap(noteStores.forDirectory(path), memory => runBot(driver, provider, { ...options, memory, allowedDirectChats: direct }))
+      : runBot(driver, provider, { ...options, allowedDirectChats: direct })
+    return run
   }, { concurrency: "unbounded", discard: true })
-}
+})

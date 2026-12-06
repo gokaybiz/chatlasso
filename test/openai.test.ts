@@ -150,6 +150,18 @@ test("OpenAI rejects missing credentials without fetching and safely rejects ref
   assert.ok(calls >= 3)
 })
 
+test("OpenAI rejects invalid Node timer delays before fetch and accepts the maximum delay", async () => {
+  let calls = 0
+  for (const timeoutMs of [null, 0, -1, 2_147_483_648, Number.NaN, Number.POSITIVE_INFINITY, 1.5]) {
+    const provider = makeOpenAIProvider({ apiKey: "synthetic", model: "fixture", timeoutMs: timeoutMs as never, fetch: async () => { calls++; return answer() } })
+    await assert.rejects(Effect.runPromise(provider.summarize("fixture")), /timeoutMs must be an integer/)
+  }
+  assert.equal(calls, 0)
+  const maximum = makeOpenAIProvider({ apiKey: "synthetic", model: "fixture", timeoutMs: 2_147_483_647, fetch: async () => { calls++; return answer() } })
+  await Effect.runPromise(maximum.summarize("fixture"))
+  assert.equal(calls, 1)
+})
+
 test("concurrent OpenAI provider instances keep credentials isolated", async () => {
   const seen: Array<{ authorization: string; effort: string }> = []
   const make = (apiKey: string, effort: string) => makeOpenAIProvider({ apiKey, model: "fixture", effort, fetch: async (_url, init) => {

@@ -16,6 +16,7 @@ const { makeTelegramDriver } = await load("adapters/msgplatforms/telegram/index"
 const { makeWhatsAppDriver } = await load("adapters/msgplatforms/whatsapp/index")
 const { makeChatDriver } = await load("core/driver")
 const { activeListeners, prepareListeners } = await load("operator/listeners")
+const { liveNoteStores } = await load("operator/sqlite-note-store-layer")
 
 test("concurrent WhatsApp DM + Telegram DM + plugin: same request ID, separate evidence, native destinations and cleanup", { timeout: 10000 }, async t => {
   const root = await mkdtemp(join(tmpdir(), "chat-parallel-native-")); t.after(() => rm(root, { force: true, recursive: true }))
@@ -77,7 +78,7 @@ test("concurrent WhatsApp DM + Telegram DM + plugin: same request ID, separate e
     answerGeneral: () => Effect.succeed({status:"answered",answer:"Noted."}),
     summarize: input => Effect.sync(() => { const rows = JSON.parse(input); transcripts.push(rows.map(r => r.text)); return { events: [rows[0].text], participants: [], discussions: [] } })
   }
-  const program = await activeListeners(listeners, provider, { botName: "Fixture", defaultLanguage: "en" }, join(root, "memory"))
+  const program = activeListeners(listeners, provider, { botName: "Fixture", defaultLanguage: "en" }, join(root, "memory")).pipe(Effect.provide(liveNoteStores))
   const done = Effect.runPromise(program, { signal: stop.signal })
   const until = async event => {
     let timer

@@ -6,6 +6,7 @@ import { Effect, Predicate, Schema } from "effect"
 import type { ChatDriver, ChatInventory } from "../core/bot.js"
 import { driverKey, pluginAlias } from "./preferences.js"
 import { builtinDrivers, type DriverRegistration } from "./builtins.js"
+import { validateRegistrations } from "./registration-validation.js"
 
 export interface DriverEntry {
   readonly key: string
@@ -39,6 +40,7 @@ export function driverCatalog(
   botName?: string,
   registrations: readonly DriverRegistration[] = builtinDrivers
 ) {
+  validateRegistrations(registrations, registration => registration.load, "driver")
   const entries = new Map<string, DriverEntry>(), paths = new Set<string>()
   function add(key: string, label: string, factory: () => Promise<ChatDriver>, options: { binding?: string; requiresAccount?: boolean; inspect?: DriverEntry["inspect"] } = {}) {
     if (!driverKey(key)) throw new Error("Invalid messaging driver registration key.")

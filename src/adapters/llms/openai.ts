@@ -1,6 +1,7 @@
 import { Effect, Predicate, Schema } from "effect"
 import type { SummaryProvider } from "../../core/bot.js"
 import { DEFAULT_INPUT_CHARS, MAX_OUTPUT_BYTES, makeModelProvider, type ModelRequest } from "../../core/model.js"
+import { validateTimeoutMs } from "./timeout-limits.js"
 
 export interface OpenAIOptions {
   readonly apiKey: string
@@ -82,9 +83,11 @@ const generate = (options: OpenAIOptions) => Effect.fn("OpenAI.generateText")(fu
   let effort: string | undefined
   try { effort = validateOpenAIEffort(options.effort) } catch (error) { return yield* Effect.fail(error instanceof Error ? error : new Error("Invalid OpenAI effort")) }
   const inputLimit = options.maxInputChars ?? DEFAULT_INPUT_CHARS
-  const timeoutMs = options.timeoutMs ?? 120_000
+  let timeoutMs: number
+  try { timeoutMs = validateTimeoutMs(options.timeoutMs === undefined ? 120_000 : options.timeoutMs) }
+  catch (error) { return yield* Effect.fail(error instanceof Error ? error : new Error("Invalid OpenAI timeout")) }
   const envelopeLimit = options.maxEnvelopeBytes ?? MAX_ENVELOPE_BYTES
-  if (![inputLimit, timeoutMs, envelopeLimit].every(n => Number.isSafeInteger(n) && n > 0)) return yield* Effect.fail(new Error("OpenAI limits must be positive safe integers"))
+  if (![inputLimit, envelopeLimit].every(n => Number.isSafeInteger(n) && n > 0)) return yield* Effect.fail(new Error("OpenAI limits must be positive safe integers"))
   if (request.input.length > inputLimit) return yield* Effect.fail(new Error("Transcript exceeds safe limit"))
   return yield* Effect.tryPromise({
     try: async (signal) => {

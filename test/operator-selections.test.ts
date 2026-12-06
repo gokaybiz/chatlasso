@@ -56,6 +56,29 @@ test("shared registries accept future keys and account namespaces safely; missin
   assert.equal(providerLoads, 0)
   await loadProvider(env, [providerRegistration])
   assert.equal(providerLoads, 1)
+
+  let first = 0, second = 0
+  const duplicate = [
+    { key: "same", load: async () => { first++; throw Error("unexpected factory") } },
+    { key: "same", load: async () => { second++; throw Error("unexpected factory") } }
+  ]
+  await assert.rejects(loadProvider({ CHAT_MODEL_TRANSPORT: "same", CHAT_MODEL: "fixture" }, duplicate), /Duplicate provider registration key/)
+  assert.deepEqual([first, second], [0, 0])
+  for (const invalid of ["", "../bad", "Upper"]) {
+    assert.throws(() => providerSelection({ CHAT_PROVIDER_MODULE: "./trusted.mjs" }, [{ key: invalid, load: async () => { throw Error("unexpected") } }]), /Invalid provider registration key/)
+  }
+  assert.throws(() => providerSelection({ CHAT_PROVIDER_MODULE: "./trusted.mjs" }, [{ key: "valid", load: undefined as never }]), /factory must be callable/)
+})
+
+test("driver registries reject duplicate, invalid and noncallable entries before loading", () => {
+  let loads = 0
+  const registration = (key: string) => ({ key, label: key, load: async () => { loads++; throw Error("unexpected driver load") } })
+  assert.throws(() => driverCatalog({}, undefined, [registration("same"), registration("same")]), /Duplicate driver registration key/)
+  for (const key of ["", "../bad", "Upper", "constructor", "plugin:alias"]) {
+    assert.throws(() => driverCatalog({}, undefined, [registration(key)]), /Invalid driver registration key/)
+  }
+  assert.throws(() => driverCatalog({}, undefined, [{ key: "valid", label: "Valid", load: undefined as never }]), /factory must be callable/)
+  assert.equal(loads, 0)
 })
 
 test("checkboxes save exact choices and separate sender grants; changed account cannot inherit an old grant", async t => {

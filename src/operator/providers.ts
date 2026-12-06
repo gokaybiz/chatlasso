@@ -3,6 +3,7 @@ import { resolve } from "node:path"
 import { pathToFileURL } from "node:url"
 import type { SummaryProvider } from "../core/bot.js"
 import { builtinProviders, type ProviderRegistration } from "./builtins.js"
+import { validateRegistrations } from "./registration-validation.js"
 export function isProvider(value: unknown): value is SummaryProvider {
   return Predicate.isObject(value) && Predicate.isFunction(value.summarize) &&
     (value.merge === undefined || Predicate.isFunction(value.merge)) &&
@@ -22,6 +23,7 @@ export function isProvider(value: unknown): value is SummaryProvider {
 }
 
 export function providerSelection(env: NodeJS.ProcessEnv, registrations: readonly ProviderRegistration[] = builtinProviders) {
+  validateRegistrations(registrations, registration => registration.load, "provider")
   const modulePath = env.CHAT_PROVIDER_MODULE?.trim()
   const transport = env.CHAT_MODEL_TRANSPORT
   const model = env.CHAT_MODEL?.trim()

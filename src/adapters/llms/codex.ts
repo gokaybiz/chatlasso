@@ -6,6 +6,7 @@ import { homedir, tmpdir } from "node:os"
 import { join } from "node:path"
 import type { SummaryProvider } from "../../core/bot.js"
 import { DEFAULT_INPUT_CHARS, MAX_OUTPUT_BYTES, makeModelProvider, type ModelRequest } from "../../core/model.js"
+import { validateTimeoutMs } from "./timeout-limits.js"
 
 export interface CodexOptions {
   readonly executable?: string
@@ -132,15 +133,18 @@ async function readResult(dir: string) {
 }
 
 const generateText = (options: CodexOptions) => Effect.fn("Codex.generateText")(function*(request: Omit<ModelRequest, "operation">) {
-  let effort: string
-  try { effort = parseEffort(options.effort) } catch (error) { return yield* Effect.fail(error instanceof Error ? error : new Error("Invalid Codex effort")) }
+  let effort: string, timeoutMs: number
+  try {
+    effort = parseEffort(options.effort)
+    timeoutMs = validateTimeoutMs(options.timeoutMs === undefined ? 120_000 : options.timeoutMs)
+  } catch (error) { return yield* Effect.fail(error instanceof Error ? error : new Error("Invalid Codex options")) }
   if (request.input.length > (options.maxInputChars ?? DEFAULT_INPUT_CHARS)) return yield* Effect.fail(new Error("Transcript exceeds safe limit"))
   return yield* Effect.acquireUseRelease(
     Effect.tryPromise(() => mkdtemp(join(tmpdir(), "chat-summary-"))), // mkdtemp creates mode 0700
     Effect.fnUntraced(function*(dir) {
       const executable = options.executable ?? process.env.CODEX_BIN ?? "codex"
       const model = options.model ?? DEFAULT_MODEL
-      const deadline = performance.now() + (options.timeoutMs ?? 120_000)
+      const deadline = performance.now() + timeoutMs
       yield* preflight(executable, model, effort, dir, deadline)
       yield* Effect.tryPromise(() => writeFile(join(dir, "schema.json"), JSON.stringify(request.schema), { mode: 0o600 }))
       yield* Effect.tryPromise(() => writeFile(join(dir, "instructions.txt"), request.instructions, { mode: 0o600 }))

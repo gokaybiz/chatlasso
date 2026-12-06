@@ -11,11 +11,13 @@ import { Effect } from "effect"
 import { generateWAMessageFromContent, useMultiFileAuthState, type WAMessage } from "@whiskeysockets/baileys"
 import { makeWhatsAppDriver } from "../src/adapters/msgplatforms/whatsapp/index.js"
 import { openPrivateDatabase } from "../src/adapters/storage/sqlite-file-safety.js"
+import { accountHistoryFilename, openHistoryDatabase } from "../src/adapters/storage/account-history-database.js"
 import { HistoryStore } from "../src/adapters/msgplatforms/whatsapp/history.js"
 import { checkedTextSender } from "../src/adapters/msgplatforms/whatsapp/transport.js"
 import { makeSqliteMemory } from "../src/adapters/storage/sqlite-note-store.js"
 import type { ChatMessage, SummaryProvider } from "../src/core/bot.js"
 import { activeListeners, prepareListeners } from "../src/operator/listeners.js"
+import { liveNoteStores } from "../src/operator/sqlite-note-store-layer.js"
 
 test("Baileys text delivery requires the reserved ID, concrete destination and outgoing direction", async () => {
   const room = "334@g.us", id = "fixture-reserved"
@@ -29,11 +31,14 @@ test("Baileys text delivery requires the reserved ID, concrete destination and o
 
 test("current committed WAL reopens after interruption; unsupported WAL is rejected without changing any originals", async t => {
   const account="454@lid", name="history-"+createHash("sha256").update(account).digest("hex")+".sqlite"
+  assert.equal(accountHistoryFilename(account), name)
   for (const valid of [true,false]) {
     const dir=await mkdtemp(join(tmpdir(),"wa-interrupted-"));t.after(()=>rm(dir,{recursive:true,force:true}))
     const root:ChatMessage={chatId:"room@g.us",threadId:"room@g.us",id:"row",text:"known original",timestamp:1,
       speaker:"Peer",fromSelf:false,isDirect:false,mentionsSelf:false,historical:true}
     const path=join(dir,name), init=new HistoryStore(dir,account); init.close()
+    assert.equal((await readdir(dir)).includes(accountHistoryFilename(account)), true)
+    openHistoryDatabase(dir, account).close()
     // Leave a committed but uncheckpointed WAL in this synthetic directory.
     const child=spawnSync(process.execPath,["--input-type=module","-e",`
       import {DatabaseSync} from "node:sqlite";const db=new DatabaseSync(process.argv[1]);
@@ -134,7 +139,7 @@ test("one saved account-wide WhatsApp grant admits eligible new peers, never a s
     summarize:input=>Effect.sync(()=>{const texts=JSON.parse(input).map((r:{text:string})=>r.text); transcripts.push(texts); return {participants:[],discussions:[],events:[texts.join(" ")]}})
   }
   const memoryDir=join(root,"memory"), ctl=new AbortController()
-  const run=await activeListeners([{...selected,driver:{...native,run:(emit,...rest)=>native.run(m=>{receipts.push(m);emit(m)},...rest)}}],provider,{botName:"Kordon"},memoryDir)
+  const run=activeListeners([{...selected,driver:{...native,run:(emit,...rest)=>native.run(m=>{receipts.push(m);emit(m)},...rest)}}],provider,{botName:"Kordon"},memoryDir).pipe(Effect.provide(liveNoteStores))
   const done=Effect.runPromise(run,{signal:ctl.signal}); const failIfDone=done.then(()=>{throw Error("unexpected end")}); void failIfDone.catch(()=>{})
   const msg = (id:number,chat:string,text:string,extra:Partial<WAMessage["key"]>={}):WAMessage=>({
     key:{remoteJid:chat,id:String(id),fromMe:false,...extra},messageTimestamp:id+100,message:{conversation:text}

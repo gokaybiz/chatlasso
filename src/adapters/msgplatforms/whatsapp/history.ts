@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto"
 import type { DatabaseSync, StatementSync } from "node:sqlite"
 import { inspectPrivateDatabase } from "../../storage/sqlite-file-safety.js"
-import { openHistoryDatabase } from "../../storage/account-history-database.js"
+import { accountHistoryFilename, openHistoryDatabase } from "../../storage/account-history-database.js"
 import { type BaileysEventMap, type WAMessageKey } from "@whiskeysockets/baileys"
 import type { ChatMessage, HistoryPage, HistoryQuery } from "../../../core/bot.js"
 import { MAX_MESSAGES } from "../../../core/conversation/windows.js"
@@ -43,7 +43,7 @@ export class HistoryStore {
     const stableAccount = stableLid(accountId)
     if (!stableAccount) throw new Error("WhatsApp history requires a canonical native account LID")
     // Inspect a clean file read-only or recover a private snapshot before touching the original.
-    const filename = `history-${createHash("sha256").update(stableAccount).digest("hex")}.sqlite`
+    const filename = accountHistoryFilename(stableAccount)
     const exists = inspectPrivateDatabase(directory, filename, validateNativeArchive)
     // Relinking another account in the same profile must never reuse the previous account's transcript.
     this.db = openHistoryDatabase(directory, stableAccount)

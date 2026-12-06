@@ -98,8 +98,9 @@ export async function main(args = process.argv.slice(2)): Promise<void> {
     }
     const rateLimit = rateLimitOptions()
     if (!provider) throw new Error("Active routing requires a model provider.")
-    const run = await activeListeners(listeners, provider, { ...persona, rateLimit, defaultLanguage: env.CHAT_DEFAULT_LANGUAGE, maxMonthMessages },
+    const activeRun = activeListeners(listeners, provider, { ...persona, rateLimit, defaultLanguage: env.CHAT_DEFAULT_LANGUAGE, maxMonthMessages },
       join(stateRoot(stateDir), "memory"))
+    const run = activeRun.pipe(Effect.provide((await import("./operator/sqlite-note-store-layer.js")).liveNoteStores))
     await Effect.runPromise(run, { signal: stop.signal })
   } catch (error) {
     if (!stop.signal.aborted) throw error
