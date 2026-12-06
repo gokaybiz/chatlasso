@@ -26,7 +26,7 @@
     "check": "npm run typecheck && npm test && npm run build",
     "prepare": "npm run build",
     "typecheck": "tsc -p tsconfig.check.json",
-    "test": "tsx --test test/*.test.ts",
+    "test": "tsx --test test/*.test.ts test/*.test.mjs",
     "start": "node --env-file-if-exists=.env dist/index.js"
   },
   "devDependencies": {
@@ -40,5 +40,8 @@
     "effect": "4.1.7",
     "qrcode-terminal": "0.12.0",
     "tinyld": "1.3.4"
+  },
+  "optionalDependencies": {
+    "teleproto": "1.236.0"
   }
 }

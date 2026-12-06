@@ -6,17 +6,20 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { setImmediate as tick } from "node:timers/promises"
 import { test } from "node:test"
-import { Effect } from "effect"
-const require = createRequire(import.meta.url)
-const { Api, TelegramClient, Logger, sessions, utils } = require("teleproto")
-// Allows the same tests to exercise the built and independently installed package without changing any source.
+import { pathToFileURL } from "node:url"
+
+// Use the SDK and Effect runtime from the installation under test, not a second copy from the checkout.
 const compiled = process.env.CHAT_TEST_TELEGRAM_DIST
-const load = (src, js) => import(compiled ? new URL(js, compiled) : new URL(src, import.meta.url))
-const { runBot } = await load("../../../../core/bot.ts", "core/bot.js")
-const { makeTelegramDriver } = await load("../index.ts", "adapters/msgplatforms/telegram/index.js")
-const { makeTeleprotoTransport } = await load("../teleproto.ts", "adapters/msgplatforms/telegram/teleproto.js")
-const { sendReply } = await load("../delivery.ts", "adapters/msgplatforms/telegram/delivery.js")
-const { allowedGroups } = await load("../config.ts", "adapters/msgplatforms/telegram/config.js")
+const base = compiled ?? new URL("../src/", import.meta.url)
+const require = createRequire(base)
+const { Effect } = await import(pathToFileURL(require.resolve("effect")))
+const { Api, TelegramClient, Logger, sessions, utils } = require("teleproto")
+const load = path => import(new URL(`${path}.${compiled ? "js" : "ts"}`, base))
+const { runBot } = await load("core/bot")
+const { makeTelegramDriver } = await load("adapters/msgplatforms/telegram/index")
+const { makeTeleprotoTransport } = await load("adapters/msgplatforms/telegram/teleproto")
+const { sendReply } = await load("adapters/msgplatforms/telegram/delivery")
+const { allowedGroups } = await load("adapters/msgplatforms/telegram/config")
 const peer = new Api.PeerChannel({ channelId: 6100n }), small = new Api.PeerChat({ chatId: 6100n })
 const user = id => new Api.PeerUser({ userId: BigInt(id) })
 const token = "801:" + "x".repeat(32)
@@ -125,7 +128,7 @@ test("one authenticated sender spends the same allowance across rooms, another s
 })
 
 test("explicit notes use the actual account, room, topic and author, even when two users have the same display name", { timeout: 8000 }, async () => {
-  const { makeSqliteMemory } = await load("../../../../adapters/storage/sqlite-memory.ts", "adapters/storage/sqlite-memory.js")
+  const { makeSqliteMemory } = await load("adapters/storage/sqlite-memory")
   const dir = await mkdtemp(join(tmpdir(), "chat-lasso-notes-")), memory = makeSqliteMemory(dir), w = wire()
   const note = "red kite", scope = { namespace: "telegram:bot:801", chatId: "supergroup:6100", threadId: "topic:7" }
   const plans = { "please remember red kite": "remember", "please forget red kite": "forget", "which note did we save?": "recall" }

@@ -2,7 +2,7 @@ import test from "node:test"
 import assert from "node:assert/strict"
 import { createRequire } from "node:module"
 import { Effect, Exit, Fiber } from "effect"
-import { makeTeleprotoTransport } from "../teleproto.ts"
+import { makeTeleprotoTransport } from "../src/adapters/msgplatforms/telegram/teleproto.ts"
 
 const require = createRequire(import.meta.url)
 const sdk = require("teleproto")

@@ -4,19 +4,19 @@ This driver uses [Teleproto](https://github.com/sanyok12345/teleproto) **1.236.0
 
 ## Install and test without connecting
 
-From the host checkout after installing its own dependencies:
+From the repository root:
 
 ```sh
-npm ci --prefix src/adapters/msgplatforms/telegram --ignore-scripts
-npm test --prefix src/adapters/msgplatforms/telegram
+npm ci
+npm test
 ```
 
-These adapter-local tests use synthetic messages, actual SDK update dispatch, a fixture model and virtual network methods. They require no credentials. The root test glob does not run them. The host can still build from Git without installing Teleproto.
+A standard install includes Teleproto as an optional dependency. The Telegram tests in `test/` run with the rest of the suite, using real SDK update dispatch, synthetic messages and stubbed network calls. No Telegram credentials are needed.
 
 ## Select the driver
 
-- **Checkout / TS:** use `CHAT_DRIVER_MODULE=./src/adapters/msgplatforms/telegram/index.ts` with the host's `tsx`-based entry point. The adapter-local install above supplies the SDK.
-- **Built or Git-installed host:** install `teleproto@1.236.0` alongside the host in the consuming Node project. Set `CHAT_DRIVER_MODULE` to the **absolute path** of `dist/adapters/msgplatforms/telegram/index.js` inside the host installation. The SDK must be resolvable **from that compiled file** (not just from an unrelated working directory). Building the host does not copy an adapter-local `node_modules` to `dist`.
+- **Checkout / TS:** use `CHAT_DRIVER_MODULE=./src/adapters/msgplatforms/telegram/index.ts` with the host's `tsx`-based entry point.
+- **Built or Git-installed host:** set `CHAT_DRIVER_MODULE` to the absolute path of `dist/adapters/msgplatforms/telegram/index.js` inside the host installation. If you omitted optional dependencies, include them before using Telegram.
 
 Supply the following privately; never put the actual values in Git or a chat:
 
