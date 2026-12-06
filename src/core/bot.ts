@@ -1,4 +1,5 @@
-import { Cause, DateTime, Effect, Option, Queue, Schema, Stream } from "effect"
+import { DateTime, Effect, Fiber, Option, Schema } from "effect"
+import { DispatchQueue } from "./dispatch-queue.js"
 import { activityIntent, activityResult } from "./activity.js"
 import type { ActivitySnapshot } from "./activity-reference.js"
 import { canonicalHash, senderHashOf, redactSenderHashes } from "./sender-privacy.js"
@@ -284,19 +285,20 @@ export const runBot = Effect.fn("ChatSummarizer.run")(function*(driver: ChatDriv
   }
   if (!botName) return yield* Effect.fail(new Error("Active routing requires a public bot name (AI_BOT_NAME)."))
   if (typeof provider.planIntent !== "function") return yield* Effect.fail(new Error("Active routing requires a provider with planIntent."))
-  const jobs = yield* Queue.make<Incoming, Cause.Done>({ capacity: 32, strategy: "dropping" })
-  const seen = new Set<string>()
+  const jobs = yield* DispatchQueue.make<Incoming>()
+  let capacityRejects = 0
   const replies = new AskReplies()
   const feed = driver.run(message => {
     const target = message.replyToId ? replies.lookup(message.chatId, message.threadId, message.replyToId) : undefined
     const route = routeMessage(message, botName, target)
     if (!route) return
-    const key = JSON.stringify([message.chatId, message.threadId, message.id])
-    if (seen.has(key) || !Queue.offerUnsafe(jobs, { message, route })) return
-    seen.add(key)
-    if (seen.size > 4096) seen.delete(seen.values().next().value!)
+    const status = jobs.admit(JSON.stringify([message.chatId, message.threadId]), message.id, { message, route })
+    if (status === "full") capacityRejects++
   }, (chat, thread, id) => replies.lookup(chat, thread, id) !== undefined,
-    text => addressedText(botName, text) !== undefined).pipe(Effect.tap(() => Queue.end(jobs)))
+    text => addressedText(botName, text) !== undefined).pipe(Effect.tap(() => Effect.gen(function*() {
+      yield* jobs.end()
+      if (capacityRejects > 0) yield* Effect.logWarning(`Chat dispatch capacity rejected ${capacityRejects} requests`)
+    })))
 
   const handleTask = (job: Job) => {
     const branch = referenceFor(job)
@@ -375,8 +377,11 @@ export const runBot = Effect.fn("ChatSummarizer.run")(function*(driver: ChatDriv
     const inherit = !action.explicitWindow && target?.kind === "grounded" ? target : undefined
     return yield* handleTask({ message, task: { kind: "ask", window: inherit?.window ?? action.window, question: utterance }, followup: target, inheritWindow: !!inherit })
   })
-  const work = Stream.runForEach(Stream.fromQueue(jobs), queued =>
-    handle(queued).pipe(Effect.catch(() => Effect.logWarning("Could not deliver a chat reply"))))
-  // Finite feeds drain on success. A disconnect error or interruption cancels both sides.
-  yield* Effect.all([feed, work], { concurrency: 2, discard: true })
+  const workers = yield* jobs.runWorkers(queued =>
+    handle(queued).pipe(Effect.catch(() => Effect.logWarning("Could not deliver a chat reply")))).pipe(Effect.forkChild)
+  // Ensure consumers are waiting before a synchronous finite feed can close the ready queue.
+  yield* Effect.yieldNow
+  // Finite feeds drain every admitted job. A disconnect error or interruption cancels all runners.
+  yield* feed
+  yield* Fiber.join(workers)
 })
