@@ -15,6 +15,10 @@ export function addressedText(name: string | undefined, body: string): string | 
   const lower = name.toLowerCase()
   if (!body.toLowerCase().includes(lower)) return
   const text = body.trim()
+  if (text.slice(0, name.length).toLowerCase() === lower) {
+    const after = text.slice(name.length)
+    if (boundary.test(after)) return after.replace(/^(?:[,;:.!?…]+|[-–—](?=\s|$))/u, "").trim()
+  }
   for (const match of text.matchAll(tokens)) {
     const token = match[1]
     if (!token || token.slice(1).toLowerCase() !== lower) continue

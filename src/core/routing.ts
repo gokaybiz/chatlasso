@@ -7,7 +7,7 @@ export type Route<Target> =
   | { readonly kind: "addressed"; readonly utterance: string; readonly target?: Target }
   | { readonly kind: "continue"; readonly utterance: string; readonly target: Target }
 
-/** Only a handle in the original can summon the bot. Use the cleaned text so a native self ID never replaces the handle. */
+/** Only the configured name prefix or handle in the original can summon the bot; cleaned text never supplies that proof. */
 export function publicUtterance(name: string | undefined, message: UnifiedData) {
   const original = addressedText(name, message.text)
   if (original === undefined) return

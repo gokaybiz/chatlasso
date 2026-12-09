@@ -24,9 +24,9 @@ test("only explicit mentions are planned; scoped summary/ask reuse history, othe
     ["How do you work?",plan("help")], ["A malformed scope",plan("summary","1 week and earlier")]
   ]
   const planned: string[] = [], read: [string,number,number|undefined][] = [], sent = new Map<string,string>()
-  const rows = [row("a","The rehearsal is Friday.",{timestamp:end-2}),row("b","Gokai, a name without a ping.",{timestamp:end-1}),
+  const rows = [row("a","The rehearsal is Friday.",{timestamp:end-2}),row("b","I said hello to Gokai.",{timestamp:end-1}),
     row("bad","@Gokai earlier request",{timestamp:end-5}),row("future","Out of range",{timestamp:end+1})]
-  const muted = [row("c","Gokai, hello"),row("d","/summarize 50"),row("e","A quote: “@Gokai help”"),row("f","test@Gokai.example"),
+  const muted = [row("c","I met Gokai, hello"),row("d","/summarize 50"),row("e","A quote: “@Gokai help”"),row("f","test@Gokai.example"),
     row("g","@other hello"),row("h","@Gokai hi",{historical:true}),row("i","@Gokai hi",{isDirect:true}),
     row("j","@Gokai hi",{fromSelf:true,selfOrigin:"bot"}),row("k","@111 hi",{textWithoutSelfMention:"hi",mentionsSelf:true}),
     row("l","@Gokai what model do you use?")]

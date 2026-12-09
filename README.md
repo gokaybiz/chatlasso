@@ -75,18 +75,19 @@ Setup, selection and listen-only mode do not require a model or public handle. S
 
 ## Talking to the assistant
 
-In a group, start a request with a visible, whole `@handle`. In an authorized incoming DM, a new turn needs no mention.
+In a group, start a request with the configured whole bot name (for example, `Gokai selam`) or its visible `@handle` (for example, `@Gokai selam`). The bare name is case-insensitive and must be the first word; mentioning it in passing does not summon the bot. In an authorized incoming DM, a new turn needs no mention.
 
 | Example | Behavior |
 | --- | --- |
-| `@Gokai summarize the chat` | Asks which messages before reading history. Reply to the scope prompt with a count or duration. |
+| `Gokai summarize the chat` | Bare configured-name prefix; asks which messages before reading history. |
+| `@Gokai summarize the chat` | Explicit-handle form; asks which messages before reading history. Reply to the scope prompt with a count or duration. |
 | `@Gokai catch me up on the last week` | Summarizes eligible originals from the same conversation and thread. |
 | `@Gokai what did we decide in the last 80 messages?` | Answers from up to 80 eligible originals. |
 | `@Gokai write a haiku about rain` | Uses the request alone, without reading history or notes. |
 | `@Gokai remember that the sample release is Friday` | Saves a verbatim excerpt of this independently addressed request. |
 | `@Gokai what release day did I ask you to remember?` | Selects matching saved notes in this conversation. |
 | `@Gokai forget “the sample release is Friday”` | Removes an exact note only if the sender owns it. |
-| `@Gokai` | Shows local help without a model call. |
+| `Gokai` or `@Gokai` | Shows local help without a model call. |
 
 Use native **Reply** on a recent eligible answer or scope question to continue it. Copying an answer or quoting a preview does not create a branch. A plain DM reply to an unknown or expired parent is not a new instruction. Only an independent request can change a note.
 
@@ -102,7 +103,7 @@ Chat-grounded responses use the majority language of eligible originals. Standal
 
 | Setting | Purpose |
 | --- | --- |
-| `AI_BOT_NAME` | Required public handle for active listeners: ASCII letter first, then letters, digits or underscores; at most 32 characters. |
+| `AI_BOT_NAME` | Required public bot name for active listeners: ASCII letter first, then letters, digits or underscores; at most 32 characters. Its whole name at the start of a message or its explicit `@name` form addresses the bot. |
 | `CHAT_SUMMARIZER_STATE_DIR` | State root; defaults to `~/.chat-summarizer`. Use an absolute path when starting from different directories. |
 | `TELEGRAM_API_ID`, `TELEGRAM_API_HASH` | Telegram application credentials; needed only for Telegram. |
 | `WHATSAPP_PAIRING_PHONE` | Optional private setup-only alternative to the QR. |

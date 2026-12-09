@@ -21,8 +21,8 @@ test("capture replay decodes native envelopes; only masked rows reach the in-pro
   await writeFile(file, [ordinary, ordinary, packet("two", "@Gokai remember something"), packet("three", "/help"),
     packet("four", "Own body", true), packet("five", "Gokai, only a name")].join("\n"))
   assert.deepEqual(await replayCapture(file), {
-    captureRows: 6, distinctNative: 5, selfExcluded: 1, unreadablePeer: 0, interactions: 2,
-    eligibleReplayed: 2, checked: 2, plans: 1, historyReads: 1, summaryMaps: 1, localDeliveries: 1
+    captureRows: 6, distinctNative: 5, selfExcluded: 1, unreadablePeer: 0, interactions: 3,
+    eligibleReplayed: 1, checked: 1, plans: 1, historyReads: 1, summaryMaps: 1, localDeliveries: 1
   })
   await writeFile(file, packet("only", "@Gokai an archived request"))
   assert.deepEqual(await replayCapture(file), {
