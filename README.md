@@ -139,7 +139,7 @@ CHAT_MODEL=gpt-6-luna
 CODEX_BIN=codex
 ```
 
-The Codex adapter currently requires `codex-cli 0.169.0` and a bundled model supporting medium reasoning by default. You may set `CHAT_MODEL_EFFORT=high` (or another effort advertised for the selected bundled model); unsupported values fail before the transcript is sent. Its version, catalog and tool-free restrictions are adapter-specific; OpenAI does not require Codex to be installed. Effort values have no universal cross-provider thinking-budget equivalence.
+The Codex adapter supports the exact `codex-cli 0.169.0` and `codex-cli 0.174.0` releases; other versions (including prereleases and suffixed builds) are rejected before transcript input is sent. Install either supported release using the official Codex CLI instructions, select it on `PATH`, or set `CODEX_BIN` to its executable. A bundled model supporting medium reasoning is required by default. You may set `CHAT_MODEL_EFFORT=high` (or another effort advertised for the selected bundled model); unsupported values fail before the transcript is sent. Its version, catalog and tool-free restrictions are adapter-specific; OpenAI does not require Codex to be installed. Effort values have no universal cross-provider thinking-budget equivalence.
 
 For a custom provider, set `CHAT_PROVIDER_MODULE` instead of `CHAT_MODEL_TRANSPORT`; the module owns its model and effort/budget configuration. `CHAT_MODEL_EFFORT` is rejected with module mode rather than silently ignored. Do not configure both paths.
 

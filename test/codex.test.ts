@@ -49,6 +49,18 @@ test("Codex rejects invalid Node timer delays before creating temp state or spaw
   finally { await rm(valid.dir, { recursive: true, force: true }) }
 })
 
+test("Codex accepts the exact 0.174.0 release with the same restricted profile", async () => {
+  const fixture = await fakeCli(JSON.stringify({ participants: [], events: ["174"], discussions: [] }), "codex-cli 0.174.0")
+  try {
+    await Effect.runPromise(makeCodexProvider({ executable: fixture.script, effort: "high" }).summarize("fixture"))
+    const args = JSON.parse(await readFile(join(fixture.dir, "args.json"), "utf8")) as string[]
+    assert.ok(args.includes('model_reasoning_effort="high"'))
+    const restricted = JSON.parse(await readFile(join(fixture.dir, "catalog.json"), "utf8"))
+    assert.deepEqual(restricted.models[0].experimental_supported_tools, [])
+    assert.equal(restricted.models[0].tool_mode, "direct")
+  } finally { await rm(fixture.dir, { recursive: true, force: true }) }
+})
+
 test("Codex forwards selected catalog-supported effort and defaults to medium", async () => {
   for (const [effort, expected] of [[undefined, "medium"], ["high", "high"], ["low", "low"], ["fixture-fast", "fixture-fast"]] as const) {
     const fixture = await fakeCli(JSON.stringify({ participants: [], events: ["effort"], discussions: [] }))
@@ -120,6 +132,10 @@ test("Codex rejects a linked or oversized result file instead of treating it as 
 test("Codex rejects unsupported releases and unusable models before forwarding input", async () => {
   const cases: Array<{ version?: string; model?: string; effort?: string; catalog?: unknown; error: RegExp }> = [
     { version: "codex-cli 0.170.0", error: /Unsupported Codex CLI release/ },
+    { version: "codex-cli 0.173.0", error: /Unsupported Codex CLI release/ },
+    { version: "codex-cli 0.175.0", error: /Unsupported Codex CLI release/ },
+    { version: "codex-cli 0.174.0-beta.1", error: /Unsupported Codex CLI release/ },
+    { version: "codex-cli 0.169.0+vendor", error: /Unsupported Codex CLI release/ },
     { model: "not-bundled", error: /Requested Codex model is unavailable/ },
     { catalog: { models: [{ slug: "gpt-6-luna", supported_reasoning_levels: [{ effort: "low" }] }] }, error: /does not support medium/ },
     { effort: "high", catalog: { models: [{ slug: "gpt-6-luna", supported_reasoning_levels: [{ effort: "low" }] }] }, error: /does not support high/ },

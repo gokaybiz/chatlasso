@@ -17,9 +17,9 @@ export interface CodexOptions {
 }
 
 const DEFAULT_MODEL = "gpt-6-luna"
-const SUPPORTED_RELEASE = "codex-cli 0.169.0"
+const SUPPORTED_RELEASES = new Set(["codex-cli 0.169.0", "codex-cli 0.174.0"])
 const MAX_METADATA_BYTES = 4 * 1024 * 1024
-// This complete profile is tied to SUPPORTED_RELEASE and checked by the real-CLI loopback test.
+// This complete profile is tied to the exact supported releases and checked by real-CLI loopback tests.
 const disabledFeatures = [
   "shell_tool", "apps", "plugins", "hooks", "multi_agent", "computer_use", "browser_use", "view_image", "js_repl", "code_mode",
   "goals", "unified_exec", "multi_agent_v2", "sleep_tool", "tool_suggest", "skill_search", "incremental_tools"
@@ -108,7 +108,7 @@ const preflight = Effect.fnUntraced(function*(executable: string, model: string,
   const cwd = join(dir, "metadata")
   yield* Effect.tryPromise(() => mkdir(join(cwd, "home", ".codex"), { recursive: true, mode: 0o700 }))
   const version = yield* runCli(executable, ["--version"], cwd, deadline)
-  if (version.replace(/\r?\n$/, "") !== SUPPORTED_RELEASE) return yield* Effect.fail(new Error("Unsupported Codex CLI release"))
+  if (!SUPPORTED_RELEASES.has(version.replace(/\r?\n$/, ""))) return yield* Effect.fail(new Error("Unsupported Codex CLI release"))
   const catalog = yield* runCli(executable, ["debug", "models", "--bundled"], cwd, deadline)
   const restricted = yield* Effect.try({ try: () => restrictedCatalog(catalog, model, effort), catch: e => e instanceof Error ? e : new Error("Codex CLI model catalog is invalid") })
   yield* Effect.tryPromise(() => writeFile(join(dir, "model-catalog.json"), restricted, { mode: 0o600 }))
