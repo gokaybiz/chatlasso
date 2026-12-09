@@ -9,7 +9,7 @@ export const es = {
       slot.missing === "start" ? `Para terminar el ${slot.end}, ¿en qué fecha empiezo (UTC, YYYY-MM-DD)?` :
       "¿Cuántos mensajes recientes o qué fechas en UTC quieres que resuma? También puedes indicar «la última semana», por ejemplo.") +
       (replyIdsGuaranteed ? "" : ` Usa Responder si está disponible, o pide a @${name} un nuevo resumen indicando el intervalo completo.`),
-    failed:"No pude completar la petición.", unavailable:"Las notas no están disponibles para esta petición.",
+    failed:"No pude completar la petición.", unavailable:"Las notas no están disponibles para esta petición.", quotedUnavailable:"No puedo verificar ahora el original archivado, así que no usaré su texto.", quotedTooLarge:"Ese mensaje archivado es demasiado largo para usarlo como contexto de forma segura.", editedNote:"Las ediciones no cambian las notas guardadas; envía un mensaje nuevo.",
     added:"Guardé la nota en esta conversación.", duplicate:"Ya guardaste esa nota aquí.", full:"No caben más notas. Puedes borrar una de las tuyas primero.",
     removed:"Borré tu nota.", notOwned:"No encontré ese texto exacto entre tus notas.", noNotes:"No encontré notas guardadas que coincidan."
   },

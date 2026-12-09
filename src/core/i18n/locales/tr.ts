@@ -9,7 +9,7 @@ export const tr = {
       slot.missing === "start" ? `Bitiş tarihi ${slot.end}. Hangi günden başlayayım (UTC, YYYY-MM-DD)?` :
       "Tabii. Ne kadar geriye gideyim? Mesela “son iki gün” ya da “son 50 mesaj” diyebilirsin.") +
       (replyIdsGuaranteed ? "" : ` Yanıtla özelliğini kullanabilir veya aralığın tamamını belirterek @${name} diye yeniden isteyebilirsin.`),
-    failed:"Bu isteği tamamlayamadım.", unavailable:"Bu istek için kayıtlı notlara erişilemiyor.",
+    failed:"Bu isteği tamamlayamadım.", unavailable:"Bu istek için kayıtlı notlara erişilemiyor.", quotedUnavailable:"Arşivlenmiş özgün mesajı şu anda doğrulayamıyorum; bu yüzden metnini kullanmayacağım.", quotedTooLarge:"Arşivlenmiş mesaj güvenli bağlam kullanımı için çok büyük.", editedNote:"Düzenlemeler kayıtlı notları değiştirmez; yeni bir mesaj gönderin.",
     added:"Bu konuşmanın notlarına kaydettim.", duplicate:"Bu notu zaten kaydetmişsin.", full:"Bu konuşmanın notları dolu. Önce kendi notlarından birini silebilirsin.",
     removed:"Notunu sildim.", notOwned:"Kaydettiğin notlar arasında bu metni bulamadım.", noNotes:"Burada eşleşen bir not bulamadım."
   },

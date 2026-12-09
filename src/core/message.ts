@@ -27,6 +27,8 @@ export interface UnifiedData {
   /** With that native mention removed. The original text remains available for history. */
   readonly textWithoutSelfMention?: string
   readonly historical: boolean
+  /** Optional authenticated live revision metadata. `sequence` is monotonic per logical source. */
+  readonly revision?: { readonly sequence: number; readonly editedAt: number }
 }
 
 export type ChatMessage = UnifiedData

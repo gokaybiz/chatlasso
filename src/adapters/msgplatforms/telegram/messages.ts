@@ -45,10 +45,13 @@ export const peerAuthor = (m: NativeMessage) => authorId(m) ?? (!m.fromId ? user
 export const speakerKey = (secret: Uint8Array, account: string, chat: string, author: string) =>
   createHmac("sha256", secret).update(JSON.stringify([account, chat, author])).digest("hex")
 
-export function parseTelegram(update: RawUpdate, account: string, grants: Grants, secret: Uint8Array, directChats: Authors = new Set()): UnifiedData | undefined {
-  if (!(update.className === "UpdateNewMessage" || update.className === "UpdateNewChannelMessage") || update.missed !== false) return
+/** Authenticate routing and human identity without opening message text. Content privacy is classified separately. */
+export function telegramHeader(update: RawUpdate, account: string, grants: Grants, secret: Uint8Array, directChats: Authors = new Set(), allowEdited = false): Omit<UnifiedData, "text"> | undefined {
+  const original = update.className === "UpdateNewMessage" || update.className === "UpdateNewChannelMessage"
+  const edited = update.className === "UpdateEditMessage" || update.className === "UpdateEditChannelMessage"
+  if ((!original && !(allowEdited && edited)) || update.missed !== false) return
   const m = update.message
-  if (m?.className !== "Message" || m.out || m.post || m.fwdFrom || m.viaBotId || m.noforwards || m.chat?.noforwards || m.ttlPeriod || m.editDate || m.fromScheduled ||
+  if (m?.className !== "Message" || m.out || m.post || m.fwdFrom || m.viaBotId || (!allowEdited && m.editDate) || m.fromScheduled ||
       !messageId(m.id) || !Number.isSafeInteger(m.date) || m.date < 0 || !Number.isSafeInteger(m.date * 1000)) return
   const chat = groupId(m.peerId), author = authorId(m)
   if (!chat) {
@@ -60,11 +63,11 @@ export function parseTelegram(update: RawUpdate, account: string, grants: Grants
     if (m.chat && (m.chat.className !== "User" || longId(m.chat.id) !== peer || m.chat.bot || m.chat.deleted || m.chat.self || m.chat.support)) return
     if (m.sender && (m.sender.className !== "User" || longId(m.sender.id) !== peer || m.sender.bot || m.sender.deleted || m.sender.self || m.sender.support)) return
     const thread = directThreadOf(`user:${peer}`, m.id, m.replyTo)
-    if (!thread || typeof m.message !== "string" || !m.message.trim()) return
+    if (!thread) return
     const name = [m.sender?.firstName ?? m.chat?.firstName, m.sender?.lastName ?? m.chat?.lastName].filter(s => typeof s === "string").join(" ").replace(/[\p{C}\s]+/gu, " ").trim().slice(0, 100)
     const key = speakerKey(secret, account, `user:${peer}`, peer)
     return { chatId: `user:${peer}`, ...thread, id: String(m.id), sequence: m.id, timestamp: m.date * 1000,
-      speakerName: name || null, speaker: name || "👤", speakerKey: key, senderHash: key.slice(0, 8), text: m.message,
+      speakerName: name || null, speaker: name || "👤", speakerKey: key, senderHash: key.slice(0, 8),
       historical: false, fromSelf: false, isDirect: true, mentionsSelf: false }
   }
   if (!author || !humanId(author) || author === account || (grants !== "*" && !grants.get(chat)?.has(author)) || m.chat?.left || m.chat?.deactivated || m.chat?.migratedTo) return
@@ -76,10 +79,19 @@ export function parseTelegram(update: RawUpdate, account: string, grants: Grants
   if (!thread) return
   const user = m.sender?.className === "User" && longId(m.sender.id) === author ? m.sender : undefined
   if (m.sender && (!user || user.bot || user.deleted || user.self || user.support)) return
-  if (typeof m.message !== "string" || !m.message.trim()) return
   const name = [user?.firstName, user?.lastName].filter(s => typeof s === "string").join(" ").replace(/[\p{C}\s]+/gu, " ").trim().slice(0, 100)
   const key = speakerKey(secret, account, chat, author)
   return { chatId: chat, ...thread, id: String(m.id), sequence: m.id, timestamp: m.date * 1000, speakerName: name || null,
-    speaker: name || "👤", speakerKey: key, senderHash: key.slice(0, 8), text: m.message,
+    speaker: name || "👤", speakerKey: key, senderHash: key.slice(0, 8),
     historical: false, fromSelf: false, isDirect: false, mentionsSelf: false }
+}
+
+export function parseTelegram(update: RawUpdate, account: string, grants: Grants, secret: Uint8Array, directChats: Authors = new Set(), allowEdited = false): UnifiedData | undefined {
+  const header = telegramHeader(update, account, grants, secret, directChats, allowEdited)
+  if (!header) return
+  const native = update.message!
+  if (native.noforwards || native.chat?.noforwards || native.ttlPeriod) return
+  const text = native.message
+  if (typeof text !== "string" || !text.trim()) return
+  return { ...header, text }
 }

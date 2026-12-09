@@ -1,6 +1,6 @@
 import { join } from "node:path"
 import { Effect } from "effect"
-import type { BotOptions, ChatDriver, ChatMessage, ChatSelection, SummaryProvider } from "../core/bot.js"
+import type { BotOptions, ChatDriver, ChatMessage, ChatSelection, ReplyReceipt, SummaryProvider } from "../core/bot.js"
 import { allConversations } from "../core/ports/chat-selection.js"
 import { runBot } from "../core/bot.js"
 import { NoteStores } from "./note-store-service.js"
@@ -18,7 +18,11 @@ function scopedDriver(driver: ChatDriver, selection: ChatSelection): ChatDriver 
   const chats = new Map(selection.chats.map(c => [c.id, c.kind]))
   const all = allConversations(selection.chats)
   const issued = new WeakMap<ChatMessage, { scope: string; body: string }>()
-  const scope = (m: ChatMessage) => JSON.stringify([m.chatId, m.threadId, m.isDirect, m.id, m.timestamp, m.fromSelf, m.selfOrigin, m.historical])
+  const receipts = new WeakMap<ReplyReceipt, { source: string; author: string | null; sequence: number }>()
+  const source = (m: ChatMessage) => JSON.stringify([m.chatId, m.threadId, m.id, m.isDirect, m.timestamp,
+    m.sequence ?? null, m.replyToId ?? null, m.fromSelf, m.selfOrigin])
+  const scope = (m: ChatMessage) => JSON.stringify([m.chatId, m.threadId, m.isDirect, m.id, m.timestamp, m.sequence ?? null,
+    m.speakerKey ?? null, m.replyToId ?? null, m.fromSelf, m.selfOrigin, m.historical, m.revision?.sequence ?? null, m.revision?.editedAt ?? null])
   const admitted = (m: ChatMessage) => {
     const r = issued.get(m)
     return !!r && r.scope === scope(m) && r.body === m.text
@@ -35,7 +39,37 @@ function scopedDriver(driver: ChatDriver, selection: ChatSelection): ChatDriver 
     }, tracked, addressed),
     history: (request, q) => !admitted(request) ? deny() : driver.history(request, q).pipe(Effect.flatMap(page =>
       page.messages.every(m => m.chatId === request.chatId && m.threadId === request.threadId && m.isDirect === request.isDirect) ? Effect.succeed(page) : deny())),
-    reply: (r, text, onId) => admitted(r) ? driver.reply(r, text, onId) : deny(),
+    ...(driver.quotedOriginal ? { quotedOriginal: (request: ChatMessage) => Effect.suspend(() => {
+      if (!admitted(request)) return deny()
+      if (!request.replyToId) return Effect.succeed(undefined)
+      return driver.quotedOriginal!(request).pipe(Effect.flatMap(original => {
+        if (!admitted(request)) return deny()
+        if (!original) return Effect.succeed(undefined)
+        if (original.id !== request.replyToId || original.chatId !== request.chatId || original.threadId !== request.threadId ||
+            original.isDirect !== request.isDirect || !allows(original) || original.historical !== true || original.fromSelf !== false ||
+            original.revision !== undefined || !Number.isSafeInteger(original.timestamp) ||
+            !(original.timestamp < request.timestamp || (original.timestamp === request.timestamp && request.sequence !== undefined &&
+              original.sequence !== undefined && Number.isSafeInteger(original.sequence) && original.sequence < request.sequence))) return deny()
+        if (typeof original.text !== "string" || !original.text.trim() || typeof original.speaker !== "string" ||
+            (original.speakerName != null && typeof original.speakerName !== "string") ||
+            (original.speakerKey != null && (typeof original.speakerKey !== "string" || !original.speakerKey.trim()))) return deny()
+        return Effect.succeed(original)
+      }))
+    }) } : {}),
+    reply: (r, text, onId, onReceipt) => Effect.suspend(() => admitted(r) ? driver.reply(r, text, onId, receipt => {
+      if (!receipt || typeof receipt !== "object" || !admitted(r)) return
+      const binding = receipts.get(receipt)
+      if (binding && (binding.source !== source(r) || binding.author !== (r.speakerKey ?? null))) return
+      if (!binding) receipts.set(receipt, { source: source(r), author: r.speakerKey ?? null, sequence: r.revision?.sequence ?? 0 })
+      onReceipt?.(receipt)
+    }) : deny()),
+    ...(driver.editReply ? { editReply: (r: ChatMessage, text: string, receipt: ReplyReceipt, onId?: (id: string) => void) => Effect.suspend(() => {
+      const binding = receipt && typeof receipt === "object" ? receipts.get(receipt) : undefined
+      if (!admitted(r) || !binding || !r.revision || !binding.author || binding.source !== source(r) ||
+        binding.author !== r.speakerKey || r.revision.sequence <= binding.sequence) return deny()
+      binding.sequence = r.revision.sequence
+      return driver.editReply!(r, text, receipt, onId)
+    }) } : {}),
     ...(driver.recordDirectOriginal ? { recordDirectOriginal: (r: ChatMessage) => admitted(r) && r.isDirect ? driver.recordDirectOriginal!(r) : deny() } : {}),
     ...(driver.listenOnly ? { listenOnly: driver.listenOnly.bind(driver) } : {}),
     ...(driver.formatSummary ? { formatSummary: driver.formatSummary.bind(driver) } : {}),

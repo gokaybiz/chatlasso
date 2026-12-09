@@ -145,6 +145,6 @@ export function makeOpenAIProvider(options: OpenAIOptions): SummaryProvider {
     reportDiscussionAbsence: true,
     generateGeneralText: transport, generateTopicText: transport,
     generateFollowUpText: transport, generateAnswerReviewText: transport,
-    generateWindowText: transport, generateIntentText: transport
+    generateWindowText: transport, generateIntentText: transport, generateQuotedTaskText: transport
   })
 }

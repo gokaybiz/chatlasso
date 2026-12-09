@@ -14,7 +14,7 @@ export function scopeHistory(rows: Iterable<ChatMessage>, request: ChatMessage, 
         row.fromSelf !== false || row.selfOrigin !== undefined || typeof row.historical !== "boolean" ||
         typeof row.id !== "string" || !row.id || row.id === request.id || typeof row.speaker !== "string" ||
         !Number.isSafeInteger(row.timestamp) || Math.abs(row.timestamp) > 8_640_000_000_000_000 ||
-        (row.sequence !== undefined && !Number.isSafeInteger(row.sequence)) || !inHistoryBounds(row, request, query.since, query.until)) {
+        (row.sequence !== undefined && !Number.isSafeInteger(row.sequence)) || row.revision !== undefined || !inHistoryBounds(row, request, query.since, query.until)) {
       complete = false // A nonconforming reader may have displaced an eligible original before its limit.
       continue
     }

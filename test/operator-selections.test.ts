@@ -11,7 +11,8 @@ import { driverCatalog } from "../src/operator/drivers.js"
 import { prepareListeners } from "../src/operator/listeners.js"
 import { accountDirectory } from "../src/adapters/storage/state-paths.js"
 import { loadProvider, providerSelection } from "../src/operator/providers.js"
-import type { SummaryProvider } from "../src/core/bot.js"
+import type { SummaryProvider, ChatDriver, ChatMessage } from "../src/core/bot.js"
+import { Effect } from "effect"
 
 async function temp(t: TestContext) {
   const dir = await mkdtemp(join(tmpdir(), "chat-settings-"))
@@ -70,6 +71,42 @@ test("shared registries accept future keys and account namespaces safely; missin
   assert.throws(() => providerSelection({ CHAT_PROVIDER_MODULE: "./trusted.mjs" }, [{ key: "valid", load: undefined as never }]), /factory must be callable/)
 })
 
+test("scoped listeners preserve optional quote support and reject clones and foreign archived targets", async () => {
+  const request: ChatMessage = { chatId: "room", threadId: "room", id: "2", replyToId: "1", timestamp: 200, sequence: 2,
+    speaker: "Human", speakerKey: "author", text: "follow-up", fromSelf: false, isDirect: false, mentionsSelf: false, historical: false }
+  const original: ChatMessage = { ...request, id: "1", replyToId: undefined, timestamp: 100, sequence: 1,
+    speaker: "Human", text: "archived original", historical: true }
+  let result: ChatMessage = original, calls = 0
+  const base = {
+    run: (emit: (message: ChatMessage) => void) => Effect.sync(() => emit(request)),
+    history: () => Effect.succeed({ messages: [], complete: false }),
+    reply: () => Effect.void,
+    quotedOriginal: () => Effect.sync(() => { calls++; return result }),
+    withSelection: () => base
+  } as unknown as ChatDriver
+  const entry = { key: "fake", label: "fake", load: async () => base }
+  const listeners = await prepareListeners({ get: () => entry }, preferences({ version: 1, listeners: [{ driver: "fake", chats: [{ kind: "group", id: "room" }] }] }))
+  const scoped = listeners[0]!.driver
+  const emitted: ChatMessage[] = []
+  await Effect.runPromise(scoped.run(message => emitted.push(message)))
+  assert.equal(typeof scoped.quotedOriginal, "function")
+  assert.equal((await Effect.runPromise(scoped.quotedOriginal!(emitted[0]!)))?.text, "archived original")
+  assert.equal(calls, 1)
+  await assert.rejects(Effect.runPromise(scoped.quotedOriginal!({ ...emitted[0]! })), /outside the selected conversation/)
+  assert.equal(calls, 1)
+  let bodyReads = 0
+  result = { ...original, chatId: "foreign", threadId: "foreign" }
+  Object.defineProperty(result, "text", { get() { bodyReads++; throw Error("foreign body opened") } })
+  await assert.rejects(Effect.runPromise(scoped.quotedOriginal!(emitted[0]!)), /outside the selected conversation/)
+  assert.equal(bodyReads, 0)
+
+  let absentBase: ChatDriver
+  absentBase = { ...base, quotedOriginal: undefined, withSelection: () => absentBase } as unknown as ChatDriver
+  const absentEntry = { key: "absent", label: "absent", load: async () => absentBase }
+  const absent = await prepareListeners({ get: () => absentEntry }, preferences({ version: 1, listeners: [{ driver: "absent", chats: [{ kind: "group", id: "room" }] }] }))
+  assert.equal(absent[0]!.driver.quotedOriginal, undefined)
+})
+
 test("driver registries reject duplicate, invalid and noncallable entries before loading", () => {
   let loads = 0
   const registration = (key: string) => ({ key, label: key, load: async () => { loads++; throw Error("unexpected driver load") } })
@@ -111,6 +148,30 @@ test("checkboxes save exact choices and separate sender grants; changed account 
   await savePreferences(dir, await configureListeners([], revoked, keyboard([[]], ["NONE"])), revoked)
   assert.deepEqual(await readPreferences(dir), empty, "an intentionally saved empty list is not absence")
   assert.deepEqual(await readdir(join(dir, "operator")), ["listeners.json"])
+})
+
+test("manual resolvers add only validated canonical direct grants and honor cancellation", async () => {
+  const account = "verified-account", resolved = { kind: "direct" as const, id: "881@lid", name: "Verified peer" }
+  let queries = 0
+  const lookup = entry("whatsapp", { account, chats: [], manualDirect: {
+    hint: "Phone or LID", accepts: value => /^[1-9]\d*@lid$/u.test(value),
+    resolve: async (value, signal) => { signal?.throwIfAborted(); queries++; assert.equal(value, "+15551234567"); return resolved }
+  } })
+  const saved = await configureListeners([lookup], undefined, keyboard([[0], [0], [0]], ["+15551234567", "" ]))
+  assert.deepEqual(saved.listeners[0]?.chats, [{ kind: "direct", id: "881@lid" }])
+  assert.equal(queries, 1)
+  const invalid = entry("whatsapp", { account, chats: [], manualDirect: { hint: "Phone", accepts: () => true,
+    resolve: async () => ({ kind: "group", id: "room@g.us", name: "foreign" }) } })
+  await assert.rejects(configureListeners([invalid], undefined, keyboard([[0], [0]], ["123", ""])), /Invalid resolved direct/)
+  const controller = new AbortController(); controller.abort()
+  const cancelledLookup = entry("whatsapp", { account, chats: [], manualDirect: { hint: "Phone", accepts: () => true,
+    resolve: async (_value, signal) => { signal?.throwIfAborted(); return resolved } } })
+  await assert.rejects(configureListeners([cancelledLookup], undefined, keyboard([[0], [0]], ["123", ""]), controller.signal), /abort/i)
+  const late = new AbortController()
+  const lateLookup = entry("whatsapp", { account, chats: [], manualDirect: { hint: "Phone", accepts: () => true,
+    resolve: async () => { setTimeout(() => late.abort(), 1); await new Promise(resolve => setTimeout(resolve, 10)); return resolved } } })
+  await assert.rejects(configureListeners([lateLookup], undefined, keyboard([[0], [0]], ["123", ""]), late.signal), /abort/i,
+    "a resolver that completes after cancellation must not reach final save")
 })
 
 test("account-wide wildcard is one explicit verified choice; narrowing and account changes never inherit it", async () => {

@@ -4,6 +4,7 @@ import type { DialogueContext, TranscriptRecord } from "./questions.js"
 import type { ParticipantHint } from "./participants.js"
 import type { ActivityIntent } from "./activity-reference.js"
 import type { LanguageContext } from "../i18n/language.js"
+import type { QuotedSubject } from "../interaction/quoted-task.js"
 import { MAX_ANSWER_CHARS } from "../conversation/reply.js"
 import { omitInventedOrdinals, omitSourceMarkers } from "./source-markers.js"
 
@@ -17,6 +18,7 @@ export interface WindowScope {
 }
 export interface WindowFrame {
   readonly question: string
+  readonly subject?: QuotedSubject
   readonly scope: WindowScope
   readonly dialogue?: DialogueContext
   readonly previousReply?: string

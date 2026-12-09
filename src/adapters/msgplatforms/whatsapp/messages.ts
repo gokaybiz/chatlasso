@@ -12,6 +12,16 @@ function groupUsername(value: string | undefined) {
   return name && name.length <= 64 && /\p{L}/u.test(name) && /^[\p{L}\p{M}\p{N}_.-]+$/u.test(name) ? name : undefined
 }
 
+const protectedTypes = new Set(["ephemeralMessage", "viewOnceMessage", "viewOnceMessageV2", "viewOnceMessageV2Extension"])
+/** Inspect native type headers without opening a protected content container. */
+export function hasProtectedContent(message: NonNullable<WAMessage["message"]>) {
+  return Object.keys(message).some(key => {
+    if (!protectedTypes.has(key)) return false
+    const field = Object.getOwnPropertyDescriptor(message, key)
+    return field !== undefined && (!("value" in field) || field.value != null)
+  })
+}
+
 /** Bind authenticated account and native stanza provenance; no identity is inferred from presentation metadata. */
 export const makeWhatsAppParser = (me: Contact, historical: boolean, canonicalDirect?: string): PlatformParser<WAMessage> => raw => {
   const { remoteJid, id, fromMe } = raw.key
@@ -22,14 +32,15 @@ export const makeWhatsAppParser = (me: Contact, historical: boolean, canonicalDi
   const { chat: chatId, direct, author } = identity
   const ownAliases = new Set([me.id, me.lid, me.phoneNumber].filter((jid): jid is string => !!jid).map(jidNormalizedUser))
   const outer = raw.message
-  if (!outer || outer.ephemeralMessage || outer.viewOnceMessage || outer.viewOnceMessageV2 || outer.viewOnceMessageV2Extension || outer.editedMessage) return
+  if (!outer || hasProtectedContent(outer) || outer.editedMessage) return
   const content = normalizeMessageContent(outer)
   const kind = getContentType(content)
   if (!content || !kind) return
   const payload = kind === "extendedTextMessage" ? content.extendedTextMessage :
     kind === "imageMessage" || kind === "videoMessage" || kind === "documentMessage" ? content[kind] : undefined
+  if (payload?.contextInfo?.expiration || (payload && "viewOnce" in payload && payload.viewOnce)) return
   const text = kind === "conversation" ? content.conversation : payload && ("text" in payload ? payload.text : "caption" in payload ? payload.caption : undefined)
-  if (!text?.trim() || payload?.contextInfo?.expiration || (payload && "viewOnce" in payload && payload.viewOnce)) return
+  if (!text?.trim()) return
   const mentionsSelf = payload?.contextInfo?.mentionedJid?.some(jid => ownAliases.has(jidNormalizedUser(jid))) ?? false
   const selfTokens = new Set([...ownAliases].map(jid => "@" + jidDecode(jid)?.user))
   const textWithoutSelfMention = mentionsSelf ? text.replace(/\S+/g, word => selfTokens.has(word) ? "" : word).trim() : undefined

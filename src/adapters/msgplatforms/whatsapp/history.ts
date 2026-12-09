@@ -38,6 +38,7 @@ export class HistoryStore {
   private readonly newest: StatementSync
   private readonly countMatching: StatementSync
   private readonly oldest: StatementSync
+  private readonly quote: StatementSync
 
   constructor(directory: string, accountId: string, isNameAddress?: (text: string) => boolean) {
     const stableAccount = stableLid(accountId)
@@ -77,6 +78,10 @@ export class HistoryStore {
         ORDER BY ts DESC,rowid DESC LIMIT ?`)
       this.countMatching = this.db.prepare(`SELECT count(*) AS n FROM (SELECT 1 FROM messages WHERE ${eligible} LIMIT ?)`)
       this.oldest = this.db.prepare(`SELECT ts,id FROM messages WHERE ${prior} ORDER BY ts,rowid LIMIT 1`)
+      this.quote = this.db.prepare(`SELECT rowid AS seq,id,ts,speaker_key,speaker_name,body,reply_to_id FROM messages
+        WHERE chat=? AND id=? AND speaker_key IS NOT NULL AND length(speaker_key)=64 AND speaker_key NOT GLOB '*[^0-9a-f]*'
+        AND body<>'' AND (ts<? OR (ts=? AND rowid<?))
+        AND CASE WHEN instr(body,'/') THEN NOT is_control_text(body) ELSE 1 END${named}`)
     } catch (error) {
       this.db.close()
       throw error
@@ -95,14 +100,32 @@ export class HistoryStore {
     if (inserted === undefined && replyToId) this.linkMissing.run(replyToId, m.chatId, m.id, m.timestamp, m.text, m.speakerKey ?? null)
     return inserted
   }
-  /** Only the admitted live receipt can promote its provisional row. Replays never promote controls. */
+  /** Promote only an intact provisional DM row bound to this verified author's private hash. */
   confirmDirect(m: ChatMessage) {
-    this.db.prepare("UPDATE messages SET body=?,speaker_key=?,speaker_name=?,reply_to_id=? WHERE chat=? AND id=? AND rowid=? AND ts=? AND body=''")
-      .run(m.text,m.speakerKey ?? null,m.speakerName ?? null,m.replyToId ?? null,m.chatId,m.id,m.sequence ?? 0,m.timestamp)
+    if (!m.isDirect || m.fromSelf || m.revision || !m.speakerKey) return false
+    const result = this.db.prepare("UPDATE messages SET body=?,speaker_key=?,speaker_name=?,reply_to_id=? WHERE chat=? AND id=? AND rowid=? AND ts=? AND body='' AND speaker_key=?")
+      .run(m.text,m.speakerKey,m.speakerName ?? null,m.replyToId ?? null,m.chatId,m.id,m.sequence ?? 0,m.timestamp,m.speakerKey)
+    return result.changes === 1
+  }
+  /** Reserve a provisional DM ID with its privacy-preserving verified-author binding. */
+  reserveDirect(m: ChatMessage) {
+    if (!m.isDirect || m.fromSelf || m.historical || !m.speakerKey) return
+    return this.insertOnce(m.chatId, m.id, m.timestamp, m.speakerKey, null, "")
   }
   /** Reserve a message ID in arrival order without retaining its speaker or text. */
   reserveId(chatId: string, id: string, timestamp: number) {
     return this.insertOnce(chatId, id, timestamp, null, null, "")
+  }
+  hasId(chatId: string, id: string) {
+    return this.db.prepare("SELECT 1 AS found FROM messages WHERE chat=? AND id=? LIMIT 1").get(chatId, id) !== undefined
+  }
+  nextSequence() {
+    return Number(this.db.prepare("SELECT COALESCE(MAX(rowid),0)+1 AS next FROM messages").get()!.next)
+  }
+  invalidateOriginal(message: ChatMessage) {
+    this.db.prepare(`UPDATE messages SET body='',speaker_key=NULL,speaker_name=NULL,reply_to_id=NULL
+      WHERE chat=? AND id=? AND ts=? AND rowid=? AND speaker_key IS ?`)
+      .run(message.chatId, message.id, message.timestamp, message.sequence ?? 0, message.speakerKey ?? null)
   }
   private bounds(m: ChatMessage, { since = 0, until, limit }: HistoryQuery) {
     const before = until === undefined ? m.timestamp : Math.min(until, m.timestamp)
@@ -112,6 +135,18 @@ export class HistoryStore {
   }
   count(m: ChatMessage, query: HistoryQuery): number {
     return Number(this.countMatching.get(...this.bounds(m, query))!.n)
+  }
+  quotedOriginal(request: ChatMessage): ChatMessage | undefined {
+    const sequence = request.sequence
+    if (!request.replyToId || request.historical || typeof sequence !== "number" || !Number.isSafeInteger(sequence)) return
+    const row = this.quote.get(request.chatId, request.replyToId, request.timestamp, request.timestamp, sequence)
+    if (!row || typeof row.body !== "string" || !row.body.trim() || isControlText(row.body) || typeof row.speaker_key !== "string" || !/^[0-9a-f]{64}$/u.test(row.speaker_key)) return
+    const speakerKey = String(row.speaker_key)
+    return { chatId: request.chatId, threadId: request.chatId, id: String(row.id), timestamp: Number(row.ts), sequence: Number(row.seq),
+      speaker: typeof row.speaker_name === "string" ? row.speaker_name : "Participant", speakerName: typeof row.speaker_name === "string" ? row.speaker_name : null,
+      speakerKey, senderHash: createHash("sha256").update(speakerKey).digest("hex").slice(0, 8), text: row.body,
+      fromSelf: false, historical: true, isDirect: request.isDirect, mentionsSelf: false,
+      ...(typeof row.reply_to_id === "string" ? { replyToId: row.reply_to_id } : {}) }
   }
   select(m: ChatMessage, query: HistoryQuery): ChatMessage[] {
     const rows = this.newest.all(...this.bounds(m, query)).reverse().map(row => ({

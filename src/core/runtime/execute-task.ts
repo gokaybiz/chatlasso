@@ -6,7 +6,7 @@ import { addressedText } from "../interaction/bot-name.js"
 import type { ChatMessage } from "../message.js"
 import { scopeHistory } from "../conversation/history.js"
 import { botReply, MAX_ANSWER_CHARS, type BotReply } from "../conversation/reply.js"
-import type { AskOrigin, AskReplies } from "../conversation/ask-replies.js"
+import type { AskOrigin, AskReplies, QuotedContext } from "../conversation/ask-replies.js"
 import { appendStandaloneTurn, appendTurn, prepareFollowUpInput, prepareQuestion, sourceRefs, type SourceRef } from "../conversation/dialogue.js"
 import { largerWindow, timeSince, type MessageWindow } from "../conversation/windows.js"
 import { activityIntent, activityResult } from "../evidence/activity.js"
@@ -21,22 +21,28 @@ import { summarizeRecords } from "../summary/batches.js"
 import type { Summary } from "../summary/content.js"
 import { renderSummary, type SummaryReport } from "../summary/render.js"
 import type { SummaryWindow } from "../summary/scope.js"
+import type { QuotedSubject } from "../interaction/quoted-task.js"
 
-type Task = { kind: "summary"; window: SummaryWindow; root: ChatMessage; language: string } | { kind: "ask"; window: MessageWindow; question: string } | { kind: "general"; question: string }
+type Task = { kind: "summary"; window: SummaryWindow; root: ChatMessage; language: string } | { kind: "ask"; window: MessageWindow; question: string; subject?: QuotedSubject } | { kind: "general"; question: string; subject?: QuotedSubject }
 interface Job {
   message: ChatMessage; task: Task; followup?: AskOrigin
   /** Inherit the confirmed parent's cutoff unless a different scope was requested. */
   inheritWindow?: boolean
   /** A chat intent may edit a quoted grounded draft but never authorizes reading its archive. */
   dialogueOnly?: true
+  isCurrent?: () => boolean
+  generate?: <A, E, R>(effect: Effect.Effect<A, E, R>) => Effect.Effect<Option.Option<A>, E, R>
+  quotedCurrent?: () => Effect.Effect<boolean, Error>
+  quoted?: QuotedContext
 }
+
 function referenceFor(job: Job): AskOrigin | undefined {
   const prior = job.followup
   if (!prior || prior.kind === "standalone" || job.inheritWindow) return prior
   if (job.task.kind !== "ask") return
   // New count/date, new evidence scope. Keep what was said, not the old report, focus or citation slots.
   return { kind: "grounded", root: job.message, window: job.task.window, question: job.task.question,
-    language: prior.language, turns: prior.turns.map(t => ({ ...t, sources: [] })) }
+    language: prior.language, turns: prior.turns.map(t => ({ ...t, sources: [] })), ...(prior.quoted && { quoted: prior.quoted }) }
 }
 interface ReportReply extends BotReply { readonly standalone?: true; readonly sources?: readonly SourceRef[]; readonly activity?: ActivitySnapshot; readonly language?: string }
 
@@ -50,14 +56,16 @@ interface TaskContext {
 }
 
 const report = Effect.fn("ChatLasso.report")(function*(
-  { driver, provider, max, monthMax, maxChars, persona }: TaskContext, { message, task, dialogueOnly }: Job,
+  { driver, provider, max, monthMax, maxChars, persona }: TaskContext, { message, task, dialogueOnly, quotedCurrent }: Job,
   followup: AskOrigin | undefined, fallback: string, privateTags: Set<string>
 ): Effect.fn.Return<ReportReply, Error> {
   const anchorMessage = task.kind === "summary" ? task.root : followup?.kind === "grounded" ? followup.root : message
+  const subject = "subject" in task ? task.subject : followup?.quoted?.subject
+  if (subject && quotedCurrent && !(yield* quotedCurrent())) return botReply(replyText(fallback).unconfirmed)
   if (task.kind === "general" && followup?.kind !== "standalone") {
     const ui = replyText(fallback)
     if (!provider.answerGeneral) return botReply(ui.generalUnsupported)
-    const result = yield* provider.answerGeneral(task.question, { language: fallback, ...persona })
+    const result = yield* provider.answerGeneral(task.question, { language: fallback, ...persona }, subject)
     const decoded = yield* Schema.decodeUnknownEffect(GeneralAnswerSchema, { onExcessProperty: "error" })(result)
     if (decoded.status === "unknown") return botReply(ui.generalUnknown)
     if (decoded.status === "refused") return botReply(ui.generalRefused)
@@ -69,7 +77,7 @@ const report = Effect.fn("ChatLasso.report")(function*(
   const snapshot = followup?.kind === "grounded" ? followup.activity : undefined
   let plan: FollowUpPlan | undefined
   if ((task.kind === "ask" || task.kind === "general") && followup && provider.planFollowUp) {
-    const input = prepareFollowUpInput(followup, message, task.question, maxChars)
+    const input = prepareFollowUpInput(followup, message, task.question, maxChars, subject)
     const language = followup.language
     if (input) {
       plan = yield* Effect.suspend(() => provider.planFollowUp!(input, { language, ...persona })).pipe(
@@ -78,7 +86,8 @@ const report = Effect.fn("ChatLasso.report")(function*(
       if ((plan?.kind === "context" || plan?.kind === "clarify") && provider.verifyFollowUp) {
         const answer = omitInventedOrdinals(plan.answer.trim(), snapshot?.rows.map(r => ({ speaker:r.label, speakerKey:String(r.rank) })) ?? [])
         const focus = plan.focus
-        const check: FollowUpVerification = { kind: plan.kind, question: task.question, answer, dialogue: input.dialogue, ...(focus === undefined ? {} : { focus }) }
+        const check: FollowUpVerification = { kind: plan.kind, question: task.question, answer, dialogue: input.dialogue,
+          ...(input.subject && { subject: input.subject }), ...(focus === undefined ? {} : { focus }) }
         if ((focus === undefined || snapshot?.rows.some(row => row.rank === focus)) && JSON.stringify(check).length <= maxChars) {
           const supported = yield* Effect.suspend(() => provider.verifyFollowUp!(check, { language, ...identity })).pipe(Effect.catch(() => Effect.succeed(false)))
           if (supported === true) return { ...botReply(answer, plan.kind === "clarify" ? "clarification" : "answer"),
@@ -105,6 +114,7 @@ const report = Effect.fn("ChatLasso.report")(function*(
   const limit = selectedWindow.kind === "count" ? selectedWindow.count : monthMax + 1
   const query = { limit, since, ...(until === undefined ? {} : { until }) }
   const page = yield* driver.history(anchorMessage, query)
+  if (subject && quotedCurrent && !(yield* quotedCurrent())) return botReply(replyText(fallback).unconfirmed)
   const { messages, complete } = scopeHistory(page.messages, anchorMessage, query, page.complete,
     text => addressedText(persona.botName, text) !== undefined)
   const timeTruncated = since !== undefined && messages.length > monthMax
@@ -134,7 +144,7 @@ const report = Effect.fn("ChatLasso.report")(function*(
     const windowScope: WindowScope | undefined = reasoner ? { window: task.window, end: windowEnd,
       ...(since !== undefined && { start: DateTime.formatIso(DateTime.makeUnsafe(since)) }),
       available: records.length, complete: complete && !timeTruncated } : undefined
-    const input: AnswerInput = { ...prepared.input, windowEnd, ...(windowScope && { windowScope }), ...(requesterSenderHash && { requesterSenderHash }) }
+    const input: AnswerInput = { ...prepared.input, ...(subject && { subject }), windowEnd, ...(windowScope && { windowScope }), ...(requesterSenderHash && { requesterSenderHash }) }
     if (ambiguous) return { ...botReply(ui.whichPerson(ambiguous), "clarification"), language }
     const coverage = timeTruncated ? ui.limitedHistory(records.length) : ""
     return yield* answerQuestion({
@@ -179,6 +189,8 @@ export function makeTaskRunner(context: TaskContext, replies: AskReplies, defaul
   const { driver } = context
   return (job: Job) => {
     const branch = referenceFor(job)
+    const send = (text: string, origin?: Parameters<AskReplies["send"]>[3]) =>
+      replies.send(driver, job.message, text, origin, job.isCurrent)
     const fallback = job.followup?.language ?? (job.task.kind === "summary" ? job.task.language : questionLanguage(job.task.question, defaultLanguage))
     // The branch can answer without a history read. Protect its exact tags until *this* send,
     // independently of other traffic, driver caches or whether this outcome registers a new turn.
@@ -189,29 +201,35 @@ export function makeTaskRunner(context: TaskContext, replies: AskReplies, defaul
       ...(job.followup?.turns.map(t => t.authorSenderHash) ?? [])]) {
       const hash = canonicalHash(value); if (hash) privateTags.add(hash)
     }
-    return report(context, job, branch, fallback, privateTags).pipe(
+    const generated = report(context, job, branch, fallback, privateTags).pipe(
       Effect.catch(() => {
         const ui = replyText(fallback)
         return Effect.succeed(botReply(job.task.kind === "general" ? ui.generalFailed : job.task.kind === "ask" ? ui.askFailed : ui.summaryFailed))
-      }),
+      })
+    )
+    return (job.generate ? job.generate(generated) : Effect.map(generated, Option.some)).pipe(
       // Do not retry sends blindly: a rejected send may already have reached the chat.
-      Effect.flatMap((reply: ReportReply) => {
+      Effect.flatMap(result => Effect.gen(function*() {
+        if (Option.isNone(result)) return
+        if (job.quotedCurrent && !(yield* job.quotedCurrent())) return
+        const reply: ReportReply = result.value
+        if (job.isCurrent && !job.isCurrent()) return
         const text = privateTags.size ? redactSenderHashes(reply.text, h => privateTags.has(h)) : reply.text
-        if ((job.task.kind === "general" || reply.standalone) && assertsBotIdentity(text)) return Effect.void
-        if (reply.followUp === null) return replies.send(driver, job.message, text)
+        if ((job.task.kind === "general" || reply.standalone) && assertsBotIdentity(text)) return
+        if (reply.followUp === null) return yield* send(text)
         const language = reply.language ?? fallback
         if (reply.standalone && (job.task.kind === "general" || job.task.kind === "ask")) {
           const prior = branch?.kind === "standalone" ? branch.turns : []
-          return replies.send(driver, job.message, text, { kind: "standalone", language,
-            turns: appendStandaloneTurn(prior, job.task.question, text) })
+          return yield* send(text, { kind: "standalone", language,
+            turns: appendStandaloneTurn(prior, job.task.question, text), ...(job.quoted && { quoted: job.quoted }) })
         }
-        if (job.task.kind !== "ask") return replies.send(driver, job.message, text)
+        if (job.task.kind !== "ask") return yield* send(text)
         const origin = branch?.kind === "grounded" ? branch : undefined
-        return replies.send(driver, job.message, text, { kind: "grounded", root: origin?.root ?? job.message,
+        return yield* send(text, { kind: "grounded", root: origin?.root ?? job.message,
           window: job.task.window, question: origin?.question ?? job.task.question, language,
           turns: appendTurn(branch?.turns ?? [], job.message, job.task.question, text, reply.sources ?? []),
-          activity: reply.activity ?? origin?.activity })
-      })
+          activity: reply.activity ?? origin?.activity, ...(job.quoted && { quoted: job.quoted }) })
+      }))
     )
   }
 }

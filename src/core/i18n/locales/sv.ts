@@ -9,7 +9,7 @@ export const sv = {
       slot.missing === "start" ? `Slutdatum är ${slot.end}. Vilket är startdatumet (UTC, YYYY-MM-DD)?` :
       "Hur många av de senaste meddelandena ska jag sammanfatta, eller vilka datum i UTC? Det går också bra att ange till exempel ”senaste veckan”.") +
       (replyIdsGuaranteed ? "" : ` Använd Svara om det går, eller be @${name} om en ny sammanfattning och ange hela intervallet.`),
-    failed:"Jag kunde inte slutföra förfrågan.", unavailable:"Anteckningar är inte tillgängliga för den här förfrågan.",
+    failed:"Jag kunde inte slutföra förfrågan.", unavailable:"Anteckningar är inte tillgängliga för den här förfrågan.", quotedUnavailable:"Jag kan inte verifiera det arkiverade originalet just nu och använder därför inte texten.", quotedTooLarge:"Det arkiverade meddelandet är för stort för att användas säkert som sammanhang.", editedNote:"Redigeringar ändrar inte sparade anteckningar; skicka ett nytt meddelande.",
     added:"Sparat i samtalets anteckningar.", duplicate:"Du har redan sparat den anteckningen här.", full:"Samtalets anteckningar är fulla. Ta först bort en av dina egna.",
     removed:"Din anteckning är borttagen.", notOwned:"Jag hittade ingen av dina anteckningar med exakt den texten.", noNotes:"Jag hittade inga matchande anteckningar här."
   },

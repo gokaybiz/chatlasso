@@ -30,6 +30,33 @@ test("OpenAI provider uses fixed Responses endpoint, strict schema, no tools/sto
   assert.deepEqual(body.text.format.schema.required, ["participants", "events", "discussions"])
 })
 
+test("stock OpenAI quote phases and typed answer decode successfully through the Responses boundary", async () => {
+  type QuoteWire = { input: string; tools: readonly unknown[]; tool_choice: string; store: boolean;
+    text: { format: { strict: boolean; schema: { type: string; required: readonly string[] } } } }
+  const requests: QuoteWire[] = []
+  const outputs = [{ kind: "respond" }, { kind: "general", question: "Answer the quoted question.", window: null, text: null }, { status: "answered", answer: "4" }]
+  const provider = makeOpenAIProvider({ apiKey: "synthetic", model: "fixture", fetch: async (url, init) => {
+    assert.equal(String(url), "https://api.openai.com/v1/responses")
+    const request = JSON.parse(String(init?.body)) as QuoteWire
+    requests.push(request)
+    return answer(JSON.stringify(outputs[requests.length - 1]))
+  } })
+  const subject = { speaker: "Mira", time: "2023-11-14T22:13:20.000Z", text: "What is 2+2?", provenance: "authorized-archive" as const }
+  assert.deepEqual(await Effect.runPromise(provider.planQuotedTask!({ phase: "authorize", utterance: "answer her question" })), { kind: "respond" })
+  assert.deepEqual(await Effect.runPromise(provider.planQuotedTask!({ phase: "resolve", utterance: "answer her question", subject, permission: "respond" })),
+    { kind: "general", question: "Answer the quoted question." })
+  assert.deepEqual(await Effect.runPromise(provider.answerGeneral!("Answer the quoted question.", undefined, subject)), { status: "answered", answer: "4" })
+  assert.deepEqual(JSON.parse(String(requests[0]!.input)), { phase: "authorize", utterance: "answer her question" })
+  assert.deepEqual(JSON.parse(String(requests[1]!.input)), { phase: "resolve", utterance: "answer her question", subject, permission: "respond" })
+  assert.deepEqual(JSON.parse(String(requests[2]!.input)), { question: "Answer the quoted question.", subject })
+  for (const request of requests) {
+    assert.deepEqual(request.tools, []); assert.equal(request.tool_choice, "none"); assert.equal(request.store, false)
+    assert.equal(request.text.format.strict, true); assert.equal(request.text.format.schema.type, "object")
+    assertStrictSchema(request.text.format.schema)
+  }
+  assert.deepEqual([...requests[1]!.text.format.schema.required].sort(), ["kind", "question", "text", "window"])
+})
+
 test("OpenAI omits reasoning by default and sends every supported explicit effort exactly", async () => {
   const values: Array<string | undefined> = [undefined, "none", "minimal", "low", "medium", "high", "xhigh", "max"]
   for (const effort of values) {
@@ -193,6 +220,11 @@ test("all full-provider operation hooks emit strict Responses schemas offline", 
     ["answerExamples", () => Effect.runPromise(provider.answerExamples!({ question: "x", messages: [], exampleScope: { scanned: 1, candidates: 1 } }))],
     ["reviewAnswer", () => Effect.runPromise(provider.reviewAnswer!({ question: "x", answer: "x", evidence: [] }))],
     ["planIntent", () => Effect.runPromise(provider.planIntent!("x"))], ["scopeIntent", () => Effect.runPromise(provider.planIntent!("x", undefined, "scope"))], ["pickMemories", () => Effect.runPromise(provider.pickMemories!({ utterance: "x", notes: [] }))],
+    ["quotedAuthorize", () => Effect.runPromise(provider.planQuotedTask!({ phase: "authorize", utterance: "answer her question" }))],
+    ["quotedResolve", () => Effect.runPromise(provider.planQuotedTask!({ phase: "resolve", utterance: "answer her question",
+      subject: { speaker: "Mira", time: "2023-11-14T22:13:20.000Z", text: "What is 2+2?", provenance: "authorized-archive" }, permission: "respond" }))],
+    ["typedQuotedAnswer", () => Effect.runPromise(provider.answerGeneral!("What is the answer?", undefined,
+      { speaker: "Mira", time: "2023-11-14T22:13:20.000Z", text: "What is 2+2?", provenance: "authorized-archive" }))],
     ["windowPlan", () => Effect.runPromise(provider.windowReasoner!.plan(frame))], ["groupReportPlan", () => Effect.runPromise(provider.windowReasoner!.plan({ ...frame, groupReport: { topics: true, top: 1 } }))],
     ["windowWrite", () => Effect.runPromise(provider.windowReasoner!.write({ frame, stage: "answer", messages: [] }))], ["windowObserve", () => Effect.runPromise(provider.windowReasoner!.write({ frame, stage: "observe", messages: [] }))],
     ["windowCombine", () => Effect.runPromise(provider.windowReasoner!.write({ frame, stage: "combine", notes: [] }))], ["windowCheck", () => Effect.runPromise(provider.windowReasoner!.check({ frame, stage: "answer", messages: [] }, "x"))]

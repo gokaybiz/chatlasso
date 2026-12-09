@@ -10,6 +10,7 @@ import { groundedNotice } from "../i18n/grounded.js"
 import { omitInventedOrdinals, omitSourceMarkers } from "./source-markers.js"
 import { decodeWindowRoute, reasonOverWindow, writeChecked, type WindowFrame, type WindowReasoner, type WindowScope } from "./window-reasoning.js"
 import type { ActivityIntent, ActivitySnapshot } from "./activity-reference.js"
+import type { QuotedSubject } from "../interaction/quoted-task.js"
 
 export interface TranscriptRecord {
   readonly time: string; readonly speaker: string; readonly text: string
@@ -48,6 +49,7 @@ export interface DialogueContext {
 }
 export interface FollowUpInput {
   readonly latestUtterance: string
+  readonly subject?: QuotedSubject
   readonly dialogue: DialogueContext
   readonly priorVerifiedSourcesAvailable: boolean
 }
@@ -61,9 +63,11 @@ const FollowUpPlanSchema = Schema.Union([
 ])
 export type FollowUpPlan = typeof FollowUpPlanSchema.Type
 export const decodeFollowUpPlan = Schema.decodeUnknownEffect(FollowUpPlanSchema, { onExcessProperty: "error" })
-export interface FollowUpVerification { readonly kind: "context" | "clarify"; readonly question: string; readonly answer: string; readonly dialogue: DialogueContext; readonly focus?: number }
+export interface FollowUpVerification { readonly kind: "context" | "clarify"; readonly question: string; readonly answer: string; readonly dialogue: DialogueContext; readonly subject?: QuotedSubject; readonly focus?: number }
 export interface AnswerInput {
   readonly question: string
+  /** Verified public archive subject, separate from transcript evidence and citations. */
+  readonly subject?: QuotedSubject
   /** Original UTC cutoff that admitted this window; not the reply's processing time. */
   readonly windowEnd?: string
   /** Known group-local sender of a root question. Continuations identify the requester in dialogue. */
@@ -87,6 +91,7 @@ export type EvidenceSelection = typeof EvidenceSelectionSchema.Type
 const decodeSelection = Schema.decodeUnknownEffect(EvidenceSelectionSchema, { onExcessProperty: "error" })
 export interface AnswerVerification {
   readonly question: string
+  readonly subject?: QuotedSubject
   readonly windowEnd?: string
   readonly requesterSenderHash?: string
   readonly previousReply?: string
@@ -177,7 +182,7 @@ interface QuestionService {
 interface QuestionReply extends BotReply { readonly sourcePositions?: readonly number[]; readonly activity?: ActivitySnapshot }
 function windowFrame(fields: Omit<AnswerInput, "messages">, scope: WindowScope, max: number, groupReport?: ActivityIntent): WindowFrame {
   const frame = (value: typeof fields): WindowFrame => ({ question: value.question, scope,
-    ...(value.dialogue && { dialogue: value.dialogue }), ...(value.previousReply && { previousReply: value.previousReply }),
+    ...(value.subject && { subject: value.subject }), ...(value.dialogue && { dialogue: value.dialogue }), ...(value.previousReply && { previousReply: value.previousReply }),
     ...(value.participantHints && { participantHints: value.participantHints }), ...(value.requesterSenderHash && { requesterSenderHash: value.requesterSenderHash }),
     ...(groupReport && { groupReport }) })
   return frame(fitDialogue(fields, candidate => JSON.stringify(frame(candidate)).length <= max / 2))

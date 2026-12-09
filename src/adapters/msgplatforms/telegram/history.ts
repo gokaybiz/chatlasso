@@ -30,6 +30,7 @@ export class TelegramHistory {
       this.insert = this.db.prepare("INSERT OR IGNORE INTO events(peer,thread,id,ts,role,author,name,body,parent) VALUES(?,?,?,?,?,?,?,?,?)")
       this.sent = this.db.prepare("SELECT 1 FROM events WHERE peer=? AND thread=? AND id=? AND role='sent'")
       this.db.function("is_addressed", { deterministic: true }, body => typeof body === "string" && this.addressed?.(body) ? 1 : 0)
+      this.db.function("is_control_text", { deterministic: true }, body => typeof body === "string" && isControlText(body) ? 1 : 0)
       this.original = this.db.prepare("SELECT 1 FROM events WHERE peer=? AND thread=? AND id=? AND author=? AND role='original' AND NOT is_addressed(body)")
       this.window = this.db.prepare(`SELECT id,ts,author,name,body,parent FROM events WHERE peer=? AND thread=? AND role='original'
         AND (? IS NULL OR author IN (SELECT value FROM json_each(?))) AND id<? AND ts<=? AND (? IS NULL OR ts>=?) AND (? IS NULL OR ts<?)
@@ -41,13 +42,20 @@ export class TelegramHistory {
       (m.replyToId !== undefined && this.sent.get(m.chatId, m.threadId, Number(m.replyToId)) !== undefined)
     const role = control ? "control" : provisional ? "pending" : "original"
     const { changes } = this.insert.run(m.chatId, m.threadId, Number(m.id), m.timestamp, role,
-      role === "original" ? author : null, role === "original" ? m.speakerName ?? null : null, role === "original" ? m.text : null,
+      role === "control" ? null : author, role === "original" ? m.speakerName ?? null : null, role === "original" ? m.text : null,
       m.replyToId ? Number(m.replyToId) : null)
     return changes === 1 ? role : undefined
   }
   recordDirect(m: ChatMessage, author: string) {
-    this.db.prepare("UPDATE events SET role='original',author=?,name=?,body=? WHERE peer=? AND thread=? AND id=? AND ts=? AND role='pending'")
-      .run(author,m.speakerName ?? null,m.text,m.chatId,m.threadId,Number(m.id),m.timestamp)
+    this.db.prepare("UPDATE events SET role='original',author=?,name=?,body=? WHERE peer=? AND thread=? AND id=? AND ts=? AND author=? AND role='pending'")
+      .run(author,m.speakerName ?? null,m.text,m.chatId,m.threadId,Number(m.id),m.timestamp,author)
+  }
+  invalidateOriginal(m: ChatMessage, author: string) {
+    this.db.prepare("UPDATE events SET role='edited',author=NULL,name=NULL,body=NULL,parent=NULL WHERE peer=? AND thread=? AND id=? AND ts=? AND author=? AND role IN ('original','pending')")
+      .run(m.chatId,m.threadId,Number(m.id),m.timestamp,author)
+  }
+  hasId(chat: string, id: number) {
+    return this.db.prepare("SELECT 1 FROM events WHERE peer=? AND id=?").get(chat, id) !== undefined
   }
   hasOriginal(m: ChatMessage, author: string) {
     return this.original.get(m.chatId, m.threadId, Number(m.id), author) !== undefined
@@ -58,6 +66,22 @@ export class TelegramHistory {
     // A native update may have arrived before its parent's send acknowledgement. It is not evidence.
     this.db.prepare("UPDATE events SET role='control',author=NULL,name=NULL,body=NULL WHERE peer=? AND thread=? AND parent=? AND role IN ('original','pending')")
       .run(m.chatId, m.threadId, Number(id))
+  }
+  quotedOriginal(root: ChatMessage, id: string, authors: Authors): ChatMessage | undefined {
+    if (!/^[1-9][0-9]*$/u.test(id) || !/^[1-9][0-9]*$/u.test(root.id)) return
+    const grant = authors === "*" ? null : JSON.stringify([...authors])
+    const row = this.db.prepare(`SELECT id,ts,author,name,body,parent FROM events WHERE peer=? AND thread=? AND id=?
+      AND role='original' AND author IS NOT NULL AND author<>'' AND id<? AND ts<=?
+      AND author<>? AND substr(author,1,1) BETWEEN '1' AND '9' AND author NOT GLOB '*[^0-9]*'
+      AND (? IS NULL OR author IN (SELECT value FROM json_each(?))) AND NOT is_addressed(body) AND NOT is_control_text(body)`)
+      .get(root.chatId, root.threadId, Number(id), Number(root.id), root.timestamp, this.account, grant, grant)
+    if (!row || typeof row.body !== "string" || !row.body.trim() || isControlText(row.body) || typeof row.author !== "string") return
+    const name = typeof row.name === "string" ? row.name : null
+    const key = speakerKey(this.pseudonymKey, this.account, root.chatId, row.author)
+    return { chatId: root.chatId, threadId: root.threadId, id: String(row.id), sequence: Number(row.id), timestamp: Number(row.ts),
+      isDirect: root.isDirect, historical: true, fromSelf: false, mentionsSelf: false, text: row.body,
+      speaker: name || "👤", speakerName: name, speakerKey: key, senderHash: key.slice(0, 8),
+      ...(row.parent === null ? {} : { replyToId: String(row.parent) }) }
   }
   select(root: ChatMessage, q: HistoryQuery, authors: Authors): HistoryPage {
     const grant = authors === "*" ? null : JSON.stringify([...authors])

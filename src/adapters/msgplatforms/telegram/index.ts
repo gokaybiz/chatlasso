@@ -4,15 +4,18 @@ import type { ChatChoice, ChatInventory, ChatSelection } from "../../../core/por
 import { makeChatDriver } from "../../../core/driver.js"
 import { credentials, humanId, selectionGrants, type Credentials } from "./config.js"
 import { privateAuthPrompts } from "./auth.js"
-import { sendReply } from "./delivery.js"
-import { longId, parseTelegram, peerAuthor } from "./messages.js"
+import { TelegramOwnedReplies } from "./owned-replies.js"
+import type { NativeEditOps } from "./native.js"
+import { longId, parseTelegram, peerAuthor, telegramHeader } from "./messages.js"
 import { readTelegramHistory, TelegramHistory } from "./history.js"
 import type { HistoryReader, NativeMessage, RawUpdate, Send, ServeTelegram, TelegramClient } from "./native.js"
 import { loginTelegramAccount, makeTeleprotoTransport, serveTeleproto, withTelegramClient, type CreateTelegramClient } from "./transport.js"
 import { readTelegramProfile, saveTelegramProfile, telegramProfile, telegramProfileExists, type TelegramProfile } from "./profile.js"
 import type { UserAuthParams } from "teleproto/client/methods/auth.js"
+import { TelegramLiveEdits } from "./live-edits.js"
+import type { ChatMessage } from "../../../core/message.js"
 
-interface Receipt { readonly update: RawUpdate; readonly author: string; readonly send: Send; readonly history?: HistoryReader }
+interface Receipt { readonly update: RawUpdate; readonly message: ChatMessage; readonly author: string; readonly send: Send; readonly history?: HistoryReader; readonly ops?: NativeEditOps }
 const closed = () => Effect.fail(new Error("Telegram request has no active listener."))
 type Chats = readonly { readonly id: string; readonly name: string }[]
 const setupPrompt = (signal: AbortSignal) => privateAuthPrompts(signal)
@@ -98,12 +101,33 @@ export function makeTelegramDriver(env: NodeJS.ProcessEnv = process.env, supplie
     run: (emit, tracked, addressed) => exclusive(Effect.gen(function*() {
       const { auth, profile, grants, directChats } = yield* listenerSession
       let archive: TelegramHistory | undefined
-      const account = profile.accountId, session = new AbortController()
-      const parse = (update: RawUpdate) => archive && parseTelegram(update, account, grants, archive.pseudonymKey, directChats)
+      const account = profile.accountId, session = new AbortController(), edits = new TelegramLiveEdits(), ownedReplies = new TelegramOwnedReplies()
+      const parse = (update: RawUpdate, allowEdited = false) => archive && parseTelegram(update, account, grants, archive.pseudonymKey, directChats, allowEdited)
       const historical = (native: NativeMessage) => parse({ className: native.peerId?.className === "PeerChannel" ? "UpdateNewChannelMessage" : "UpdateNewMessage",
         missed: false, message: native })
-      const live = (r: Receipt) => archive !== undefined && !session.signal.aborted && !r.history?.lifetime.aborted &&
+      const receiptOpen = (r: Receipt) => archive !== undefined && !session.signal.aborted && !r.history?.lifetime.aborted &&
         r.update.message !== undefined && peerAuthor(r.update.message) === r.author
+      const snapshot = (r: Receipt) => {
+        if (!receiptOpen(r) || !archive) return
+        const header = telegramHeader(r.update, account, grants, archive.pseudonymKey, directChats, !!r.message.revision)
+        const source = r.message
+        if (!header || header.chatId !== source.chatId || header.threadId !== source.threadId || header.id !== source.id ||
+            header.timestamp !== source.timestamp || header.sequence !== source.sequence || header.replyToId !== source.replyToId ||
+            header.isDirect !== source.isDirect || header.speakerKey !== source.speakerKey) return
+        if (source.revision && (r.update.pts !== source.revision.sequence || r.update.message!.editDate! * 1000 !== source.revision.editedAt)) return
+        if (source.revision && source.text === "") return source // Protected content stays unopened.
+        const actual = parse(r.update, !!source.revision)
+        return actual?.text === source.text ? source : undefined
+      }
+      const live = (r: Receipt) => snapshot(r) !== undefined && edits.isCurrent(r.message)
+      const replyContext = (r: Receipt, target: ChatMessage) => ({
+        native: r.update.message!, message: target, author: r.author, account, ops: r.ops, send: r.send,
+        current: () => live(r), snapshot: () => snapshot(r) !== undefined, beginReply: () => edits.beginReply(r.message),
+        markSent: (m: ChatMessage, id: number) => {
+          if (!archive) throw new Error("Telegram archive is closed.")
+          archive.markSent(m, String(id))
+        }
+      })
       const driver = makeChatDriver<Receipt>({
         allowedChats: grants === "*" ? ["*"] : [...grants.keys()], allowedDirectChats: directChats === "*" ? ["*"] : [...directChats],
         subscribe: receive => serve(auth, profile, {
@@ -111,27 +135,60 @@ export function makeTelegramDriver(env: NodeJS.ProcessEnv = process.env, supplie
             if (id !== account || archive) throw new Error("Telegram account changed after selection.")
             archive = new TelegramHistory(telegramProfile(stateDir).accountDir, account, addressed)
           },
-          receive: (update, send, history) => {
+          receive: (update, send, history, nativeEditOps) => {
             if (current !== driver || !archive || session.signal.aborted || history?.lifetime.aborted) return
-            const m = parse(update), author = update.message && peerAuthor(update.message)
-            if (!m || !author) return
+            const author = update.message && peerAuthor(update.message)
+            if (!author) return
+            if (update.className === "UpdateEditMessage" || update.className === "UpdateEditChannelMessage") {
+              if (!nativeEditOps) return
+              const revised = edits.edit(update, author, value => {
+                if (!archive || !telegramHeader(value, account, grants, archive.pseudonymKey, directChats, true)) return { authorized: false }
+                return { authorized: true, message: parse(value, true) }
+              })
+              if (!revised) return
+              archive.invalidateOriginal(revised, author)
+              receive({ update, message: revised, send, author, history, ops: nativeEditOps })
+              return
+            }
+            const header = telegramHeader(update, account, grants, archive.pseudonymKey, directChats)
+            if (!header || archive.hasId(header.chatId, Number(header.id))) return
+            const m = parse(update)
+            if (!m) return
             const parent = m.replyToId
             if (archive.remember(m, author, !!parent && tracked?.(m.chatId, m.threadId, parent), m.isDirect && addressed !== undefined) === undefined) return
-            receive({ update, send, author, history })
+            if (Number.isSafeInteger(update.pts) && update.pts! > 0) edits.remember(m, author, update.pts!)
+            receive({ update, message: m, send, author, history, ops: nativeEditOps })
           }
         }),
-        normalize: r => live(r) ? parse(r.update) : undefined,
+        normalize: snapshot,
         memoryIdentity: r => live(r) ? { namespace: `telegram:user:${account}`, author: `user:${r.author}` } : undefined,
         recordDirectOriginal: (r, m) => Effect.try({ try: () => {
-          if (!archive || !live(r) || m.chatId !== `user:${r.author}`) throw new Error()
+          if (!archive || !live(r) || m.revision || m.chatId !== `user:${r.author}`) throw new Error()
           archive.recordDirect(m, r.author)
         }, catch: () => new Error("Telegram direct receipt expired.") }),
+        quotedOriginal: (r, root) => Effect.try({ try: () => {
+          const store = archive
+          const check = () => {
+            if (!store || archive !== store || current !== driver || !live(r) || !root.replyToId ||
+                root.id !== r.message.id || root.chatId !== r.message.chatId || root.threadId !== r.message.threadId ||
+                root.isDirect !== r.message.isDirect || root.timestamp !== r.message.timestamp || root.text !== r.message.text)
+              throw new Error("Telegram quoted original receipt expired.")
+          }
+          check()
+          const targetId = root.replyToId
+          if (!targetId) return undefined
+          const authors = root.isDirect ? new Set([r.author]) : grants === "*" ? "*" : grants.get(root.chatId)
+          if (authors !== "*" && !authors?.has(r.author)) throw new Error("Telegram quote scope changed.")
+          const original = store!.quotedOriginal(root, targetId, authors!)
+          check()
+          return original
+        }, catch: () => new Error("Telegram quoted original unavailable.") }),
         history: { kind: "platform", read: (r, root, q) => Effect.tryPromise({
           try: signal => {
             const store = archive
             const check = () => {
               signal.throwIfAborted()
-              const m = live(r) && parse(r.update)
+              const m = archive === store && snapshot(r)
               if (!store || archive !== store || current !== driver || !m || m.id !== root.id || m.chatId !== root.chatId ||
                   m.threadId !== root.threadId || m.isDirect !== root.isDirect || m.timestamp !== root.timestamp || m.text !== root.text)
                 throw new Error("Telegram history receipt expired.")
@@ -142,19 +199,25 @@ export function makeTelegramDriver(env: NodeJS.ProcessEnv = process.env, supplie
             return readTelegramHistory(store, root, q, authors, r.history, AbortSignal.any([signal, session.signal]), check, historical)
           }, catch: () => new Error("Telegram history unavailable.")
         }) },
-        delivery: { kind: "native", providesReplyIds: true, reply: (r, text, target, onId) =>
-          sendReply(r.update.message!, r.send, text, target, onId, id => {
-            if (!live(r) || !archive) throw new Error("Telegram delivery receipt expired.")
-            archive.markSent(target, id)
+        delivery: { kind: "native", providesReplyIds: true,
+          reply: (r, text, target, onId, onReceipt) => Effect.suspend(() => {
+            if (!live(r)) return closed()
+            return ownedReplies.reply(replyContext(r, target), text, onId, onReceipt)
+          }),
+          editReply: (r, text, target, receipt, onId) => Effect.suspend(() => {
+            if (!live(r)) return closed()
+            return ownedReplies.edit(replyContext(r, target), text, receipt, onId)
           }) }
       })
       current = driver
       yield* driver.run(emit, tracked, addressed).pipe(Effect.ensuring(Effect.sync(() => {
-        session.abort(); archive?.close(); archive = undefined
+        session.abort(); edits.close(); ownedReplies.close(); archive?.close(); archive = undefined
       })))
     })),
     history: (request, query) => Effect.suspend(() => current?.history(request, query) ?? closed()),
-    reply: (request, text, onId) => Effect.suspend(() => current?.reply(request, text, onId) ?? closed()),
+    quotedOriginal: request => Effect.suspend(() => current?.quotedOriginal?.(request) ?? closed()),
+    reply: (request, text, onId, onReceipt) => Effect.suspend(() => current?.reply(request, text, onId, onReceipt) ?? closed()),
+    editReply: (request, text, receipt, onId) => Effect.suspend(() => current?.editReply?.(request, text, receipt, onId) ?? closed()),
     recordDirectOriginal: request => current?.recordDirectOriginal?.(request) ?? closed(),
     memoryIdentity: request => current?.memoryIdentity?.(request)
   }

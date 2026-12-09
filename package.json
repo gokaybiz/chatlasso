@@ -25,7 +25,7 @@
     "prebuild": "node -e \"require('node:fs').rmSync('dist', { recursive: true, force: true })\"",
     "build": "tsc -p tsconfig.json",
     "check": "npm run typecheck && npm test && npm run build && npm run test:built && npm run demo",
-    "test:built": "node --test test/smoke/cli.test.mjs",
+    "test:built": "node --test test/smoke/*.test.mjs",
     "prepare": "npm run build",
     "typecheck": "tsc -p tsconfig.check.json",
     "test": "tsx --test test/*.test.ts test/*.test.mjs",

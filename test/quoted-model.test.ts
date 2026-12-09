@@ -1,7 +1,55 @@
-import { test } from "node:test"
 import assert from "node:assert/strict"
+import test from "node:test"
 import { Effect } from "effect"
-import { makeModelProvider } from "../src/core/model.js"
+import { makeModelProvider, type ModelRequest } from "../src/core/model.js"
+import type { GenerateIntentText } from "../src/core/model.js"
+import { runBot } from "../src/core/bot.js"
+import type { ChatMessage } from "../src/core/message.js"
+
+test("default quoted-task phases use distinct strict planIntent schemas without changing transport operation", async () => {
+  const requests: ModelRequest<"planIntent" | "pickMemories">[] = []
+  const transport: GenerateIntentText = request => Effect.sync(() => {
+    requests.push(request)
+    return request.instructions.includes("Classify only the current addressed utterance") ? '{"kind":"respond"}' : '{"kind":"general","question":"What was asked?","window":null,"text":null}'
+  })
+  const provider = makeModelProvider(() => Effect.die("unused"), { generateQuotedTaskText: transport })
+  const permission = await Effect.runPromise(provider.planQuotedTask!({ phase: "authorize", utterance: "answer her question" }))
+  const resolution = await Effect.runPromise(provider.planQuotedTask!({ phase: "resolve", utterance: "answer her question",
+    subject: { speaker: "Mira", time: "2023-11-14T22:13:20.000Z", text: "What is 2+2?", provenance: "authorized-archive" }, permission: "respond" }))
+  assert.deepEqual(permission, { kind: "respond" })
+  assert.deepEqual(resolution, { kind: "general", question: "What was asked?" })
+  assert.equal(requests.length, 2)
+  assert.deepEqual(requests.map(request => request.operation), ["planIntent", "planIntent"])
+  const authorizationWire = JSON.parse(requests[0]!.input)
+  assert.deepEqual(authorizationWire, { phase: "authorize", utterance: "answer her question" })
+  assert.equal(JSON.stringify(authorizationWire).includes("What is 2+2?"), false)
+  assert.notDeepEqual(requests[0]!.schema, requests[1]!.schema)
+  const schema = requests[1]!.schema as { type: string; required: string[]; anyOf?: unknown }
+  assert.equal(schema.type, "object")
+  assert.equal(schema.anyOf, undefined)
+  assert.deepEqual([...schema.required].sort(), ["kind", "question", "text", "window"])
+  const badProvider = makeModelProvider(() => Effect.die("unused"), { generateQuotedTaskText: request => Effect.succeed(
+    request.instructions.includes("Classify only the current addressed utterance") ? '{"kind":"respond","subject":"x"}' : '{"kind":"remember","text":"invented","extra":true}') })
+  await assert.rejects(Effect.runPromise(badProvider.planQuotedTask!({ phase: "authorize", utterance: "x" })), /valid quoted-task permission/)
+  await assert.rejects(Effect.runPromise(badProvider.planQuotedTask!({ phase: "resolve", utterance: "x",
+    subject: { speaker: "Mira", time: "2023-11-14T22:13:20.000Z", text: "What is 2+2?", provenance: "authorized-archive" }, permission: "respond" })), /valid quoted-task resolution/)
+})
+
+test("existing intent transports retain ordinary addressed replies without implicit quote-phase calls", async t => {
+  const replies: string[] = [], inputs: unknown[] = []
+  const provider = makeModelProvider(() => Effect.die("unexpected grounded call"), {
+    generateIntentText: req => Effect.sync(() => { inputs.push(JSON.parse(req.input)); return '{"kind":"chat","window":null,"text":null,"needle":null}' }),
+    generateGeneralText: () => Effect.succeed('{"status":"answered","answer":"Legacy hello."}')
+  })
+  const message: ChatMessage = { id: "request", chatId: "room", threadId: "room", replyToId: "old-human", timestamp: 200,
+    text: "Gokai hello", speaker: "Peer", fromSelf: false, historical: false, isDirect: false, mentionsSelf: false }
+  await Effect.runPromise(runBot({ run: emit => Effect.sync(() => emit(message)), history: () => Effect.die("unexpected history"),
+    quotedOriginal: () => Effect.die("unexpected quote lookup"), reply: (_request, text) => Effect.sync(() => { replies.push(text) })
+  }, provider, { botName: "Gokai" }), { signal: t.signal })
+  assert.deepEqual(replies, ["Legacy hello."])
+  assert.deepEqual(inputs, [{ utterance: "hello" }])
+  assert.equal(provider.planQuotedTask, undefined)
+})
 
 test("standalone draft revisions use the existing bounded planner and independent check, not the fresh standalone input", async () => {
   const turns = [{ author: "User", utterance: "Make a kite.", reply: "A blue paper kite with a short tail." }]

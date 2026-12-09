@@ -2,7 +2,7 @@ import { createRequire } from "node:module"
 import { Effect } from "effect"
 import { directThreadOf, groupId, longId, messageId, threadOf, userPeerId } from "./messages.js"
 import { humanId, type Credentials } from "./config.js"
-import type { Dialog, Entity, HistoryReader, NativeMessage, Peer, ServeTelegram, TelegramClient } from "./native.js"
+import type { Dialog, Entity, HistoryReader, NativeEditOps, NativeMessage, Peer, RawUpdate, ServeTelegram, TelegramClient } from "./native.js"
 import type { TelegramProfile } from "./profile.js"
 import type { UserAuthParams } from "teleproto/client/methods/auth.js"
 
@@ -134,30 +134,73 @@ export function makeTeleprotoTransport(createClient: CreateTelegramClient = load
           if (state === -1 || state === 0) stop(new Error("Telegram connection was lost."))
         }))
         const receive = handlers.receive
-        if (receive) stops.push(client.updates.on(["newMessage", "newChannelMessage"], update => {
-          const native = update.message, to = native?.peerId, id = native?.id
-          if (session.signal.aborted || !native || !to) return
-          const history: HistoryReader = { lifetime: session.signal, verify, async page(author, offset, limit, until, signal) {
-            // Even if an SDK request never settles, later turns cannot accumulate unbounded abandoned RPCs.
-            if (pendingPages >= 4) throw new Error("Telegram history is busy.")
-            pendingPages++
-            try { return await readNativePage(client, native, author, offset, limit, until,
-              () => { session.signal.throwIfAborted(); signal.throwIfAborted() }, verify) }
-            finally { pendingPages-- }
-          } }
-          try {
-            receive(update, async (peer, params) => {
-              if (session.signal.aborted) throw new Error("Telegram session is closed.")
-              if (peer !== to || params.replyTo !== id) throw new Error("Invalid Telegram reply target.")
-              try {
-                await verify(); session.signal.throwIfAborted()
-                const sent = await client.sendMessage(to, params)
-                session.signal.throwIfAborted(); await verify(); session.signal.throwIfAborted()
-                return sent
-              } catch { throw new Error("Telegram message delivery failed.") }
-            }, history)
-          } catch { stop(new Error("Could not process Telegram update.")) }
-        }))
+        if (receive) {
+          const handle = (update: RawUpdate) => {
+            const native = update.message, to = native?.peerId, id = native?.id
+            if (session.signal.aborted || !native || !to) return
+            const history: HistoryReader = { lifetime: session.signal, verify, async page(author, offset, limit, until, signal) {
+              if (pendingPages >= 4) throw new Error("Telegram history is busy.")
+              pendingPages++
+              try { return await readNativePage(client, native, author, offset, limit, until,
+                () => { session.signal.throwIfAborted(); signal.throwIfAborted() }, verify) }
+              finally { pendingPages-- }
+            } }
+            const nativeEditOps: NativeEditOps | undefined = typeof client.editMessage === "function" && typeof client.deleteMessages === "function" ? {
+              lifetime: session.signal,
+              async edit(peer, params) {
+                const edit = client.editMessage
+                if (typeof edit !== "function" || session.signal.aborted || peer !== to || peer !== native.peerId || !params || typeof params !== "object" ||
+                    !Number.isSafeInteger(params.message) || params.message <= 0 || params.message > 0x7fff_ffff || params.message === id ||
+                    typeof params.text !== "string" || !Array.isArray(params.formattingEntities) || params.formattingEntities.length !== 0 || params.linkPreview !== false)
+                  throw new Error("Invalid Telegram edit target.")
+                let result: NativeMessage | undefined, rpcError: unknown
+                try {
+                  await verify(); session.signal.throwIfAborted()
+                  try { result = await edit.call(client, to, { message: params.message, text: params.text, formattingEntities: [], linkPreview: false }) }
+                  catch (error) { rpcError = error }
+                  session.signal.throwIfAborted(); await verify(); session.signal.throwIfAborted()
+                  if (rpcError !== undefined) {
+                    const rpcErrors = require("teleproto/errors/RPCErrorList.js") as { MessageNotModifiedError?: new (...args: never[]) => Error }
+                    if (rpcErrors.MessageNotModifiedError && rpcError instanceof rpcErrors.MessageNotModifiedError) return { unchanged: true }
+                    throw rpcError
+                  }
+                  if (!result || result.className !== "Message" || result.id !== params.message || result.peerId?.className !== to.className ||
+                      (groupId(result.peerId) ?? userPeerId(result.peerId)) !== (groupId(to) ?? userPeerId(to)) || result.out === false ||
+                      (result.fromId !== undefined && (result.fromId.className !== "PeerUser" || longId(result.fromId.userId) !== account)))
+                    throw new Error("Telegram edit acknowledgement did not match the request.")
+                  return result
+                } catch { throw new Error("Telegram message edit failed.") }
+              },
+              async remove(peer, ids) {
+                const remove = client.deleteMessages, requestedIds = Array.isArray(ids) ? [...ids] : undefined
+                if (typeof remove !== "function" || session.signal.aborted || peer !== to || peer !== native.peerId || !requestedIds || requestedIds.length === 0 ||
+                    requestedIds.some(value => !Number.isSafeInteger(value) || value <= 0 || value > 0x7fff_ffff || value === id))
+                  throw new Error("Invalid Telegram delete target.")
+                try {
+                  await verify(); session.signal.throwIfAborted()
+                  let rpcError: unknown
+                  try { await remove.call(client, to, requestedIds, { revoke: true }) } catch (error) { rpcError = error }
+                  session.signal.throwIfAborted(); await verify(); session.signal.throwIfAborted()
+                  if (rpcError !== undefined) throw rpcError
+                } catch { throw new Error("Telegram message deletion failed.") }
+              }
+            } : undefined
+            try {
+              receive(update, async (peer, params) => {
+                if (session.signal.aborted) throw new Error("Telegram session is closed.")
+                if (peer !== to || params.replyTo !== id) throw new Error("Invalid Telegram reply target.")
+                try {
+                  await verify(); session.signal.throwIfAborted()
+                  const sent = await client.sendMessage(to, params)
+                  session.signal.throwIfAborted(); await verify(); session.signal.throwIfAborted()
+                  return sent
+                } catch { throw new Error("Telegram message delivery failed.") }
+              }, history, nativeEditOps)
+            } catch { stop(new Error("Could not process Telegram update.")) }
+          }
+          stops.push(client.updates.on(["newMessage", "newChannelMessage"], handle))
+          stops.push(client.updates.on(["editMessage", "editChannelMessage"], handle))
+        }
         handlers.ready(account)
       } catch { stop(new Error("Could not start the Telegram subscription.")) }
     }).pipe(Effect.ensuring(Effect.sync(() => {

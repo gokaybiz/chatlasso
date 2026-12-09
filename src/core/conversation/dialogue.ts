@@ -6,6 +6,7 @@ import { senderHashOf } from "../evidence/sender-privacy.js"
 import { matchParticipants, type ParticipantHint } from "../evidence/participants.js"
 import { withReplyLinks } from "../evidence/question-context.js"
 import type { AnswerInput, DialogueContext, DialogueTurn, FollowUpInput, FollowUpPlan, PriorEvidence, TranscriptRecord } from "../evidence/questions.js"
+import type { QuotedSubject } from "../interaction/quoted-task.js"
 
 const MAX_TURNS = 4, UTTERANCE_CHARS = 800, REPLY_CHARS = 1800
 const clip = (s: string, n: number) => s.length <= n ? s : s.slice(0, Math.floor((n - 1) / 2)) + "…" + s.slice(-Math.ceil((n - 1) / 2))
@@ -134,10 +135,10 @@ function* dialogueVariants(d: DialogueContext) {
     ...d, turns: [{ ...last, utterance: clip(last.utterance, n), reply: clip(last.reply, n) }]
   }
 }
-export function prepareFollowUpInput(branch: AskOrigin, message: ChatMessage, latestUtterance: string, maxChars: number): FollowUpInput | undefined {
+export function prepareFollowUpInput(branch: AskOrigin, message: ChatMessage, latestUtterance: string, maxChars: number, subject?: QuotedSubject): FollowUpInput | undefined {
   const priorVerifiedSourcesAvailable = branch.turns.some(t => t.sources.length > 0)
   for (const dialogue of dialogueVariants(dialogueContext(branch, message, latestUtterance))) {
-    const input = { latestUtterance, dialogue, priorVerifiedSourcesAvailable }
+    const input = { latestUtterance, dialogue, priorVerifiedSourcesAvailable, ...(subject && { subject }) }
     if (JSON.stringify(input).length <= maxChars) return input
   }
 }

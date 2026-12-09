@@ -10,7 +10,7 @@ export interface SelectableDriver {
   discover(): Promise<ChatInventory>
 }
 
-async function editChats(entry: SelectableDriver, old: ChatSelection | undefined, t: PrivateTerminal): Promise<ChatSelection> {
+async function editChats(entry: SelectableDriver, old: ChatSelection | undefined, t: PrivateTerminal, signal?: AbortSignal): Promise<ChatSelection> {
   const { chats, account, manualDirect, groupAuthor, allChats } = await entry.discover()
   if ((account !== undefined && !isExactId(account)) || !Array.isArray(chats) || chats.length > 100_000)
     throw new Error("The driver returned an invalid conversation inventory.")
@@ -43,10 +43,21 @@ async function editChats(entry: SelectableDriver, old: ChatSelection | undefined
     for (const i of indices) if (list[i]) selected.add(list[i].id)
     if (!manualDirect || !indices.includes(list.length)) break
     const id = await t.input(manualDirect.hint)
-    if (!isExactId(id) || !manualDirect.accepts(id) || (choices.has(id) && choices.get(id)?.kind !== "direct"))
-      throw new Error("Invalid direct conversation ID. Nothing saved.")
-    if (!choices.has(id)) choices.set(id, { kind: "direct", id, name: "Exact peer" })
-    selected.add(id)
+    signal?.throwIfAborted()
+    let choice: ChatChoice
+    if (manualDirect.resolve) {
+      choice = await manualDirect.resolve(id, signal)
+      signal?.throwIfAborted()
+      if (!choice || choice.kind !== "direct" || !isExactId(choice.id) || !manualDirect.accepts(choice.id) || typeof choice.name !== "string" ||
+          (choices.has(choice.id) && choices.get(choice.id)?.kind !== "direct"))
+        throw new Error("Invalid resolved direct conversation. Nothing saved.")
+    } else {
+      if (!isExactId(id) || !manualDirect.accepts(id) || (choices.has(id) && choices.get(id)?.kind !== "direct"))
+        throw new Error("Invalid direct conversation ID. Nothing saved.")
+      choice = choices.get(id) ?? { kind: "direct", id, name: "Exact peer" }
+    }
+    choices.set(choice.id, choice)
+    selected.add(choice.id)
   }
   const grants: ChatGrant[] = []
   for (const id of selected) {
@@ -67,7 +78,7 @@ async function editChats(entry: SelectableDriver, old: ChatSelection | undefined
   return { ...(account === undefined ? {} : { account }), chats: grants }
 }
 
-export async function configureListeners(catalog: readonly SelectableDriver[], previous: Preferences | undefined, t: PrivateTerminal): Promise<Preferences> {
+export async function configureListeners(catalog: readonly SelectableDriver[], previous: Preferences | undefined, t: PrivateTerminal, signal?: AbortSignal): Promise<Preferences> {
   const old = new Map(previous?.listeners.map(l => [l.driver, l]))
   const indices = await t.choose("Select listening drivers", catalog.map(d => ({ label: d.label, detail: d.key, checked: old.has(d.key) })))
   const listeners: ListenerChoice[] = []
@@ -75,7 +86,7 @@ export async function configureListeners(catalog: readonly SelectableDriver[], p
     const entry = catalog[i]
     const before = old.get(entry.key)
     listeners.push({ driver: entry.key, ...(entry.binding ? { binding: entry.binding } : {}),
-      ...await editChats(entry, before?.binding === entry.binding ? before : undefined, t) })
+      ...await editChats(entry, before?.binding === entry.binding ? before : undefined, t, signal) })
   }
   const count = listeners.reduce((n, l) => n + l.chats.length, 0)
   const confirmation = count ? await t.input(`Save ${count} permission choice(s) on ${listeners.length} driver(s)? Press Enter to save; Esc cancels. Only select conversations whose participants consent to archiving and model use.`) :

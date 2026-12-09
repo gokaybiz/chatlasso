@@ -4,7 +4,7 @@ import { Effect } from "effect"
 import { addressedText } from "../src/core/interaction/bot-name.js"
 import { routeMessage } from "../src/core/routing.js"
 import { makeChatDriver } from "../src/core/driver.js"
-import { runBot, type ChatMessage } from "../src/core/bot.js"
+import { makeReplyReceipt, runBot, type ChatMessage } from "../src/core/bot.js"
 
 type Event = { id: string; room: string; thread?: string; text: string; timestamp: number; self?: boolean; direct?: boolean; historical?: boolean }
 const event = (id: string, text: string, extra: Partial<Event> = {}): Event => ({ id, room: "#ok", thread: undefined,
@@ -29,6 +29,51 @@ test("observed text profile defaults to channel thread, scopes and bounds proces
   assert.deepEqual(destination, [{ chatId: "#ok", threadId: "#ok" }, "reply"])
   await assert.rejects(Effect.runPromise(driver.reply({ ...emitted[2]! }, "forged")), /not admitted/)
   await assert.rejects(Effect.runPromise(driver.history({ ...emitted[2]!, chatId: "#private" }, { limit: 1 })), /not admitted/)
+})
+
+test("quotedOriginal is genuinely optional and only invokes for the admitted exact request", async () => {
+  const events = [event("1", "human source", { timestamp: 100 }), event("2", "reply", { timestamp: 200 })]
+  let calls = 0
+  const base = { allowedChats: ["#ok"], subscribe: (emit: (event: Event) => void) => Effect.sync(() => events.forEach(emit)),
+    normalize: (raw: Event) => ({ ...normalize(raw), sequence: Number(raw.id), ...(raw.id === "2" ? { replyToId: "1" } : {}) }),
+    history: { kind: "none" } as const, delivery: { kind: "text" as const, send: () => Effect.void } }
+  const absent = makeChatDriver<Event>(base)
+  assert.equal(absent.quotedOriginal, undefined)
+  const driver = makeChatDriver<Event>({ ...base, quotedOriginal: (_native, request) => Effect.sync(() => {
+    calls++
+    return { ...normalize(events[0]!), threadId: "#ok", mentionsSelf: false, sequence: 1, historical: true, replyToId: undefined, text: "archived original", id: request.replyToId! }
+  }) })
+  const emitted: ChatMessage[] = []
+  await Effect.runPromise(driver.run(message => emitted.push(message)))
+  const original = await Effect.runPromise(driver.quotedOriginal!(emitted[1]!))
+  assert.equal(original?.text, "archived original")
+  assert.equal(calls, 1)
+  await assert.rejects(Effect.runPromise(driver.quotedOriginal!( { ...emitted[1]! })), /not admitted/)
+  assert.equal(calls, 1, "cloned requests cannot invoke the archive callback")
+  assert.equal(await Effect.runPromise(driver.quotedOriginal!(emitted[0]!)), undefined, "an admitted message without a native parent has no quote target")
+  assert.equal(calls, 1)
+})
+
+test("portable revision metadata and opaque reply receipts preserve exact request and adapter ownership", async () => {
+  const native: Event[] = [event("rev", "first", { timestamp: 100 }), event("rev", "second", { timestamp: 100 })]
+  let captured: { request: ChatMessage; receipt?: object } | undefined
+  const receipt = makeReplyReceipt()
+  const driver = makeChatDriver<Event>({ allowedChats: ["#ok"], subscribe: emit => Effect.sync(() => native.forEach(emit)),
+    normalize: e => ({ ...normalize(e), speakerKey: "stable-peer", sequence: 7,
+      ...(e.text === "second" ? { revision: { sequence: 2, editedAt: 200 } } : {}) }),
+    history: { kind: "none" }, delivery: { kind: "native", reply: (_raw, _text, request, _id, onReceipt) => Effect.sync(() => {
+      captured = { request }; onReceipt?.(receipt)
+    }), editReply: (_raw, text, request, token) => Effect.sync(() => {
+      assert.equal(text, "replacement"); assert.equal(request.id, "rev"); assert.equal(token, receipt)
+    }) } })
+  const emitted: ChatMessage[] = []
+  await Effect.runPromise(driver.run(m => emitted.push(m)))
+  assert.deepEqual(emitted[1]?.revision, { sequence: 2, editedAt: 200 })
+  await Effect.runPromise(driver.reply(emitted[0]!, "initial", undefined, token => { captured!.receipt = token }))
+  assert.equal(captured?.receipt, receipt)
+  await Effect.runPromise(driver.editReply!(emitted[1]!, "replacement", receipt))
+  await assert.rejects(Effect.runPromise(driver.editReply!(emitted[1]!, "replay", receipt)), /not admitted/)
+  await assert.rejects(Effect.runPromise(driver.editReply!({ ...emitted[1]! }, "replacement", receipt)), /not admitted/)
 })
 
 test("direct admission is opt-in, exact, kind-separated, and preserves native receipt checks", async () => {
@@ -128,9 +173,9 @@ test("only an explicitly linked pseudonym reaches a model, never a private key, 
 })
 
 test("only the original public address is excluded before observed and platform history limits", async () => {
-  const inputs = [event("1", "keep me"), event("2", "@Gokai don't archive"), event("3", "@123 @Gokai hello"), event("4", "@123 ordinary mention"), event("5", "@Gokai what did I miss?")]
-  const project = (e: Event) => ({ ...normalize(e), threadId: e.room, mentionsSelf: e.id === "3" || e.id === "4",
-    ...((e.id === "3" || e.id === "4") && { textWithoutSelfMention: "@Gokai hello" }) })
+  const inputs = [event("1", "keep me"), event("2", "Gokai don't archive"), event("3", "@Gokai don't archive either"), event("4", "@123 @Gokai hello"), event("5", "@123 ordinary mention"), event("6", "@Gokai what did I miss?")]
+  const project = (e: Event) => ({ ...normalize(e), threadId: e.room, mentionsSelf: e.id === "4" || e.id === "5",
+    ...((e.id === "4" || e.id === "5") && { textWithoutSelfMention: "@Gokai hello" }) })
   const isPing = (text: string) => addressedText("Gokai", text) !== undefined
   for (const kind of ["observed", "platform"] as const) {
     const driver = makeChatDriver<Event>({ allowedChats: ["#ok"], subscribe: emit => Effect.sync(() => inputs.forEach(emit)), normalize: project,
@@ -141,7 +186,7 @@ test("only the original public address is excluded before observed and platform 
     const emitted: ChatMessage[] = []
     await Effect.runPromise(driver.run(m => emitted.push(m), undefined, isPing))
     const page = await Effect.runPromise(driver.history(emitted.at(-1)!, { limit: 1 }))
-    assert.deepEqual(page.messages.map(m => m.id), ["4"], kind)
+    assert.deepEqual(page.messages.map(m => m.id), ["5"], kind)
   }
 })
 

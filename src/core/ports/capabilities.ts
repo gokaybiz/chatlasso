@@ -11,6 +11,7 @@ import type { WindowReasoner } from "../evidence/window-reasoning.js"
 import type { Answer, AnswerInput, AnswerReviewDecision, AnswerVerification, EvidenceSelection, ExampleAnswerInput, FollowUpInput, FollowUpPlan, FollowUpVerification, GeneralAnswer } from "../evidence/questions.js"
 import type { SummarySlot } from "../summary/scope.js"
 import type { IntentPlan } from "../interaction/intent.js"
+import type { QuotedAuthorizeInput, QuotedAuthorizeResult, QuotedResolveInput, QuotedResolveResult, QuotedSubject } from "../interaction/quoted-task.js"
 import type { RateLimitOptions } from "../runtime/rate-limit.js"
 import type { LinkReader } from "./link-reader.js"
 
@@ -28,6 +29,11 @@ export interface HistoryPage {
   readonly complete: boolean
   readonly coverage?: string
 }
+const replyReceiptBrand: unique symbol = Symbol("ChatLasso.ReplyReceipt")
+/** Opaque session-local adapter receipt; it carries no native IDs and is not ownership proof by itself. */
+export type ReplyReceipt = { readonly [replyReceiptBrand]: true }
+export const makeReplyReceipt = (): ReplyReceipt => Object.freeze({ [replyReceiptBrand]: true })
+
 export interface ChatDriver {
   /** Presentation-only guarantee that outgoing reply IDs are provided; never authenticates an incoming reply. */
   readonly providesReplyIds?: boolean
@@ -45,8 +51,13 @@ export interface ChatDriver {
    * to exclude bot interactions before history limits. It does not authenticate a mention or a sender. */
   run(onMessage: (message: ChatMessage) => void, isTrackedReply?: (chatId: string, threadId: string, nativeParentId: string) => boolean, isNameAddress?: (text: string) => boolean): Effect.Effect<void, Error>
   history(request: ChatMessage, query: HistoryQuery): Effect.Effect<HistoryPage, Error>
+  /** Optional exact lookup of an eligible archived human original named by this admitted request. No preview or server-freshness guarantee. */
+  quotedOriginal?(request: ChatMessage): Effect.Effect<ChatMessage | undefined, Error>
   /** Native drivers may publish the actual outgoing ID once reserved. The continuation is usable only if delivery succeeds. */
-  reply(request: ChatMessage, text: string, onNativeId?: (outgoingId: string) => void): Effect.Effect<void, Error>
+  /** The optional receipt is adapter-owned (typically WeakMap-backed); callers must preserve its object identity. */
+  reply(request: ChatMessage, text: string, onNativeId?: (outgoingId: string) => void, onReceipt?: (receipt: ReplyReceipt) => void): Effect.Effect<void, Error>
+  /** Replace the response associated with this exact adapter-issued logical response. No fallback send is implied. */
+  editReply?(request: ChatMessage, text: string, receipt: ReplyReceipt, onNativeId?: (outgoingId: string) => void): Effect.Effect<void, Error>
   /** Confirm a plain 1:1 turn is conversation, not an instruction to save/read/erase notes or history.
    * Adapters defer its evidence body until this authenticated receipt is confirmed. */
   recordDirectOriginal?(request: ChatMessage): Effect.Effect<void, Error>
@@ -80,7 +91,9 @@ export interface SummaryProvider {
   /** Optional structured review replacing verifyAnswer for grounded answers. */
   reviewAnswer?(check: AnswerVerification, language?: LanguageContext): Effect.Effect<AnswerReviewDecision, Error>
   /** Optional standalone informational answer; receives no chat transcript or identifiers. */
-  answerGeneral?(question: string, language?: LanguageContext): Effect.Effect<GeneralAnswer, Error>
+  answerGeneral?(question: string, language?: LanguageContext, subject?: QuotedSubject): Effect.Effect<GeneralAnswer, Error>
+  /** Optional two-phase interpretation of an explicitly addressed human quote. Authorization receives no quote or history. */
+  planQuotedTask?(input: QuotedAuthorizeInput | QuotedResolveInput, language?: LanguageContext): Effect.Effect<QuotedAuthorizeResult | QuotedResolveResult, Error>
   /** A fresh request carries only the utterance. A native scope reply may also name the missing summary argument. */
   planIntent?(utterance: string, language?: LanguageContext, missingSummaryArgument?: SummarySlot["missing"]): Effect.Effect<IntentPlan, Error>
   /** Propose 1-based slots. The host resolves them only against the exact presented notes. */

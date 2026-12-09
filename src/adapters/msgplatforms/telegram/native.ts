@@ -23,13 +23,19 @@ export interface NativeMessage {
   readonly replyTo?: ReplyHeader; readonly post?: boolean; readonly out?: boolean; readonly fwdFrom?: unknown; readonly viaBotId?: unknown
   readonly editDate?: number; readonly fromScheduled?: boolean; readonly noforwards?: boolean; readonly ttlPeriod?: number; readonly entities?: readonly MessageEntity[]
 }
-export interface RawUpdate { readonly className: string; readonly missed?: boolean; readonly message?: NativeMessage }
+export interface RawUpdate { readonly className: string; readonly missed?: boolean; readonly message?: NativeMessage; readonly pts?: number; readonly ptsCount?: number }
 export interface SendParams {
   readonly message: string; readonly replyTo: number; readonly topMsgId?: number
   readonly quoteText?: string; readonly quoteOffset?: 0; readonly quoteEntities?: readonly MessageEntity[]
   readonly formattingEntities: []; readonly linkPreview: false
 }
 export type Send = (peer: Peer, params: SendParams) => Promise<NativeMessage | undefined>
+export interface NativeEditParams { readonly message: number; readonly text: string; readonly formattingEntities: []; readonly linkPreview: false }
+export interface NativeEditOps {
+  readonly lifetime: AbortSignal
+  edit(peer: Peer, params: NativeEditParams): Promise<NativeMessage | { readonly unchanged: true }>
+  remove(peer: Peer, ids: readonly number[]): Promise<void>
+}
 export interface TelegramClient {
   start(params: UserAuthParams): Promise<void>
   connect(): Promise<boolean>
@@ -40,9 +46,12 @@ export interface TelegramClient {
   iterMessages(entity: Peer, params: { limit: number; offsetId: number; offsetDate?: number; fromUser?: Peer; topMsgId?: number }): AsyncIterable<NativeMessage>
   readonly session: { save(): string }
   readonly sendMessage: Send
+  editMessage?(peer: Peer, params: NativeEditParams): Promise<NativeMessage>
+  deleteMessages?(peer: Peer, ids: number[], options: { revoke: true }): Promise<readonly unknown[]>
   destroy(): Promise<void>
   updates: {
     on(names: ["newMessage", "newChannelMessage"], handler: (update: RawUpdate) => void): () => void
+    on(names: ["editMessage", "editChannelMessage"], handler: (update: RawUpdate) => void): () => void
     on(name: "connectionState", handler: (update: { readonly state: number }) => void): () => void
   }
 }
@@ -55,6 +64,6 @@ export interface HistoryReader {
 export interface Handlers {
   readonly ready: (account: string) => void
   /** Absent in passive mode: don't even register a message callback. */
-  readonly receive?: (update: RawUpdate, send: Send, history?: HistoryReader) => void
+  readonly receive?: (update: RawUpdate, send: Send, history?: HistoryReader, nativeEditOps?: NativeEditOps) => void
 }
 export type ServeTelegram = (auth: Credentials, profile: TelegramProfile, handlers: Handlers) => Effect.Effect<void, Error>

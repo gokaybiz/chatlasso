@@ -10,16 +10,17 @@ import { DatabaseSync } from "node:sqlite"
 import { Effect, Fiber } from "effect"
 import { makeModelProvider, type ModelRequest } from "../src/core/model.js"
 import {
-  decodeMessageNode, DisconnectReason, generateWAMessageFromContent, proto, useMultiFileAuthState,
+  decodeMessageNode, DisconnectReason, generateWAMessageContent, generateWAMessageFromContent, proto, useMultiFileAuthState,
   type Contact, type WAMessage, type WAMessageKey
 } from "@whiskeysockets/baileys"
-import { runBot, type ChatMessage } from "../src/core/bot.js"
+import { runBot, type ChatDriver, type ChatMessage } from "../src/core/bot.js"
 import { addressedText } from "../src/core/interaction/bot-name.js"
 import { makeWhatsAppDriver } from "../src/adapters/msgplatforms/whatsapp/index.js"
 import { WhatsAppAttribution } from "../src/adapters/msgplatforms/whatsapp/attribution.js"
 import { activityReport } from "../src/core/evidence/activity.js"
 import { makeWhatsAppParser, participantTag } from "../src/adapters/msgplatforms/whatsapp/messages.js"
 import { HistoryStore, readHistory } from "../src/adapters/msgplatforms/whatsapp/history.js"
+import { WhatsAppLiveEdits } from "../src/adapters/msgplatforms/whatsapp/live-edits.js"
 import { makeSqliteMemory } from "../src/adapters/storage/sqlite-note-store.js"
 import type { Socket } from "../src/adapters/msgplatforms/whatsapp/transport.js"
 
@@ -49,6 +50,7 @@ function fakeSocket(user?: Contact) {
 const close = (ev: EventEmitter, code: number) => ev.emit("connection.update", { connection: "close", lastDisconnect: { error: Object.assign(new Error("test"), { output: { statusCode: code } }), date: new Date() } })
 const sync = (ev: EventEmitter, messages: WAMessage[], id?: string) => ev.emit("messaging-history.set", { messages, chats: [], contacts: [], peerDataRequestSessionId: id })
 const notify = (ev: EventEmitter, messages: WAMessage[]) => ev.emit("messages.upsert", { messages, type: "notify" })
+const sdkTextGeneration = { upload: async () => { throw new Error("Synthetic text edits must not upload media") } }
 async function profile(t: TestContext, linked = false) {
   const root = await mkdtemp(join(tmpdir(), "wa-test-"))
   t.after(() => rm(root,{ recursive:true, force:true }))
@@ -59,6 +61,36 @@ async function profile(t: TestContext, linked = false) {
   }
   return { root, authDir }
 }
+
+test("live edit originals keep fixed expiry and only new insertions evict at the bounded cache cap", () => {
+  let now = 100
+  const edits = new WhatsAppLiveEdits(() => now)
+  const source: ChatMessage = { ...cmdForHistory(), id: "fixed-expiry", sequence: 7, text: "original", speakerKey: participantTag(room, "2222@lid") }
+  const nativeKey: WAMessageKey = { remoteJid: room, id: source.id, fromMe: false, participant: "2222@lid" }
+  assert.equal(edits.remember(source, "2222@lid", nativeKey), true)
+  now += 30 * 60_000 - 1
+  assert.equal(edits.remember(source, "2222@lid", nativeKey), true, "duplicate original leaves metadata unchanged")
+  now += 2
+  let bodyReads = 0
+  const pm = proto.Message.ProtocolMessage.decode(proto.Message.ProtocolMessage.encode({
+    key: { remoteJid: room, id: source.id, fromMe: false }, timestampMs: now, type: proto.Message.ProtocolMessage.Type.MESSAGE_EDIT
+  }).finish())
+  Object.defineProperty(pm, "editedMessage", { get() { bodyReads++; throw new Error("expired source body read") } })
+  const rawEdit: WAMessage = { key: { remoteJid: room, participant: "2222@lid", id: "expired-edit", fromMe: false }, messageTimestamp: 300, message: { protocolMessage: pm } }
+  assert.equal(edits.edit(rawEdit, me, {} as HistoryStore), undefined)
+  assert.equal(bodyReads, 0, "duplicates do not extend the fixed source expiry")
+  for (let i = 0; i < 19_999; i++) {
+    const message = { ...source, id: `cache-${i}` }
+    edits.remember(message, "2222@lid", { ...nativeKey, id: message.id })
+  }
+  assert.equal(edits.hasOriginal(room, "fixed-expiry"), true)
+  assert.equal(edits.remember(source, "2222@lid", nativeKey), true)
+  const newest = { ...source, id: "cache-overflow" }
+  edits.remember(newest, "2222@lid", { ...nativeKey, id: newest.id })
+  assert.equal(edits.hasOriginal(room, "fixed-expiry"), false, "only a genuinely new insertion crosses the bounded capacity")
+  edits.clear()
+  assert.equal(edits.isCurrent(source), false, "connection teardown revokes retained issued proofs too")
+})
 
 test("unsupported SQLite archive rejection preserves bytes, mode, journal and directory entries", async t => {
   const root = await mkdtemp(join(tmpdir(), "wa-obsolete-schema-")); t.after(() => rm(root, { recursive: true, force: true }))
@@ -450,6 +482,46 @@ test("the native parser binds a direct PN envelope only to its matching authenti
   assert.equal(parseDirect({ ...direct("broadcast"), key: { ...direct("broadcast").key, remoteJid: "status@broadcast" } }), undefined)
 })
 
+test("WhatsApp phone resolution serializes a fresh LID protocol query and returns only the verified LID", async t => {
+  const { root } = await profile(t, true), { sock, ev } = fakeSocket(me)
+  const phone = "15551234567", pnJid = `${phone}@s.whatsapp.net`
+  let querySeen = false
+  sock.onWhatsApp = async value => [{ jid: `${value}@s.whatsapp.net`, exists: true }]
+  sock.executeUSyncQuery = async query => {
+    querySeen = query.protocols.some(protocol => protocol.name === "lid") && query.users.length === 1 && query.users[0]?.id === pnJid
+    return { list: [{ id: pnJid, lid: "8888@lid" }], sideList: [] }
+  }
+  const driver = makeWhatsAppDriver({ stateDir: root }, { connect() {
+    setImmediate(() => ev.emit("connection.update", { connection: "open" }))
+    return sock
+  } })
+  const inventory = await Effect.runPromise(driver.discoverChats!)
+  const choice = await inventory.manualDirect!.resolve!("+" + phone)
+  assert.equal(querySeen, true, "lookup must send a phone ID through the SDK LID protocol")
+  assert.deepEqual(choice, { kind: "direct", id: "8888@lid", name: "Verified WhatsApp peer" })
+})
+
+test("WhatsApp lookup close aborts an in-flight native query and removes session listeners", async t => {
+  const { root } = await profile(t, true), { sock, ev } = fakeSocket(me)
+  const phone = "15551234567"
+  sock.onWhatsApp = async value => [{ jid: `${value}@s.whatsapp.net`, exists: true }]
+  let queryStarted!: () => void, ended = 0
+  const started = new Promise<void>(resolve => { queryStarted = resolve })
+  sock.executeUSyncQuery = async () => { queryStarted(); return new Promise(() => {}) }
+  sock.end = async () => { ended++ }
+  const driver = makeWhatsAppDriver({ stateDir: root }, { connect() {
+    setImmediate(() => ev.emit("connection.update", { connection: "open" }))
+    return sock
+  } })
+  const inventory = await Effect.runPromise(driver.discoverChats!)
+  const lookup = inventory.manualDirect!.resolve!(phone)
+  await started
+  close(ev, 408)
+  await assert.rejects(lookup, /disconnected/u)
+  assert.equal(ended, 2)
+  assert.equal(ev.listenerCount("connection.update"), 0)
+})
+
 test("WhatsApp direct selection is exact and account-bound before native history or delivery", async t => {
   const { root } = await profile(t, true)
   const { sock, ev } = fakeSocket(me)
@@ -464,12 +536,21 @@ test("WhatsApp direct selection is exact and account-bound before native history
       ev.emit("connection.update", { connection: "open" })
       ev.emit("messaging-history.set", { get messages() { return assert.fail("listing accessed the preview") }, chats: [{ id: pn, lidJid: "8888@lid", name: "Fixture peer" }], contacts: [] })
       ev.emit("chats.upsert", [{ id: "7777@lid", name: "Second" }, { id: "1111@s.whatsapp.net", lidJid: me.lid, name: "Self" }])
+      setTimeout(() => { assert.equal(ev.listenerCount("contacts.upsert"), 1); ev.emit("contacts.upsert", [
+        { id: "2222@s.whatsapp.net", lid: "3333@lid", pnJid: "2223@s.whatsapp.net", name: "Conflicting aliases" },
+        { id: "3333333@s.whatsapp.net", lid: "88888@lid", phoneNumber: "3333333", name: "Late contact" },
+        { id: "4444@s.whatsapp.net", lid: me.lid, name: "Self contact" },
+        { id: me.id, lid: "6666@lid", name: "Own PN with foreign LID" },
+        { id: "7777@s.whatsapp.net", lid: "77777@lid", pnJid: me.id, name: "Own PN metadata alias" },
+        { id: "8888@s.whatsapp.net", lid: "88888@lid", phoneNumber: me.id!.split("@")[0]!, name: "Own bare phone alias" },
+        { id: "broadcast@broadcast", lid: "5555@lid", name: "Service contact" }
+      ]) }, 30)
     })
     return sock
   } })
   const inventory = await Effect.runPromise(discovery.discoverChats!)
   assert.match(inventory.account!, /^whatsapp:/u)
-  assert.deepEqual(inventory.chats, [{ id: room, name: "Fixture group", kind: "group" }, { id: "8888@lid", name: "Fixture peer", kind: "direct" }, { id: "7777@lid", name: "Second", kind: "direct" }])
+  assert.deepEqual(inventory.chats, [{ id: room, name: "Fixture group", kind: "group" }, { id: "8888@lid", name: "Fixture peer", kind: "direct" }, { id: "7777@lid", name: "Second", kind: "direct" }, { id: "88888@lid", name: "Late contact", kind: "direct" }])
   assert.equal(inventory.manualDirect?.accepts("7777@lid"), true)
   assert.equal(inventory.manualDirect?.accepts("1111@s.whatsapp.net"), false)
   assert.equal(discoveryHistoryReads, 0)
@@ -640,6 +721,366 @@ test("an empty public mention uses the real adapter sendMessage with native quot
   const ctx = envelope.message?.extendedTextMessage?.contextInfo
   assert.equal(ctx?.stanzaId, "help"); assert.equal(ctx?.participant, pn)
   assert.equal(ctx?.quotedMessage?.extendedTextMessage?.text, "@9999 @Gokai")
+  assert.equal(ev.listenerCount("messages.upsert"), 0)
+})
+
+test("a bare configured-name alone uses local help without history or provider calls", { timeout: 5000 }, async t => {
+  const { root } = await profile(t, true), stop = new AbortController()
+  const { sock, ev } = fakeSocket(me), request = raw("bare-help", 300, "gOkAi")
+  const sent: Parameters<Socket["sendMessage"]>[] = []
+  let reads = 0, providerCalls = 0
+  sock.fetchMessageHistory = async () => { reads++; throw Error("Help must not fetch history") }
+  sock.sendMessage = async (...args) => { sent.push(args); setImmediate(() => stop.abort()) }
+  const driver = selectedGroups({ stateDir: root }, { connect() {
+    setImmediate(() => { ev.emit("connection.update", { connection:"open" }); notify(ev, [request]) })
+    return sock
+  } })
+  const bot = runBot(driver, { planIntent: () => Effect.die("help is local"), summarize: () => Effect.sync(() => {
+    providerCalls++; return { participants:[], events:[], discussions:[] }
+  }) }, {botName:"Gokai"})
+  await assert.rejects(Effect.runPromise(bot, { signal: AbortSignal.any([stop.signal, t.signal]) }))
+  assert.equal(reads, 0); assert.equal(providerCalls, 0); assert.equal(sent.length, 1)
+  const [chat, content, options] = sent[0]!
+  assert.equal(chat, room); assert.equal(options.quoted, request)
+  const envelope = generateWAMessageFromContent(chat, { extendedTextMessage: { text: content.text } }, { userJid: me.id, ...options })
+  const ctx = envelope.message?.extendedTextMessage?.contextInfo
+  assert.equal(ctx?.stanzaId, "bare-help"); assert.equal(ctx?.participant, pn)
+  assert.equal(ev.listenerCount("messages.upsert"), 0)
+})
+
+for (const own of [false, true]) test(`a serialized live WhatsApp edit of a known ${own ? "owner" : "peer"} original triggers the actual quoted host reply`, { timeout: 5000 }, async t => {
+  const { root } = await profile(t, true), stop = new AbortController()
+  const { sock, ev } = fakeSocket(me), original = raw("edit-original", 300, "We discussed this ordinary speech")
+  original.key = own ? { remoteJid: room, id: "edit-original", fromMe: true } : { ...original.key, participantAlt: "2222@lid" }
+  const ready = raw("edit-ready", 301, "Listener readiness marker")
+  const sent: Parameters<Socket["sendMessage"]>[] = []
+  let plans = 0, answers = 0
+  sock.fetchMessageHistory = async () => { throw Error("No history expected") }
+  sock.sendMessage = async (...args) => { sent.push(args); setImmediate(() => stop.abort()) }
+  const driver = selectedGroups({ stateDir: root }, { connect() {
+    setImmediate(() => { ev.emit("connection.update", { connection: "open" }); notify(ev, [original, ready]) })
+    return sock
+  } })
+  const observed: ChatDriver = { ...driver, run: (emit, tracked, addressed) => driver.run(message => {
+    emit(message)
+    if (message.id === ready.key.id) { notify(ev, [foreign]); notify(ev, [edit]) }
+  }, tracked, addressed) }
+  const bot = runBot(observed, {
+    planIntent: utterance => Effect.sync(() => { plans++; assert.equal(utterance, "selam"); return {kind:"chat",window:null,text:null} }),
+    answerGeneral: () => Effect.sync(() => { answers++; return {status:"answered" as const, answer:"Selam!" } }),
+    summarize: () => Effect.die("No summary expected")
+  }, {botName:"Gokai"})
+  const generated = await generateWAMessageContent({ text: "Gokai selam", edit: { remoteJid: room, id: original.key.id, fromMe: own } }, sdkTextGeneration)
+  const editProto = proto.Message.decode(proto.Message.encode(generated).finish()).protocolMessage!
+  const editedBody = editProto.editedMessage
+  let validBodyReads = 0
+  Object.defineProperty(editProto, "editedMessage", { get() { validBodyReads++; return editedBody } })
+  const foreignProto = proto.Message.ProtocolMessage.decode(proto.Message.ProtocolMessage.encode({
+    key: {remoteJid:room, id:original.key.id, fromMe:false, participant: own ? lid : "2222@lid"}, timestampMs:300001,
+    type:proto.Message.ProtocolMessage.Type.MESSAGE_EDIT
+  }).finish())
+  let foreignBodyReads = 0
+  Object.defineProperty(foreignProto, "editedMessage", {get() { foreignBodyReads++; throw Error("foreign edit body read") }})
+  const foreign: WAMessage = {key:{remoteJid:room, participant:"3333@lid", id:"foreign-edit", fromMe:false},
+    messageTimestamp:300, message:{protocolMessage:foreignProto}}
+  const edit: WAMessage = { key: own ? { remoteJid: room, id: "native-edit", fromMe: true } : {remoteJid:room, participant:"2222@lid", id:"native-edit", fromMe:false},
+    messageTimestamp: 300, message: {protocolMessage: editProto} }
+  await assert.rejects(Effect.runPromise(bot, {signal:AbortSignal.any([stop.signal, t.signal])}))
+  assert.deepEqual({plans, answers, sends:sent.length, foreignBodyReads, validBodyReads}, {plans:1, answers:1, sends:1, foreignBodyReads:0, validBodyReads:1})
+  const [chat, content, options] = sent[0]!
+  assert.equal(chat, room); assert.equal(content.text, "🤖 Selam!"); assert.equal(options.quoted.key.id, original.key.id)
+  const envelope = generateWAMessageFromContent(chat, {extendedTextMessage:{text:content.text}}, {userJid:me.id, ...options})
+  const context = envelope.message?.extendedTextMessage?.contextInfo
+  assert.equal(context?.stanzaId, original.key.id); assert.equal(context?.participant, own ? "1111@s.whatsapp.net" : pn)
+  assert.equal(context?.quotedMessage?.extendedTextMessage?.text, "Gokai selam", "the native quote preview reflects the SDK-generated edited source")
+  assert.equal(options.quoted.message?.extendedTextMessage?.text, "Gokai selam")
+  const filename = join(root, "whatsapp-account-default", `history-${createHash("sha256").update(lid).digest("hex")}.sqlite`)
+  const db = new DatabaseSync(filename)
+  try { assert.equal(db.prepare("SELECT body FROM messages WHERE chat=? AND id=?").get(room, original.key.id!)?.body, own ? undefined : "") }
+  finally { db.close() }
+  assert.equal(ev.listenerCount("messages.upsert"), 0)
+})
+
+test("superseded direct receipts cannot promote or dispatch, while an already-dispatched native send settles", { timeout: 5000 }, async t => {
+  const { root } = await profile(t, true), stop = new AbortController()
+  const { sock, ev } = fakeSocket(me), peer = "8888@lid"
+  const account = "whatsapp:" + createHash("sha256").update(`namespace\0${lid}`).digest("hex")
+  const direct = (id: string, text: string): WAMessage => ({
+    key: { remoteJid: pn, remoteJidAlt: peer, id, fromMe: false }, pushName: "Direct peer", messageTimestamp: 300, message: { conversation: text }
+  })
+  const originals = [direct("dm-stale", "private original"), direct("dm-inflight", "in-flight original"), direct("dm-promoted", "unchanged original")]
+  const driver = makeWhatsAppDriver({ stateDir: root }, { connect() {
+    setImmediate(() => { ev.emit("connection.update", { connection: "open" }); notify(ev, originals) })
+    return sock
+  } }, { account, chats: [{ kind: "direct", id: peer }] })
+  const emitted: ChatMessage[] = []
+  let first!: () => void
+  const admitted = new Promise<void>(resolve => { first = resolve })
+  const running = Effect.runPromise(driver.run(message => { emitted.push(message); if (emitted.length === originals.length) first() }, undefined, () => false), { signal: AbortSignal.any([stop.signal, t.signal]) })
+  const settled = running.catch(() => {})
+  t.after(async () => { stop.abort(); await settled })
+  sock.sendMessage = async () => { entered(); await blocked; completedSends++ }
+  let entered!: () => void, release!: () => void, completedSends = 0
+  const sending = new Promise<void>(resolve => { entered = resolve }), blocked = new Promise<void>(resolve => { release = resolve })
+  try {
+    await admitted
+    const old = emitted.find(message => message.id === "dm-stale")!
+    const promoted = emitted.find(message => message.id === "dm-promoted")!
+    await Effect.runPromise(driver.recordDirectOriginal!(promoted))
+    await Effect.runPromise(driver.recordDirectOriginal!(promoted)) // Confirmation remains idempotent.
+    const edit = async (id: string, text: string) => {
+      const generated = await generateWAMessageContent({ text, edit: { remoteJid: peer, id, fromMe: false } }, sdkTextGeneration)
+      const protocolMessage = proto.Message.decode(proto.Message.encode(generated).finish())
+      notify(ev, [{ key: { remoteJid: peer, id: `edit-${id}`, fromMe: false }, messageTimestamp: 300, message: protocolMessage }])
+    }
+    await edit("dm-stale", "revised private content")
+    await assert.rejects(Effect.runPromise(driver.recordDirectOriginal!(old)), /expired/)
+    await assert.rejects(Effect.runPromise(driver.reply(old, "must not send")), /unavailable/)
+    const filename = join(root, "whatsapp-account-default", `history-${createHash("sha256").update(lid).digest("hex")}.sqlite`)
+    const db = new DatabaseSync(filename)
+    try {
+      const row = db.prepare("SELECT body,speaker_key FROM messages WHERE chat=? AND id=?").get(peer, "dm-stale")
+      assert.deepEqual(row && { body: row.body, speaker_key: row.speaker_key }, { body: "", speaker_key: null })
+      const stored = db.prepare("SELECT body,speaker_key FROM messages WHERE chat=? AND id=?").get(peer, promoted.id)!
+      assert.deepEqual({ body: stored.body, speakerKey: stored.speaker_key }, { body: promoted.text, speakerKey: promoted.speakerKey },
+        "provisional confirmation preserves the same author key used by live and archived messages")
+    } finally { db.close() }
+    assert.equal(completedSends, 0)
+    let historyAnchor: WAMessageKey | undefined, historyCalls = 0
+    sock.fetchMessageHistory = async (_count, key) => { historyCalls++; historyAnchor = key; sync(ev, [], "history-page"); return "history-page" }
+    await Effect.runPromise(driver.history(old, { limit: 2, since: 0 }))
+    assert.equal(historyCalls, 1)
+    assert.equal(historyAnchor?.id, old.id, "editing a source preserves its original frozen native history anchor")
+
+    const inFlight = emitted.find(message => message.id === "dm-inflight")!
+    const send = Effect.runPromise(driver.reply(inFlight, "already dispatched"))
+    const sent = send.catch(() => {})
+    t.after(async () => { release(); await sent })
+    await sending
+    await edit("dm-inflight", "edited while send was pending")
+    release()
+    await send
+    assert.equal(completedSends, 1, "an edit after SDK dispatch does not revoke the in-flight acknowledgement")
+    const later = { ...direct("dm-later", "later history anchor"), messageTimestamp: 301 }
+    notify(ev, [later])
+    const anchor = emitted.find(message => message.id === "dm-later")!
+    const beforeReplay = await Effect.runPromise(driver.history(anchor, { limit: 2, since: 0 }))
+    assert.deepEqual(beforeReplay.messages.map(message => message.id), [promoted.id])
+    sync(ev, [originals[0]!])
+    const afterReplay = await Effect.runPromise(driver.history(anchor, { limit: 2, since: 0 }))
+    assert.deepEqual(afterReplay.messages.map(message => [message.id, message.text, message.speakerKey]), [[promoted.id, promoted.text, promoted.speakerKey]])
+    const revised = emitted.find(message => message.id === old.id && message.revision)!
+    let mutatedSends = 0
+    sock.sendMessage = async (_chat, _content, options) => {
+      mutatedSends++
+      options.quoted.message!.extendedTextMessage!.text = "changed after request authentication"
+    }
+    await assert.rejects(Effect.runPromise(driver.reply(revised, "revision reply")), /unavailable/)
+    assert.equal(mutatedSends, 1, "a changed native quote fails post-send validation without retrying")
+    assert.equal(revised.text, "revised private content", "the issued normalized request stays immutable")
+  } finally {
+    release(); stop.abort(); await running.catch(() => {})
+  }
+})
+
+test("owner original replay and equal edit cannot reset live edit version, cutoff, parent, or sequence", { timeout: 5000 }, async t => {
+  const { root } = await profile(t, true), stop = new AbortController()
+  const { sock, ev } = fakeSocket(me), revisions: ChatMessage[] = []
+  const owner: WAMessage = { key: { remoteJid: room, id: "owner-original", fromMe: true }, messageTimestamp: 300,
+    message: { extendedTextMessage: { text: "ordinary owner source", contextInfo: { stanzaId: "frozen-parent", remoteJid: room } } } }
+  const unrelated = raw("sequence-bump", 301, "another archived message")
+  let originalReady!: () => void, preopenBodyReads = 0
+  const ready = new Promise<void>(resolve => { originalReady = resolve })
+  const preopenProtocol = proto.Message.ProtocolMessage.decode(proto.Message.ProtocolMessage.encode({
+    key: { remoteJid: room, id: owner.key.id, fromMe: true }, editedMessage: { conversation: "pre-open payload" },
+    timestampMs: Date.now(), type: proto.Message.ProtocolMessage.Type.MESSAGE_EDIT
+  }).finish())
+  Object.defineProperty(preopenProtocol, "editedMessage", { get() { preopenBodyReads++; throw new Error("pre-open edit body read") } })
+  const preopenEdit: WAMessage = { key: { remoteJid: room, id: "preopen-edit", fromMe: true }, messageTimestamp: 300, message: { protocolMessage: preopenProtocol } }
+  const driver = selectedGroups({ stateDir: root }, { connect() {
+    setImmediate(() => { notify(ev, [preopenEdit]); setImmediate(() => { ev.emit("connection.update", { connection: "open" }); notify(ev, [owner, unrelated]) }) })
+    return sock
+  } })
+  const run = Effect.runPromise(driver.run(message => { if (message.id === unrelated.key.id) originalReady(); if (message.revision) revisions.push(message) }), { signal: AbortSignal.any([stop.signal, t.signal]) })
+  const settled = run.catch(() => {})
+  t.after(async () => { stop.abort(); await settled })
+  try {
+    await ready
+    notify(ev, [preopenEdit])
+    assert.equal(preopenBodyReads, 0, "pre-open edit and its replay are rejected before body access")
+    const generateEdit = async (text: string) => {
+      const content = await generateWAMessageContent({ text, edit: { remoteJid: room, id: owner.key.id, fromMe: true } }, sdkTextGeneration)
+      return proto.Message.decode(proto.Message.encode(content).finish()).protocolMessage!
+    }
+    const firstProtocol = await generateEdit("first owner edit")
+    const firstStamp = Number(firstProtocol.timestampMs)
+    notify(ev, [{ key: { remoteJid: room, id: "owner-edit-1", fromMe: true }, messageTimestamp: 300, message: { protocolMessage: firstProtocol } }])
+    assert.equal(revisions.length, 1)
+    const first = revisions[0]!
+    assert.equal(first.timestamp, Number(owner.messageTimestamp) * 1000)
+    assert.equal(first.replyToId, "frozen-parent")
+    const secondRow = raw("sequence-bump-2", 302, "another message after revision")
+    notify(ev, [secondRow])
+    notify(ev, [owner])
+    let duplicateBodyReads = 0
+    Object.defineProperty(firstProtocol, "editedMessage", { get() { duplicateBodyReads++; throw new Error("duplicate edit body read") } })
+    notify(ev, [{ key: { remoteJid: room, id: "owner-edit-equal", fromMe: true }, messageTimestamp: 300, message: { protocolMessage: firstProtocol } }])
+    const foreign = await generateEdit("foreign actor must not read")
+    Object.defineProperty(foreign, "editedMessage", { get() { duplicateBodyReads++; throw new Error("foreign body read") } })
+    notify(ev, [{ key: { remoteJid: room, participant: "3333@lid", id: "foreign-owner-edit", fromMe: true }, messageTimestamp: 300, message: { protocolMessage: foreign } }])
+    const outOfOrder = await generateEdit("old edit must not read")
+    outOfOrder.timestampMs = firstStamp - 1
+    Object.defineProperty(outOfOrder, "editedMessage", { get() { duplicateBodyReads++; throw new Error("out-of-order body read") } })
+    notify(ev, [{ key: { remoteJid: room, id: "owner-edit-old", fromMe: true }, messageTimestamp: 300, message: { protocolMessage: outOfOrder } }])
+    const unknown = await generateWAMessageContent({ text: "unknown", edit: { remoteJid: room, id: "unknown-source", fromMe: true } }, sdkTextGeneration)
+    const unknownProtocol = proto.Message.decode(proto.Message.encode(unknown).finish()).protocolMessage!
+    Object.defineProperty(unknownProtocol, "editedMessage", { get() { duplicateBodyReads++; throw new Error("unknown body read") } })
+    notify(ev, [{ key: { remoteJid: room, id: "unknown-edit", fromMe: true }, messageTimestamp: 300, message: { protocolMessage: unknownProtocol } }])
+    const canaryEdit = async (target: string, id: string, editedAt: number, chat = room, participant?: string, fromMe = true) => {
+      const content = await generateWAMessageContent({ text: "hostile", edit: { remoteJid: room, id: target, fromMe: true } }, sdkTextGeneration)
+      const pm = proto.Message.decode(proto.Message.encode(content).finish()).protocolMessage!
+      pm.timestampMs = editedAt
+      Object.defineProperty(pm, "editedMessage", { get() { duplicateBodyReads++; throw new Error("untrusted body read") } })
+      notify(ev, [{ key: { remoteJid: chat, ...(participant ? { participant } : {}), id, fromMe }, messageTimestamp: 300, message: { protocolMessage: pm } }])
+    }
+    await canaryEdit(owner.key.id!, "malformed-edit", 0)
+    await canaryEdit(owner.key.id!, "out-of-UTC-range", 9_000_000_000_000_000)
+    await canaryEdit(owner.key.id!, "alias-conflict", Date.now(), room, "3333@lid")
+    await canaryEdit(owner.key.id!, "bot-echo", Date.now(), room, lid, false)
+    await canaryEdit(owner.key.id!, "unselected-edit", Date.now(), "654321@g.us")
+    await canaryEdit(owner.key.id!, "service-edit", Date.now(), "status@broadcast")
+    const historicalContent = await generateWAMessageContent({ text: "historical", edit: { remoteJid: room, id: owner.key.id, fromMe: true } }, sdkTextGeneration)
+    const historicalProtocol = proto.Message.decode(proto.Message.encode(historicalContent).finish()).protocolMessage!
+    Object.defineProperty(historicalProtocol, "editedMessage", { get() { duplicateBodyReads++; throw new Error("historical body read") } })
+    sync(ev, [{ key: { remoteJid: room, id: "historical-edit", fromMe: true }, messageTimestamp: 300, message: { protocolMessage: historicalProtocol } }])
+    assert.equal(duplicateBodyReads, 0)
+    assert.equal(revisions.length, 1)
+    const newer = await generateEdit("newer valid owner edit")
+    newer.timestampMs = Math.max(Date.now(), firstStamp + 1)
+    notify(ev, [{ key: { remoteJid: room, id: "owner-edit-2", fromMe: true }, messageTimestamp: 300, message: { protocolMessage: newer } }])
+    assert.equal(revisions.length, 2)
+    assert.equal(revisions[1]!.sequence, first.sequence, "duplicate original did not resnapshot the newer archive sequence")
+    assert.equal(revisions[1]!.timestamp, first.timestamp)
+    assert.equal(revisions[1]!.replyToId, first.replyToId)
+  } finally { stop.abort(); await run.catch(() => {}) }
+})
+
+test("disconnect/relink revokes old native edit receipts and cannot reactivate a prior source", { timeout: 5000 }, async t => {
+  const { root } = await profile(t, true), stop = new AbortController()
+  const sockets: ReturnType<typeof fakeSocket>[] = []
+  let firstRequest!: (message: ChatMessage) => void, secondReady!: () => void, healthy!: (message: ChatMessage) => void
+  const first = new Promise<ChatMessage>(resolve => { firstRequest = resolve })
+  const reopened = new Promise<void>(resolve => { secondReady = resolve })
+  const healthyEvent = new Promise<ChatMessage>(resolve => { healthy = resolve })
+  let sends = 0, bodyReads = 0
+  const driver = selectedGroups({ stateDir: root }, { retryMs: 1, connect() {
+    const socket = fakeSocket(me); sockets.push(socket)
+    if (sockets.length === 1) setImmediate(() => {
+      socket.ev.emit("connection.update", { connection: "open" })
+      const message = { ...mention("relink-source", 300, "@Gokai summarize"), key: { remoteJid: room, id: "relink-source", fromMe: true } }
+      notify(socket.ev, [message])
+    })
+    else setImmediate(() => { socket.ev.emit("connection.update", { connection: "open" }); secondReady() })
+    socket.sock.sendMessage = async () => { sends++ }
+    return socket.sock
+  } })
+  const running = Effect.runPromise(driver.run(message => {
+    if (message.id === "relink-source") firstRequest(message)
+    if (message.id === "after-relink") healthy(message)
+  }, undefined, text => text.includes("@Gokai")), { signal: AbortSignal.any([stop.signal, t.signal]) })
+  const settled = running.catch(() => {})
+  t.after(async () => { stop.abort(); await settled })
+  try {
+    const old = await first
+    close(sockets[0]!.ev, DisconnectReason.connectionClosed)
+    await reopened
+    await assert.rejects(Effect.runPromise(driver.reply(old, "stale after relink")), /unavailable/)
+    const protocolMessage = proto.Message.ProtocolMessage.decode(proto.Message.ProtocolMessage.encode({
+      key: { remoteJid: room, id: old.id, fromMe: true }, editedMessage: { conversation: "old source replay" },
+      timestampMs: Date.now(), type: proto.Message.ProtocolMessage.Type.MESSAGE_EDIT
+    }).finish())
+    Object.defineProperty(protocolMessage, "editedMessage", { get() { bodyReads++; throw new Error("post-relink stale body read") } })
+    notify(sockets[1]!.ev, [{ key: { remoteJid: room, id: "old-edit-after-relink", fromMe: true }, messageTimestamp: 300, message: { protocolMessage } }])
+    notify(sockets[1]!.ev, [raw("after-relink", 301, "healthy listener")])
+    const message = await healthyEvent
+    assert.equal(message.id, "after-relink")
+    assert.equal(bodyReads, 0)
+    assert.equal(sends, 0)
+  } finally { stop.abort(); await running.catch(() => {}) }
+})
+
+for (const kind of ["blank", "unsupported", "view-once", "ephemeral", "native-flag"] as const) for (const phase of ["plan", "answer"] as const) {
+  test(`a native ${kind} edit cancels active ${phase} without protected content reads or sending`, { timeout: 5000 }, async t => {
+    const { root } = await profile(t, true), stop = new AbortController()
+    const { sock, ev } = fakeSocket(me), id = `cancel-${kind}-${phase}`
+    const request: WAMessage = { ...mention(id, 300, "@Gokai prepare something"), key: { remoteJid: room, id, fromMe: true } }
+    let modelStarted!: () => void, interrupted!: () => void, protectedReads = 0, sends = 0, cancellations = 0, revisions = 0
+    const started = new Promise<void>(resolve => { modelStarted = resolve }), cancelled = new Promise<void>(resolve => { interrupted = resolve })
+    const stalled = () => { modelStarted(); return Effect.never.pipe(Effect.onInterrupt(() => Effect.sync(() => { cancellations++; interrupted() }))) }
+    sock.sendMessage = async () => { sends++ }
+    const driver = selectedGroups({ stateDir: root }, { connect() {
+      setImmediate(() => { ev.emit("connection.update", { connection: "open" }); notify(ev, [request]) })
+      return sock
+    } })
+    const observed: ChatDriver = { ...driver, run: (emit, tracked, addressed) => driver.run(message => {
+      if (message.revision) revisions++
+      emit(message)
+    }, tracked, addressed) }
+    const bot = runBot(observed, {
+      planIntent: () => phase === "plan" ? stalled() : Effect.succeed({ kind: "chat", window: null, text: null }),
+      answerGeneral: () => stalled(), summarize: () => Effect.die("cancelled generation must not summarize")
+    }, { botName: "Gokai" })
+    const running = Effect.runPromise(bot, { signal: AbortSignal.any([stop.signal, t.signal]) })
+    const settled = running.catch(() => {})
+    t.after(async () => { stop.abort(); await settled })
+    await started
+    const generated = await generateWAMessageContent({ text: "placeholder", edit: { remoteJid: room, id, fromMe: true } }, sdkTextGeneration)
+    generated.protocolMessage!.editedMessage = kind === "blank" ? { conversation: "   " } :
+      kind === "unsupported" ? { stickerMessage: {} } : kind === "view-once"
+        ? { viewOnceMessageV2: { message: { conversation: "protected" } } }
+        : { ephemeralMessage: { message: { conversation: "protected" } } }
+    const protocolMessage = proto.Message.decode(proto.Message.encode(generated).finish()).protocolMessage!
+    if (kind === "native-flag") Object.defineProperty(protocolMessage, "editedMessage", {
+      get() { protectedReads++; throw new Error("native view-once body opened") }
+    })
+    if (kind === "view-once" || kind === "ephemeral") {
+      Object.defineProperty(protocolMessage.editedMessage!, kind === "view-once" ? "viewOnceMessageV2" : "ephemeralMessage", {
+        get() { protectedReads++; throw new Error("protected content container read") }
+      })
+    }
+    notify(ev, [{ key: { remoteJid: room, id: `edit-${id}`, fromMe: true, isViewOnce: kind === "native-flag" }, messageTimestamp: 300, message: { protocolMessage } }])
+    await cancelled
+    assert.deepEqual({ protectedReads, revisions, cancellations, sends }, { protectedReads: 0, revisions: 1, cancellations: 1, sends: 0 })
+    const filename = join(root, "whatsapp-account-default", `history-${createHash("sha256").update(lid).digest("hex")}.sqlite`)
+    const db = new DatabaseSync(filename)
+    try { assert.equal(db.prepare("SELECT body FROM messages WHERE chat=? AND id=?").get(room, id)?.body, "") }
+    finally { db.close() }
+  })
+}
+
+test("a bare configured-name greeting reaches the standalone answer and actual quoted WhatsApp reply", { timeout: 5000 }, async t => {
+  const { root } = await profile(t, true), stop = new AbortController()
+  const { sock, ev } = fakeSocket(me), request = raw("bare-chat", 300, "gOkAi selam")
+  const sent: Parameters<Socket["sendMessage"]>[] = []
+  let reads = 0, plans = 0, answers = 0
+  sock.fetchMessageHistory = async () => { reads++; throw Error("Standalone chat must not fetch history") }
+  sock.sendMessage = async (...args) => { sent.push(args); setImmediate(() => stop.abort()) }
+  const driver = selectedGroups({ stateDir: root }, { connect() {
+    setImmediate(() => { ev.emit("connection.update", { connection:"open" }); notify(ev, [request]) })
+    return sock
+  } })
+  const bot = runBot(driver, {
+    planIntent: utterance => Effect.sync(() => { plans++; assert.equal(utterance, "selam"); return {kind:"chat",window:null,text:null} }),
+    answerGeneral: utterance => Effect.sync(() => { answers++; assert.equal(utterance, "selam"); return {status:"answered" as const,answer:"Selam!" } }),
+    summarize: () => Effect.die("Standalone chat must not summarize")
+  }, {botName:"Gokai"})
+  await assert.rejects(Effect.runPromise(bot, { signal: AbortSignal.any([stop.signal, t.signal]) }))
+  assert.deepEqual({reads, plans, answers, sent:sent.length}, {reads:0, plans:1, answers:1, sent:1})
+  const [chat, content, options] = sent[0]!
+  assert.equal(chat, room); assert.equal(content.text, "🤖 Selam!"); assert.equal(options.quoted, request)
+  const envelope = generateWAMessageFromContent(chat, { extendedTextMessage: { text: content.text } }, { userJid: me.id, ...options })
+  const ctx = envelope.message?.extendedTextMessage?.contextInfo
+  assert.equal(ctx?.stanzaId, "bare-chat"); assert.equal(ctx?.participant, pn)
   assert.equal(ev.listenerCount("messages.upsert"), 0)
 })
 
@@ -1109,12 +1550,26 @@ test("invalid native history queries are rejected before SQLite or remote reads"
   assert.deepEqual({ sqlite, remote }, { sqlite: 0, remote: 0 })
 })
 
+test("live edit invalidation tombstones the original before SQLite count/LIMIT and blocks replay restoration", async t => {
+  const {root} = await profile(t), store = new HistoryStore(root, me.lid)
+  t.after(() => store.close())
+  const original = {...cmdForHistory(), id:"edited-row", timestamp:100, text:"old searchable body", speakerKey:"author"}
+  store.remember(original)
+  const sequence = store.nextSequence()
+  store.invalidateOriginal({...original, sequence:sequence - 1})
+  assert.equal(store.count({...cmdForHistory(), timestamp:200}, {limit:1}), 0)
+  assert.deepEqual(store.select({...cmdForHistory(), timestamp:200}, {limit:1}), [])
+  assert.equal(store.remember(original), undefined, "an old sync/backfill duplicate cannot resurrect the tombstone")
+  assert.equal(store.count({...cmdForHistory(), timestamp:200}, {limit:1}), 0)
+})
+
 test("configured name interactions are excluded by SQLite before count and LIMIT", async t => {
   const { root } = await profile(t), store = new HistoryStore(root, me.lid, text => addressedText("Gokai", text) !== undefined)
   t.after(() => store.close())
-  const original = parseLive(raw("original", 100, "Gokai, do archive this ordinary speech"))!
+  const original = parseLive(raw("original", 100, "We discussed this ordinary speech"))!
+  const barePing = parseLive(raw("bare-ping", 150, "Gokai, do not archive"))!
   const ping = parseLive(raw("ping", 200, "@Gokai do not archive"))!
-  store.remember(original); store.remember(ping)
+  store.remember(original); store.remember(barePing); store.remember(ping)
   const request = parseLive(raw("request", 300, "request"))!
   assert.equal(store.count(request, { limit: 1 }), 1)
   assert.deepEqual(store.select(request, { limit: 1 }).map(row => row.id), ["original"])

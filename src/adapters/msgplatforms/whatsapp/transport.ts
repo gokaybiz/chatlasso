@@ -1,5 +1,5 @@
 import makeWASocket, {
-  DEFAULT_CONNECTION_CONFIG, type AuthenticationState, type BaileysEventEmitter, type Contact, type WAMessage,
+  DEFAULT_CONNECTION_CONFIG, proto, USyncQuery, type AuthenticationState, type BaileysEventEmitter, type Contact, type WAMessage,
   type WASocket
 } from "@whiskeysockets/baileys"
 
@@ -8,10 +8,13 @@ export interface Socket {
   readonly ev: Pick<BaileysEventEmitter, "on" | "off">
   readonly user?: Contact
   groupFetchAllParticipating(): Promise<Record<string, { id: string; subject: string }>>
+  onWhatsApp?(phone: string): ReturnType<WASocket["onWhatsApp"]>
+  executeUSyncQuery?(query: USyncQuery): ReturnType<WASocket["executeUSyncQuery"]>
   readonly fetchMessageHistory: WASocket["fetchMessageHistory"]
   readonly requestPairingCode: WASocket["requestPairingCode"]
   /** Resolves only after Baileys returns the matching outgoing native message. */
   sendMessage(chat: string, content: { text: string; linkPreview: null }, options: { quoted: WAMessage; messageId: string }): Promise<void>
+  editMessage?(chat: string, message: proto.IMessage, options: { messageId: string }): Promise<void>
   end(reason: Error | undefined): Promise<void>
 }
 export function checkedTextSender(send: WASocket["sendMessage"]): Socket["sendMessage"] {
@@ -21,12 +24,25 @@ export function checkedTextSender(send: WASocket["sendMessage"]): Socket["sendMe
       throw new Error("WhatsApp did not confirm the outgoing message.")
   }
 }
+export function checkedEditSender(relay: WASocket["relayMessage"]): NonNullable<Socket["editMessage"]> {
+  return async (chat, message, options) => {
+    const edit = message.protocolMessage
+    const key = edit?.key
+    if (edit?.type !== proto.Message.ProtocolMessage.Type.MESSAGE_EDIT || !key?.fromMe || key.remoteJid !== chat ||
+        typeof key.id !== "string" || !key.id || key.id === options.messageId)
+      throw new Error("WhatsApp edit target is invalid.")
+    const acknowledged = await relay(chat, message, { messageId: options.messageId, additionalAttributes: { edit: "1" } })
+    if (acknowledged !== options.messageId) throw new Error("WhatsApp did not confirm the edit protocol message.")
+  }
+}
 export function connect(auth: AuthenticationState, listenOnly = false): Socket {
   const logger = DEFAULT_CONNECTION_CONFIG.logger.child({})
   logger.level = "silent"
   const socket = makeWASocket({ auth, logger, markOnlineOnConnect: false,
     ...(listenOnly ? { syncFullHistory: false, shouldSyncHistoryMessage: () => false } : {}) })
   return { get user() { return socket.user }, ev: socket.ev, end: socket.end,
-    groupFetchAllParticipating: socket.groupFetchAllParticipating, fetchMessageHistory: socket.fetchMessageHistory,
-    requestPairingCode: socket.requestPairingCode, sendMessage: checkedTextSender(socket.sendMessage) }
+    groupFetchAllParticipating: socket.groupFetchAllParticipating, onWhatsApp: socket.onWhatsApp,
+    executeUSyncQuery: socket.executeUSyncQuery, fetchMessageHistory: socket.fetchMessageHistory,
+    requestPairingCode: socket.requestPairingCode, sendMessage: checkedTextSender(socket.sendMessage),
+    editMessage: checkedEditSender(socket.relayMessage) }
 }

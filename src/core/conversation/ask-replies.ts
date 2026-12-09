@@ -1,28 +1,46 @@
 import { Effect, Exit } from "effect"
-import type { ChatDriver } from "../ports/capabilities.js"
+import type { ChatDriver, ReplyReceipt } from "../ports/capabilities.js"
 import type { ChatMessage } from "../message.js"
 import type { MessageWindow } from "./windows.js"
-import type { StoredTurn } from "./dialogue.js"
 import type { ActivitySnapshot } from "../evidence/activity-reference.js"
+import type { StoredTurn } from "./dialogue.js"
 import type { SummarySlot } from "../summary/scope.js"
+import type { QuotedSubject } from "../interaction/quoted-task.js"
 
+export interface QuotedContext { readonly request: ChatMessage; readonly source: ChatMessage; readonly subject: QuotedSubject }
 export type AskOrigin =
-  | { readonly kind: "grounded"; readonly root: ChatMessage; readonly question: string; readonly window: MessageWindow; readonly language: string; readonly turns: readonly StoredTurn[]; readonly activity?: ActivitySnapshot }
-  | { readonly kind: "standalone"; readonly language: string; readonly turns: readonly StoredTurn[] }
+  | { readonly kind: "grounded"; readonly root: ChatMessage; readonly question: string; readonly window: MessageWindow; readonly language: string; readonly turns: readonly StoredTurn[]; readonly activity?: ActivitySnapshot; readonly quoted?: QuotedContext }
+  | { readonly kind: "standalone"; readonly language: string; readonly turns: readonly StoredTurn[]; readonly quoted?: QuotedContext }
 type SummaryPrompt = { readonly kind: "summary-scope"; readonly root: ChatMessage; readonly slot: SummarySlot; readonly language: string }
-interface Receipt { readonly key: string; readonly expires: number; state: "reserved" | "delivered" | "consumed" }
+interface Receipt {
+  readonly key: string
+  readonly source: string
+  readonly expires: number
+  state: "reserved" | "delivered" | "consumed"
+  consumedBySource?: string
+}
+interface Response {
+  readonly expires: number
+  busy: boolean
+  receipt?: ReplyReceipt
+  target?: ReplyTarget
+  lastId?: string
+}
 export type ReplyTarget = (AskOrigin | SummaryPrompt) & Receipt
 const keyOf = (chat: string, thread: string, id: string) => JSON.stringify([chat, thread, id])
+const sourceOf = (m: ChatMessage) => JSON.stringify([m.chatId, m.threadId, m.id, m.isDirect, m.speakerKey ?? null])
+const RETENTION_MS = 30 * 60_000
 
-/** A quote is a continuation only if this run actually sent the addressed reply in that room/thread. */
+/** Only native IDs reserved by this run can become confirmed continuation targets. */
 export class AskReplies {
   private readonly targets = new Map<string, ReplyTarget>()
+  private readonly responses = new Map<string, Response>()
   private live(chat: string, thread: string, id: string) {
     const key = keyOf(chat, thread, id), target = this.targets.get(key)
     if (target && target.expires <= Date.now()) { this.targets.delete(key); return }
     return target
   }
-  /** Retain consumed IDs as interaction markers for history exclusion, not as routing targets. */
+  /** Keep superseded/consumed IDs as interaction markers, never as new routing authority. */
   tracked(chat: string, thread: string, id: string) { return this.live(chat, thread, id) !== undefined }
   lookup(chat: string, thread: string, id: string) {
     const target = this.live(chat, thread, id)
@@ -31,27 +49,82 @@ export class AskReplies {
   confirmed(target: ReplyTarget) {
     return target.state === "delivered" && target.expires > Date.now() && this.targets.get(target.key) === target
   }
-  consumeScope(target: SummaryPrompt & Receipt) {
+  confirmedForSource(target: ReplyTarget, message: ChatMessage) {
+    return this.confirmed(target) || (target.kind === "summary-scope" && target.state === "consumed" && target.expires > Date.now() &&
+      this.targets.get(target.key) === target && target.consumedBySource === sourceOf(message))
+  }
+  supersedeSource(message: ChatMessage) {
+    const response = this.responses.get(sourceOf(message))
+    if (response?.target) response.target.state = "consumed"
+  }
+  consumeScope(target: SummaryPrompt & Receipt, message: ChatMessage) {
     if (!this.confirmed(target)) return false
-    // Keep an inert ID until eviction: late answers to the prompt are still bot interactions, not evidence.
     target.state = "consumed"
+    target.consumedBySource = sourceOf(message)
     return true
   }
-  send(driver: ChatDriver, message: ChatMessage, text: string, origin?: AskOrigin | SummaryPrompt) {
-    if (!origin) return driver.reply(message, text)
-    let target: ReplyTarget | undefined, open = true
-    return driver.reply(message, text, id => {
-      if (!open || target || typeof id !== "string" || !id.trim() || id.length > 256 || id === message.id) return
-      const key = keyOf(message.chatId, message.threadId, id)
-      if (this.targets.has(key)) return
-      target = { ...origin, key, expires: Date.now() + 30 * 60_000, state: "reserved" }
-      this.targets.set(key, target)
-      if (this.targets.size > 128) this.targets.delete(this.targets.keys().next().value!)
-    }).pipe(Effect.onExit(exit => Effect.sync(() => {
-      open = false
-      if (!target) return
-      if (Exit.isSuccess(exit)) target.state = "delivered"
-      else if (this.targets.get(target.key) === target) this.targets.delete(target.key)
-    })))
+  private trimTargets() {
+    const active = (target: ReplyTarget) => {
+      const response = this.responses.get(target.source)
+      return response?.busy === true && response.target === target
+    }
+    let completed = [...this.targets.values()].filter(target => !active(target)).length
+    for (const [key, target] of this.targets) {
+      if (completed <= 128) break
+      if (!active(target)) { this.targets.delete(key); completed-- }
+    }
+  }
+  private trimResponses() {
+    let completed = [...this.responses.values()].filter(response => !response.busy).length
+    for (const [source, response] of this.responses) {
+      if (completed <= 128) break
+      if (!response.busy) { this.responses.delete(source); completed-- }
+    }
+  }
+  send(driver: ChatDriver, message: ChatMessage, text: string, origin?: AskOrigin | SummaryPrompt, isCurrent: () => boolean = () => true) {
+    return Effect.suspend(() => {
+      if (!isCurrent()) return Effect.void
+      const source = sourceOf(message), prior = this.responses.get(source)
+      const replacing = message.revision !== undefined && prior !== undefined
+      if (prior?.busy) return Effect.fail(new Error("A reply delivery is already active for this source"))
+      if (replacing && (prior.expires <= Date.now() || !prior.receipt || !driver.editReply)) return Effect.void
+      // A started delivery remains recorded even on failure: it might already be visible remotely.
+      const response: Response = prior ?? { expires: Date.now() + RETENTION_MS, busy: false }
+      response.busy = true
+      if (!prior) this.responses.set(source, response)
+      let target: ReplyTarget | undefined, open = true
+      const reserve = (id: string) => {
+        if (!open || typeof id !== "string" || !id.trim() || id.length > 256 || id === message.id) return
+        const key = keyOf(message.chatId, message.threadId, id), existing = this.targets.get(key)
+        if (existing && existing.source !== source) return
+        response.lastId = id
+        if (!origin) return
+        if (target?.key === key) return
+        if (target) target.state = "consumed"
+        target = { ...origin, source, key, expires: response.expires, state: "reserved" }
+        response.target = target
+        this.targets.set(key, target)
+        this.trimTargets()
+      }
+      // A quote can arrive during an update. Reserve its new context now, but confirm only on success.
+      if (replacing && response.lastId) reserve(response.lastId)
+      const delivery = Effect.suspend(() => replacing
+        ? driver.editReply!(message, text, response.receipt!, reserve)
+        : driver.reply(message, text, origin ? reserve : undefined, receipt => {
+          if (open && !response.receipt && receipt && typeof receipt === "object") response.receipt = receipt
+        }))
+      return delivery.pipe(Effect.onExit(exit => Effect.sync(() => {
+        open = false
+        response.busy = false
+        if (this.responses.get(source) === response) { this.responses.delete(source); this.responses.set(source, response) }
+        this.trimResponses()
+        if (target) {
+          target.state = Exit.isSuccess(exit) && isCurrent() ? "delivered" : "consumed"
+          if (this.targets.get(target.key) === target) { this.targets.delete(target.key); this.targets.set(target.key, target) }
+        }
+        if (!origin && response.target) response.target.state = "consumed"
+        this.trimTargets()
+      })))
+    })
   }
 }

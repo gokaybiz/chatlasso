@@ -20,6 +20,23 @@ export function nativeUsers(...values: readonly unknown[]): NativeUsers | undefi
   return users
 }
 
+export function isOwnPhone(contact: Pick<Contact, "id" | "phoneNumber"> | undefined, ...claims: readonly unknown[]) {
+  const own = new Set<string>()
+  const normalize = (value: unknown) => {
+    if (typeof value !== "string") return
+    if (value.includes("@")) return directJid(value) && !isServiceJid(value) ? jidNormalizedUser(value) : undefined
+    return /^[1-9]\d{6,14}$/u.test(value) ? `${value}@s.whatsapp.net` : undefined
+  }
+  for (const value of [contact?.id, contact?.phoneNumber]) {
+    const normalized = normalize(value)
+    if (normalized?.endsWith("@s.whatsapp.net")) own.add(normalized)
+  }
+  return claims.some(value => {
+    const normalized = normalize(value)
+    return normalized !== undefined && own.has(normalized)
+  })
+}
+
 export function verifiedContactLid(contact?: Pick<Contact, "id" | "lid"> | null) {
   if (!contact || (contact.lid != null && !stableLid(contact.lid))) return
   return nativeUsers(contact.id, contact.lid)?.lid
@@ -36,7 +53,7 @@ export function envelopeIdentity(raw: WAMessage, me: Contact) {
   if (!own || !remote || typeof key.fromMe !== "boolean") return
   const sender = nativeUsers(key.participant, raw.participant, key.participantAlt)
   if (!sender) return
-  const ownPhone = (pn: string) => [me.id, me.phoneNumber].some(id => id && jidNormalizedUser(id) === pn)
+  const ownPhone = (pn: string) => isOwnPhone(me, pn)
   if (groupJid(remote)) {
     if ((key.fromMe && sender.pn && !ownPhone(sender.pn)) || (key.remoteJidAlt != null && key.remoteJidAlt !== remote) ||
         (sender.lid && (key.fromMe ? sender.lid !== own : sender.lid === own))) return

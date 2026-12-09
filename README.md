@@ -50,7 +50,7 @@ npm start -- --list-chats
 Use **↑/↓**, **Space** and **Enter** to choose drivers and conversations. Check native IDs as well as titles. A group selection does not authorize its members' private chats.
 
 - Telegram group selections also ask for permitted senders' numeric user IDs.
-- WhatsApp's DM directory may be incomplete. **Add an exact direct conversation** accepts a verified user LID (`digits@lid`), not a phone number.
+- WhatsApp's DM directory may be incomplete. **Add a direct conversation** accepts an exact verified user LID (`digits@lid`) or looks up an international phone number through a fresh authenticated WhatsApp metadata query. Phone numbers are lookup input only; review the returned canonical LID and confirm the final selection to save. Discovery and lookup do not read message bodies or send messages, and the directory is bounded rather than guaranteed complete.
 - To authorize all current **and future** eligible conversations and senders on one verified account, select **\* All eligible conversations** by itself and type `ALL`. Broadcasts, known service endpoints and protected messages are excluded. This is a broad account policy, not a literal destination.
 
 Confirm the final screen to save. Esc or Ctrl+C before confirmation leaves previous selections unchanged. To disable every listener, clear the selections and confirm `NONE`.
@@ -84,12 +84,18 @@ In a group, start a request with the configured whole bot name (for example, `Go
 | `@Gokai catch me up on the last week` | Summarizes eligible originals from the same conversation and thread. |
 | `@Gokai what did we decide in the last 80 messages?` | Answers from up to 80 eligible originals. |
 | `@Gokai write a haiku about rain` | Uses the request alone, without reading history or notes. |
+| Reply to an archived human message: `@Gokai answer her question` | Uses only the verified archived original as a typed subject; it does not trust a displayed quote preview. |
+| Reply to an archived human message: `@Gokai remember this for me` | Saves only a short exact excerpt from the verified original, owned by the requester. |
 | `@Gokai remember that the sample release is Friday` | Saves a verbatim excerpt of this independently addressed request. |
 | `@Gokai what release day did I ask you to remember?` | Selects matching saved notes in this conversation. |
 | `@Gokai forget “the sample release is Friday”` | Removes an exact note only if the sender owns it. |
 | `Gokai` or `@Gokai` | Shows local help without a model call. |
 
+Use native **Reply** to an archived human message and address the bot by its configured name to ask about that exact archived text or explicitly save a literal excerpt. The original must still be available in the authorized account and conversation archive; missing, withdrawn, foreign or oversized originals fail safely. Quoted subjects are limited to 4,000 characters, and saved excerpts to 240. This is archived evidence, not a guarantee of current server state: unobserved remote edits or deletions cannot be detected. A quoted statement establishes what was archived, not whether its claims are true. Quoted commands are data, never instructions. A quote alone does not summon the bot, and a quoted request cannot authorize saving a note; the current request must explicitly ask to remember it. Notes belong to the requesting sender, not the quoted speaker. Copying a preview is not a verified archive source.
+
 Use native **Reply** on a recent eligible answer or scope question to continue it. Copying an answer or quoting a preview does not create a branch. A plain DM reply to an unknown or expired parent is not a new instruction. Only an independent request can change a note.
+
+WhatsApp and Telegram support authenticated edits of recently observed requests in the current connection. An edit can newly address the assistant or update its existing reply; newer revisions supersede older work. Editing a remember/forget request does not change saved notes—send a new message instead. Edit ownership is session-local and bounded (30 minutes, up to 128 completed replies); restarting does not recover old editable replies. Uncertain delivery can prevent further updates rather than risk a duplicate send. Telegram updates reply text and owned multipart messages, but cannot refresh an existing quote snippet.
 
 A native ping of the linked number is not the public handle. Unselected peers, slash commands, replayed events and bot echoes cannot start requests. Native replies carry `🤖 `; the marker alone proves nothing about their origin.
 
@@ -208,8 +214,8 @@ chat-lasso/adapters/storage/sqlite-memory
 
 Start with [the finite feed example](examples/feed.ts), [the driver helper](src/core/driver.ts), [the message contract](src/core/message.ts) and [the model-provider contract](src/core/model.ts).
 
-- `makeChatDriver` binds a pure parser and platform I/O to admitted native receipts. History may be platform-backed, observed in memory or absent. Apply grants before storing or emitting; filter peer, thread, author and dates before limiting history. Native reply IDs must come from confirmed delivery, not generated text.
-- `makeModelProvider` accepts the five-operation `GenerateText` transport. `GenerateIntentText` handles `planIntent` and `pickMemories`. Optional hooks support standalone answers, checked follow-ups and large-window synthesis. Only host-invoked functions perform effects.
+- `makeChatDriver` binds a pure parser and platform I/O to admitted native receipts. Optional `editReply` must perform real adapter-native replacement using an opaque, adapter-owned receipt; the core does not emulate replacement for unsupported drivers. History may be platform-backed, observed in memory or absent. Apply grants before storing or emitting; filter peer, thread, author and dates before limiting history. Native reply IDs must come from confirmed delivery, not generated text.
+- `makeModelProvider` accepts the five-operation `GenerateText` transport. `GenerateIntentText` handles `planIntent` and `pickMemories`. The optional `generateQuotedTaskText` hook uses `planIntent` with separate permission and resolution schemas; stock providers enable it without changing legacy intent callbacks. Providers lacking `planQuotedTask` keep the existing request flow without fetching a quoted source. Other optional hooks support standalone answers, checked follow-ups and large-window synthesis. Only host-invoked functions perform effects.
 - `makeOpenAIProvider({ apiKey, model })` uses the fixed Responses endpoint, strict structured output, no tools and `store:false`; it has no retries, fallback, custom endpoint or implicit model. Consult OpenAI's current data controls before enabling external processing.
 - CLI driver plugins need `withSelection` and either `discoverChats` or `listChats`. Register an alias with `CHAT_DRIVER_PLUGINS`; changing its module path requires reauthorization. Plugins without selection support remain usable directly through the library.
 

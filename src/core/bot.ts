@@ -1,4 +1,4 @@
-import { Cause, Clock, Effect, Fiber } from "effect"
+import { Cause, Clock, Effect, Fiber, Option, Schema } from "effect"
 import type { ChatDriver, SummaryProvider, BotOptions } from "./ports/capabilities.js"
 import type { ChatMessage } from "./message.js"
 import { routeMessage, type Route } from "./routing.js"
@@ -6,13 +6,17 @@ import { AskReplies, type ReplyTarget } from "./conversation/ask-replies.js"
 import { MAX_MESSAGES } from "./conversation/windows.js"
 import { senderHashOf, redactSenderHashes } from "./evidence/sender-privacy.js"
 import { languageCode, questionLanguage } from "./i18n/language.js"
-import { mentionText } from "./i18n/catalog.js"
+import { mentionText, replyText } from "./i18n/catalog.js"
 import { addressedAction, fillSummaryScope } from "./interaction/addressed.js"
 import { addressedText } from "./interaction/bot-name.js"
 import { readPersona } from "./interaction/persona.js"
 import { DispatchQueue } from "./runtime/dispatch-queue.js"
+import { RequestRevisions } from "./runtime/request-revisions.js"
 import { makeTaskRunner } from "./runtime/execute-task.js"
 import { ListenerRateLimit, quotaNotice, quotaSubject } from "./runtime/rate-limit.js"
+import { MAX_NOTE_CHARS } from "./ports/memory.js"
+import { parseWindow } from "./conversation/windows.js"
+import { isEligibleQuotedOriginal, QuotedAuthorizeResultSchema, QuotedResolveResultSchema, quotedSubject, sameQuotedSnapshot } from "./interaction/quoted-task.js"
 import type { SummaryDecision } from "./summary/scope.js"
 
 export type { TopicInput, TopicReport } from "./evidence/activity-topics.js"
@@ -25,15 +29,17 @@ export type { LinkReader } from "./ports/link-reader.js"
 export type { WindowReasoner, WindowScope, WindowFrame, WindowPacket, WindowDraft, WindowRoute } from "./evidence/window-reasoning.js"
 export type { LanguageContext, ReplyLanguage } from "./i18n/language.js"
 export type { IntentPlan } from "./interaction/intent.js"
+export type { QuotedSubject, QuotedAuthorizeInput, QuotedAuthorizeResult, QuotedResolveInput, QuotedResolveResult } from "./interaction/quoted-task.js"
 export type { SummarySlot } from "./summary/scope.js"
 export type { MemoryIdentity, MemoryQuery, MemoryScope, MemoryStore } from "./ports/memory.js"
 export type { SummaryReport } from "./summary/render.js"
 export { AnswerReviewSchema, AnswerSchema, GeneralAnswerSchema, type AnswerReviewDecision, type Answer, type AnswerInput, type AnswerVerification, type DialogueContext, type DialogueTurn, type EvidenceSelection, type ExampleAnswerInput, type ExampleScope, type FollowUpInput, type FollowUpPlan, type FollowUpVerification, type GeneralAnswer } from "./evidence/questions.js"
 export { MAX_MESSAGES } from "./conversation/windows.js"
-export type { ChatDriver, HistoryPage, HistoryQuery, SummaryProvider, BotOptions } from "./ports/capabilities.js"
+export { makeReplyReceipt } from "./ports/capabilities.js"
+export type { ChatDriver, HistoryPage, HistoryQuery, ReplyReceipt, SummaryProvider, BotOptions } from "./ports/capabilities.js"
 export type { ChatChoice, ChatGrant, ChatInventory, ChatSelection } from "./ports/chat-selection.js"
 
-interface Incoming { readonly message: ChatMessage; readonly route: Route<ReplyTarget>; readonly retryAt?: number }
+interface Incoming { readonly message: ChatMessage; readonly route: Route<ReplyTarget>; readonly retryAt?: number; readonly current: () => boolean }
 
 export const runBot = Effect.fn("ChatLasso.run")(function*(driver: ChatDriver, provider: SummaryProvider, options: BotOptions = {}) {
   const persona = yield* Effect.try({ try: () => readPersona(options),
@@ -63,61 +69,173 @@ export const runBot = Effect.fn("ChatLasso.run")(function*(driver: ChatDriver, p
   })
   yield* Effect.forkChild(Effect.forever(Effect.andThen(Effect.sleep("5 seconds"), maintain)))
   const replies = new AskReplies()
+  const revisions = new RequestRevisions<ReplyTarget>(() => Number(clock.monotonicTimeNanosUnsafe() / 1_000_000n), message => {
+    const route = routeMessage(message, botName, true, allowedDirectChats)
+    return route && route.kind !== "help" ? route : undefined
+  })
   const feed = driver.run(message => {
-    const target = message.replyToId ? replies.lookup(message.chatId, message.threadId, message.replyToId) : undefined
-    const route = routeMessage(message, botName, target, allowedDirectChats)
-    if (!route) return
-    const status = jobs.admit(JSON.stringify([message.chatId, message.threadId]), message.id, () => {
-      if (route.kind === "help") return { message, route }
+    // Revision handling requires an actual adapter replacement capability, not metadata alone.
+    if (message.revision !== undefined && typeof driver.editReply !== "function") return
+    const accepted = revisions.accept(message, () => {
+      const target = message.replyToId ? replies.lookup(message.chatId, message.threadId, message.replyToId) : undefined
+      return routeMessage(message, botName, target, allowedDirectChats)
+    })
+    if (!accepted) return
+    if (message.revision) replies.supersedeSource(message)
+    const route = accepted.route
+    if (!route) { revisions.finish(message, false); return }
+    const jobId = JSON.stringify([message.id, message.revision?.sequence ?? 0])
+    const status = jobs.admit(JSON.stringify([message.chatId, message.threadId]), jobId, () => {
+      if (!accepted.current()) return
+      if (route.kind === "help") return { message, route, current: accepted.current }
       const admission = quota.admit(quotaSubject(driver, message))
       if (admission.kind === "quiet") return
-      return admission.kind === "limited" ? { message, route, retryAt: admission.retryAt } : { message, route }
+      return admission.kind === "limited" ? { message, route, retryAt: admission.retryAt, current: accepted.current } : { message, route, current: accepted.current }
     })
+    if (status !== "accepted") revisions.finish(message, false)
     if (status === "full") capacityRejects++
   }, (chat, thread, id) => replies.tracked(chat, thread, id),
     text => addressedText(botName, text) !== undefined).pipe(Effect.tap(() => jobs.end()), Effect.ensuring(maintain))
 
-  const handleTask = makeTaskRunner({ driver, provider, max, monthMax, maxChars, persona: { ...persona, botName } }, replies, defaultLanguage)
+  const taskRunner = makeTaskRunner({ driver, provider, max, monthMax, maxChars, persona: { ...persona, botName } }, replies, defaultLanguage)
+  const handleTask = (job: Parameters<typeof taskRunner>[0]) => {
+    const quoted = job.quoted ?? job.followup?.quoted
+    const check = job.quotedCurrent ?? (quoted ? () => driver.quotedOriginal
+      ? driver.quotedOriginal(quoted.request).pipe(Effect.map(value => sameQuotedSnapshot(quoted.source, value, quoted.subject)), Effect.catch(() => Effect.succeed(false)))
+      : Effect.succeed(false) : undefined)
+    return taskRunner({ ...job, quoted,
+      quotedCurrent: check ? () => revisions.generate(job.message, Effect.suspend(check)).pipe(Effect.map(result => Option.isSome(result) && result.value)) : undefined,
+      isCurrent: () => revisions.isCurrent(job.message), generate: effect => revisions.generate(job.message, effect) })
+  }
+  const parentConfirmed = (parent: ReplyTarget, message: ChatMessage) => replies.confirmedForSource(parent, message) ||
+    !!message.revision && revisions.authorizedParent(message, parent) && parent.expires > Date.now()
+
+  const sendReply = (message: ChatMessage, text: string, origin?: Parameters<AskReplies["send"]>[3]) =>
+    replies.send(driver, message, text, origin, () => revisions.isCurrent(message))
 
   const summaryStep = (message: ChatMessage, root: ChatMessage, language: string, step: SummaryDecision) =>
     step.kind === "summary" ? handleTask({ message, task: { ...step, root, language } }) :
-      replies.send(driver, message, mentionText(language).summaryScope(step.slot, botName, driver.providesReplyIds === true), { kind: "summary-scope", root, language, slot: step.slot })
+      sendReply(message, mentionText(language).summaryScope(step.slot, botName, driver.providesReplyIds === true), { kind: "summary-scope", root, language, slot: step.slot })
 
-  const handle = Effect.fnUntraced(function*({ message, route, retryAt }: Incoming) {
-    if (route.kind === "help") return yield* replies.send(driver, message, mentionText(defaultLanguage).help(botName))
+  const handleQuoted = Effect.fnUntraced(function*(message: ChatMessage, utterance: string, language: string, current: () => boolean): Effect.fn.Return<boolean, Error> {
+    const ui = mentionText(language)
+    if (!provider.planQuotedTask) return false
+    if (!message.replyToId) return false
+    const authorization = yield* revisions.generate(message, provider.planQuotedTask({ phase: "authorize", utterance }, { language, botName })
+      .pipe(Effect.map(value => Schema.decodeUnknownOption(QuotedAuthorizeResultSchema, { onExcessProperty: "error" })(value)),
+        Effect.catch(() => Effect.succeed(Option.none()))))
+    if (Option.isNone(authorization) || !current()) return true
+    const authorize = authorization.value
+    if (Option.isNone(authorize)) { yield* sendReply(message, ui.quotedUnavailable); return true }
+    const permission = authorize.value.kind
+    if (permission === "ordinary") return false
+    if (permission === "clarify") { yield* sendReply(message, ui.clarify); return true }
+    if (permission === "refuse") { yield* sendReply(message, replyText(language).generalRefused); return true }
+    if (permission === "remember" && message.revision) { yield* sendReply(message, ui.editedNote); return true }
+    if (!driver.quotedOriginal) { yield* sendReply(message, ui.quotedUnavailable); return true }
+    const lookup = yield* revisions.generate(message, driver.quotedOriginal(message).pipe(Effect.catch(() => Effect.succeed(undefined))))
+    if (Option.isNone(lookup) || !current()) return true
+    const original = lookup.value
+    if (!original || !isEligibleQuotedOriginal(message, original)) { yield* sendReply(message, ui.quotedUnavailable); return true }
+    if (typeof original.text === "string" && original.text.length > 4_000) { yield* sendReply(message, ui.quotedTooLarge); return true }
+    const subject = quotedSubject(original)
+    if (!subject) { yield* sendReply(message, ui.quotedUnavailable); return true }
+    const resolveInput = { phase: "resolve" as const, utterance, subject, permission }
+    if (JSON.stringify(resolveInput).length > maxChars) { yield* sendReply(message, ui.quotedTooLarge); return true }
+    const resolution = yield* revisions.generate(message, provider.planQuotedTask(resolveInput, { language, botName })
+      .pipe(Effect.map(value => Schema.decodeUnknownOption(QuotedResolveResultSchema, { onExcessProperty: "error" })(value)),
+        Effect.catch(() => Effect.succeed(Option.none()))))
+    if (Option.isNone(resolution) || !current()) return true
+    const resolved = resolution.value
+    const stillCurrent = () => revisions.generate(message, driver.quotedOriginal!(message).pipe(
+      Effect.map(value => sameQuotedSnapshot(original, value, subject)), Effect.catch(() => Effect.succeed(false)))
+    ).pipe(Effect.map(result => Option.isSome(result) && result.value))
+    const quoteContext = { request: message, source: original, subject }
+    if (Option.isNone(resolved)) { yield* sendReply(message, ui.clarify); return true }
+    const result = resolved.value
+    if (result.kind === "remember") {
+      if (permission !== "remember" || message.revision || result.text.length > MAX_NOTE_CHARS || !result.text.trim() ||
+          result.text !== result.text.trim() || !subject.text.includes(result.text)) { yield* sendReply(message, message.revision ? ui.editedNote : ui.clarify); return true }
+      const identity = yield* Effect.try({ try: () => driver.memoryIdentity?.(message), catch: () => new Error("Unavailable requester identity") })
+        .pipe(Effect.catch(() => Effect.succeed(undefined)))
+      const validIdentity = (value: unknown): value is string => typeof value === "string" && !!value.trim() && value.length <= 512 && !value.includes("\0")
+      if (!options.memory || !identity || !validIdentity(identity.namespace) || !validIdentity(identity.author)) { yield* sendReply(message, ui.unavailable); return true }
+      if (!current() || !(yield* stillCurrent())) { yield* sendReply(message, ui.quotedUnavailable); return true }
+      const saved = yield* options.memory.add({ namespace: identity.namespace, chatId: message.chatId, threadId: message.threadId }, identity.author, result.text)
+      if (!current()) return true
+      yield* sendReply(message, saved === "added" ? ui.added : saved === "duplicate" ? ui.duplicate : saved === "full" ? ui.full : ui.failed)
+      return true
+    }
+    if (permission !== "respond" && permission !== "remember") { yield* sendReply(message, ui.clarify); return true }
+    if (result.kind === "clarify") { yield* sendReply(message, ui.clarify); return true }
+    if (result.kind === "refuse") { yield* sendReply(message, replyText(language).generalRefused); return true }
+    if (!(yield* stillCurrent()) || !current()) { yield* sendReply(message, ui.quotedUnavailable); return true }
+    if (result.kind === "general") {
+      if (JSON.stringify({ question: result.question, subject }).length > maxChars) { yield* sendReply(message, ui.quotedTooLarge); return true }
+      yield* handleTask({ message, task: { kind: "general", question: result.question, subject }, quotedCurrent: stillCurrent, quoted: quoteContext })
+      return true
+    }
+    if (result.kind !== "ask") { yield* sendReply(message, ui.clarify); return true }
+    if (JSON.stringify({ question: result.question, subject }).length > maxChars) { yield* sendReply(message, ui.quotedTooLarge); return true }
+    const window = result.window === null ? { kind: "count" as const, count: Math.min(50, max) } : parseWindow(result.window, max)
+    if (!window) { yield* sendReply(message, ui.clarify); return true }
+    yield* handleTask({ message, task: { kind: "ask", question: result.question, window, subject }, quotedCurrent: stillCurrent, quoted: quoteContext })
+    return true
+  })
+
+  const handle = Effect.fnUntraced(function*({ message, route, retryAt, current }: Incoming) {
+    if (!current()) return
+    if (route.kind === "help") return yield* sendReply(message, mentionText(defaultLanguage).help(botName))
     const { utterance, target: parent } = route
     if (retryAt !== undefined) {
-      if (parent && (route.kind === "continue" || parent.kind === "summary-scope") && !replies.confirmed(parent)) return
-      const language = parent && replies.confirmed(parent) ? parent.language : questionLanguage(utterance, defaultLanguage)
+      if (parent && (route.kind === "continue" || parent.kind === "summary-scope") && !parentConfirmed(parent, message)) return
+      const language = parent && parentConfirmed(parent, message) ? parent.language : questionLanguage(utterance, defaultLanguage)
       const notice = quotaNotice(language, quota.retrySeconds(retryAt))
-      if (notice) yield* replies.send(driver, message, notice)
+      if (notice && current()) yield* sendReply(message, notice)
       return
     }
     if (parent?.kind === "summary-scope") {
-      if (!replies.confirmed(parent)) return
-      const step = yield* fillSummaryScope(provider, parent.slot, utterance, { language: parent.language, botName }, parent.root.timestamp, max, maxChars)
-      if (!replies.consumeScope(parent)) return // it may have expired during interpretation
-      return yield* summaryStep(message, parent.root, parent.language, step)
+      if (!parentConfirmed(parent, message)) return
+      const interpreted = yield* revisions.generate(message, fillSummaryScope(provider, parent.slot, utterance, { language: parent.language, botName }, parent.root.timestamp, max, maxChars))
+      if (Option.isNone(interpreted) || !current() || !parentConfirmed(parent, message) ||
+        (parent.state === "delivered" && !replies.consumeScope(parent, message))) return
+      revisions.authorizeParent(message, parent)
+      return yield* summaryStep(message, parent.root, parent.language, interpreted.value)
     }
     if (route.kind === "continue") {
       const prior = parent
-      if (!prior || !replies.confirmed(prior)) return
-      return yield* handleTask({ message, followup: prior, inheritWindow: true, task: prior.kind === "standalone"
-        ? { kind: "general", question: utterance } : { kind: "ask", question: utterance, window: prior.window } })
+      if (!prior || !parentConfirmed(prior, message)) return
+      revisions.authorizeParent(message, prior)
+      const inheritedSubject = prior.quoted?.subject
+      return yield* handleTask({ message, followup: prior, inheritWindow: true,
+        ...(prior.quoted && { quoted: prior.quoted }),
+        ...(prior.quoted && { quotedCurrent: () => driver.quotedOriginal
+          ? driver.quotedOriginal(prior.quoted!.request).pipe(Effect.map(value => sameQuotedSnapshot(prior.quoted!.source, value, prior.quoted!.subject)), Effect.catch(() => Effect.succeed(false)))
+          : Effect.succeed(false) }),
+        task: prior.kind === "standalone"
+          ? { kind: "general", question: utterance, ...(inheritedSubject && { subject: inheritedSubject }) }
+          : { kind: "ask", question: utterance, window: prior.window, ...(inheritedSubject && { subject: inheritedSubject }) } })
     }
-    const language = parent && replies.confirmed(parent) ? parent.language : questionLanguage(utterance, defaultLanguage)
-    const action = yield* addressedAction({ planner: provider, memory: options.memory, identity: driver.memoryIdentity && (r => driver.memoryIdentity!(r)) },
-      message, utterance, { language, botName }, max, maxChars).pipe(
-      Effect.catch(() => Effect.succeed({ kind: "reply" as const, text: mentionText(language).failed })))
+    const language = parent && parentConfirmed(parent, message) ? parent.language : questionLanguage(utterance, defaultLanguage)
+    if (route.kind === "addressed" && message.replyToId && !(parent && parentConfirmed(parent, message))) {
+      // Only planning/lookup is cancellable. A dispatched native send must retain its settled identity.
+      if ((yield* handleQuoted(message, utterance, language, current)) || !current()) return
+    }
+    const planned = yield* revisions.generate(message, addressedAction({ planner: provider, memory: options.memory, identity: driver.memoryIdentity && (r => driver.memoryIdentity!(r)) },
+      message, utterance, { language, botName }, max, maxChars, current).pipe(
+      Effect.catch(() => Effect.succeed({ kind: "reply" as const, text: mentionText(language).failed }))))
+    if (Option.isNone(planned) || !current()) return
+    const action = planned.value
     if (action.kind === "reply") {
       const sender = senderHashOf(message)
-      return yield* replies.send(driver, message, sender ? redactSenderHashes(action.text, h => h === sender) : action.text)
+      return yield* sendReply(message, sender ? redactSenderHashes(action.text, h => h === sender) : action.text)
     }
     if (action.kind === "summary-needs-input" || action.kind === "summary") return yield* summaryStep(message, message, language, action)
     // Recheck after classification: an expired quote must not swallow an independently addressed request.
-    const target = parent && replies.confirmed(parent) ? parent : undefined
+    const target = parent && parentConfirmed(parent, message) ? parent : undefined
+    if (target) revisions.authorizeParent(message, target)
     if (action.kind === "chat") {
-      if (message.isDirect && driver.recordDirectOriginal) yield* driver.recordDirectOriginal(message)
+      if (message.isDirect && !message.revision && driver.recordDirectOriginal) yield* driver.recordDirectOriginal(message)
       if (target?.kind === "grounded" && provider.planFollowUp && provider.verifyFollowUp) {
         return yield* handleTask({ message, task: { kind: "ask", question: utterance, window: target.window }, followup: target, inheritWindow: true, dialogueOnly: true })
       }
@@ -126,8 +244,10 @@ export const runBot = Effect.fn("ChatLasso.run")(function*(driver: ChatDriver, p
     const inherit = !action.explicitWindow && target?.kind === "grounded" ? target : undefined
     return yield* handleTask({ message, task: { kind: "ask", window: inherit?.window ?? action.window, question: utterance }, followup: target, inheritWindow: !!inherit })
   })
-  const workers = yield* jobs.runWorkers(queued => handle(queued).pipe(Effect.catchCause(cause =>
-    Cause.hasInterrupts(cause) ? Effect.interrupt : Effect.logWarning("Could not deliver a chat reply")))).pipe(Effect.forkChild)
+  const workers = yield* jobs.runWorkers(queued => handle(queued).pipe(
+    Effect.catchCause(cause => Cause.hasInterrupts(cause) ? Effect.interrupt : Effect.logWarning("Could not deliver a chat reply")),
+    Effect.ensuring(Effect.sync(() => revisions.finish(queued.message, true)))
+  )).pipe(Effect.forkChild)
   // Ensure consumers are waiting before a synchronous finite feed can close the ready queue.
   yield* Effect.yieldNow
   // Finite feeds drain every admitted job. A disconnect error or interruption cancels all runners.

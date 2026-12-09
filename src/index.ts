@@ -68,7 +68,7 @@ export async function main(args = process.argv.slice(2)): Promise<void> {
       const catalog = driverCatalog(env)
       const next = await inPrivateTerminal(stop, t => configureListeners(catalog.entries.map(entry => ({
         ...entry, discover: () => discover(entry, stop.signal)
-      })), prefs, t))
+      })), prefs, t, stop.signal))
       stop.signal.throwIfAborted()
       // Bind (without running) the chosen drivers before replacing the old permissions.
       await prepareListeners(catalog, next)

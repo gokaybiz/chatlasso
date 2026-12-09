@@ -2,7 +2,8 @@
 import assert from "node:assert/strict"
 import { createRequire } from "node:module"
 import { mkdtemp, rm } from "node:fs/promises"
-import { chmodSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs"
+import { chmodSync, mkdirSync, mkdtempSync, writeFileSync, readdirSync } from "node:fs"
+import { DatabaseSync } from "node:sqlite"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { setImmediate as tick } from "node:timers/promises"
@@ -18,6 +19,7 @@ const { Api, TelegramClient, Logger, sessions, utils } = require("teleproto")
 const load = path => import(new URL(`${path}.${compiled ? "js" : "ts"}`, base))
 const { runBot } = await load("core/bot")
 const { makeTelegramDriver } = await load("adapters/msgplatforms/telegram/index")
+const { makeReplyReceipt } = await load("core/ports/capabilities")
 const { makeTeleprotoTransport } = await load("adapters/msgplatforms/telegram/transport")
 const { sendReply } = await load("adapters/msgplatforms/telegram/delivery")
 const { selectionGrants, credentials } = await load("adapters/msgplatforms/telegram/config")
@@ -29,10 +31,13 @@ const groups = { account: "telegram:user:801", chats: ["supergroup:6100","chat:6
 after(async () => { await Promise.all([...stateDirs].map(dir => rm(dir, { recursive: true, force: true }))) })
 const topic = (root, parent = root, extra = {}) => new Api.MessageReplyHeader({ forumTopic: true, replyToMsgId: parent, ...(parent !== root && { replyToTopId: root }), ...extra })
 
-function wire() {
-  const stateDir = mkdtempSync(join(tmpdir(), "chat-lasso-telegram-test-")); stateDirs.add(stateDir)
-  const profileDir = join(stateDir, "telegram-account-default"); mkdirSync(profileDir, { mode: 0o700 }); chmodSync(profileDir, 0o700)
-  writeFileSync(join(profileDir, "session.json"), JSON.stringify({ accountId: "801", session: "fixture-session" }), { mode: 0o600 })
+function wire(existingStateDir) {
+  const stateDir = existingStateDir ?? mkdtempSync(join(tmpdir(), "chat-lasso-telegram-test-")); stateDirs.add(stateDir)
+  const profileDir = join(stateDir, "telegram-account-default")
+  if (!existingStateDir) {
+    mkdirSync(profileDir, { mode: 0o700 }); chmodSync(profileDir, 0o700)
+    writeFileSync(join(profileDir, "session.json"), JSON.stringify({ accountId: "801", session: "fixture-session" }), { mode: 0o600 })
+  }
   const env = envFor(stateDir)
   const client = new TelegramClient(new sessions.StringSession(""), 77, env.TELEGRAM_API_HASH, { baseLogger: new Logger("none"), catchUp: false })
   const me = new Api.User({ id: 801n, bot: false, firstName: "Fixture" }), sent = []
@@ -43,7 +48,14 @@ function wire() {
   // Cache-miss tests have a separate real TL search fixture. This one must never reach an RPC.
   client.invoke = async () => { throw Error("offline fixture has no older pages") }
   const on = client.updates.on.bind(client.updates)
-  client.updates.on = (...args) => { const off = on(...args); attached.resolve(); return off }
+  let subscriptions = 0, destroyed = 0
+  client.updates.on = (...args) => {
+    const off = on(...args); subscriptions++; attached.resolve()
+    let closed = false
+    return () => { if (!closed) { closed = true; subscriptions--; off() } }
+  }
+  const destroy = client.destroy.bind(client)
+  client.destroy = async () => { destroyed++; await destroy() }
   let next = 400
   client.sendMessage = async (target, params) => {
     const msg = new Api.Message({ id: ++next, peerId: target, message: params.message, out: true, date: 980 })
@@ -51,18 +63,41 @@ function wire() {
   }
   const driver = makeTelegramDriver(env, makeTeleprotoTransport(() => client)).withSelection(groups)
   async function push(id, text, { author = 711, to = peer, header = topic(7), date = 970, missed = false, broadcast = false,
-    extra = {}, from = user(author), kind } = {}) {
+    extra = {}, from = user(author), kind, bodyTrap } = {}) {
     const message = new Api.Message({ id, date, message: text, peerId: to, fromId: from, replyTo: header, ...extra })
+    if (bodyTrap) Object.defineProperty(message, "message", { configurable: true, get: bodyTrap })
     const Type = kind ?? (to.className === "PeerChannel" ? Api.UpdateNewChannelMessage : Api.UpdateNewMessage)
     const update = new Type({ message, pts: 2, ptsCount: 1 }); if (missed) Object.defineProperty(update, "missed", { value: true })
     const entities = new Map([[String(author), new Api.User({ id: BigInt(author), accessHash: 1n, firstName: "Ari" })]])
     if (to.className === "PeerChannel") entities.set(utils.getPeerId(to), new Api.Channel({ id: to.channelId, accessHash: 2n, title: "Fixture room", forum: !broadcast, megagroup: !broadcast, broadcast }))
     await client.updates.dispatch(update, entities)
   }
-  return { stateDir, client, driver, push, sent, attached: attached.promise }
+  async function pushEdit(id, text, { author = 711, to = peer, header = topic(7), date = 970, editDate = 970, pts = 11,
+    extra = {}, bodyTrap, missed = false, MessageType = Api.Message, senderEntity, peerEntity } = {}) {
+    const message = new MessageType({ id, date, editDate, message: text, peerId: to, fromId: user(author), replyTo: header, ...extra })
+    if (bodyTrap) Object.defineProperty(message, "message", { configurable: true, get: bodyTrap })
+    const Type = to.className === "PeerChannel" ? Api.UpdateEditChannelMessage : Api.UpdateEditMessage
+    const update = new Type({ message, pts, ptsCount: 1 })
+    if (missed) Object.defineProperty(update, "missed", { value: true })
+    const entities = new Map([[String(author), new Api.User({ id: BigInt(author), accessHash: 1n, firstName: "Ari" })]])
+    if (to.className === "PeerChannel") entities.set(utils.getPeerId(to), new Api.Channel({ id: to.channelId, accessHash: 2n, title: "Fixture room", forum: true, megagroup: true }))
+    if (senderEntity) entities.set(String(author), senderEntity)
+    if (peerEntity) entities.set(utils.getPeerId(to), peerEntity)
+    await client.updates.dispatch(update, entities)
+  }
+  return { stateDir, client, driver, push, pushEdit, sent, attached: attached.promise,
+    subscriptions: () => subscriptions, destroyed: () => destroyed }
 }
-async function using(w, program, exercise) {
-  const stop = new AbortController(), done = Effect.runPromise(program, { signal: stop.signal })
+function archived(w, inspect) {
+  const dir = join(w.stateDir, "telegram-account-default")
+  const db = new DatabaseSync(join(dir, readdirSync(dir).find(name => name.endsWith(".sqlite"))), { readOnly: true })
+  try { return inspect(db) } finally { db.close() }
+}
+const event = (w, id, chat = "supergroup:6100") => archived(w, db => db.prepare("SELECT * FROM events WHERE peer=? AND id=?").get(chat, id))
+async function using(w, program, exercise, context) {
+  const stop = new AbortController(), done = Effect.runPromise(program, { signal: context ? AbortSignal.any([stop.signal, context.signal]) : stop.signal })
+  const settled = done.catch(() => {})
+  context?.after(async () => { stop.abort(); await settled })
   try { await Promise.race([w.attached, done.then(() => { throw Error("unexpected finite feed") })]); await tick(); await exercise() }
   finally { stop.abort(); await done.catch(() => {}) }
 }
@@ -74,7 +109,8 @@ async function sent(w, n) {
 
 test("real SDK dispatch → admission → host-only scope → anchored account history → native topic reply", { timeout: 8000 }, async () => {
   const w = wire(), plans = [], reads = [], transcripts = []
-  const driver = { ...w.driver, history: (root, q) => w.driver.history(root, q).pipe(Effect.tap(page => Effect.sync(() => reads.push({ root: root.id, page })))) }
+  let frozenRoot
+  const driver = { ...w.driver, history: (root, q) => { frozenRoot ??= root; return w.driver.history(root, q).pipe(Effect.tap(page => Effect.sync(() => reads.push({ root: root.id, page })))) } }
   const provider = { planIntent: utterance => { plans.push(utterance); return Effect.succeed({ kind: utterance === "recap" ? "summary" : "chat", window: null, text: null }) },
     answerGeneral: () => Effect.succeed({ status: "answered", answer: "Twenty." }),
     summarize: input => { transcripts.push(JSON.parse(input)); return Effect.succeed({ events: ["The room agreed to rehearse."], discussions: [], participants: [] }) } }
@@ -110,7 +146,154 @@ test("real SDK dispatch → admission → host-only scope → anchored account h
     assert.equal(answer.params.replyTo, 502); assert.equal(answer.params.topMsgId, 7); assert.equal(answer.params.linkPreview, false)
     assert.deepEqual(answer.params.formattingEntities, []); assert.match(answer.params.message, /^🤖 The room agreed to rehearse\./)
     assert.equal(answer.params.quoteText, "2"); assert.equal(answer.params.quoteOffset, 0)
+    // Use the real driver history callback again after an SDK edit withdrew a previously returned original.
+    await w.pushEdit(27, "withdrawn evidence", { pts: 11, editDate: 970 })
+    const frozenAgain = await Effect.runPromise(driver.history(frozenRoot, { limit: 4 }))
+    assert.deepEqual(frozenAgain.messages.map(m => m.id), ["28"])
+    assert(!JSON.stringify(frozenAgain).includes("Bring the scores."))
+    const { DatabaseSync } = await import("node:sqlite"), { readdirSync } = await import("node:fs")
+    const accountDir = join(w.stateDir, "telegram-account-default")
+    const db = new DatabaseSync(join(accountDir, readdirSync(accountDir).find(name => name.endsWith(".sqlite"))), { readOnly: true })
+    try {
+      const withdrawn = db.prepare("SELECT role, body FROM events WHERE peer=? AND id=27").get("supergroup:6100")
+      assert.equal(withdrawn.role, "edited"); assert.equal(withdrawn.body, null)
+    } finally { db.close() }
   })
+})
+
+test("Telegram edits replace existing whole-response parts, shrink only owned excess parts, and never resend the original", { timeout: 8000 }, async t => {
+  const w = wire(), edits = [], deletions = [], first = Promise.withResolvers(), revised = Promise.withResolvers(), latest = Promise.withResolvers(), grown = Promise.withResolvers()
+  w.client.editMessage = async (target, params) => {
+    edits.push({ target, params })
+    return new Api.Message({ id: params.message, peerId: target, message: params.text, out: true, date: 970, fromId: user(801) })
+  }
+  w.client.deleteMessages = async (_target, ids) => { deletions.push([...ids]); return [] }
+  let captured
+  await using(w, w.driver.run(message => {
+    if (message.id === "70" && !message.revision) { captured = message; first.resolve(message) }
+    else if (message.id === "70" && message.revision?.sequence === 11) revised.resolve(message)
+    else if (message.id === "70" && message.revision?.sequence === 12) latest.resolve(message)
+    else if (message.id === "70" && message.revision?.sequence === 13) grown.resolve(message)
+  }), async () => {
+    await w.push(70, "plain source")
+    const original = await first.promise
+    let receipt
+    const body = "A".repeat(5000)
+    await Effect.runPromise(w.driver.reply(original, body, undefined, value => { receipt = value }))
+    assert(receipt)
+    assert.deepEqual(w.sent.map(part => part.id), [401, 402])
+    assert.equal(w.sent.map(part => part.params.message.slice(3)).join(""), body)
+    await w.pushEdit(70, "edited source", { pts: 11 })
+    const edit = await revised.promise
+    const forged = makeReplyReceipt()
+    await assert.rejects(Effect.runPromise(w.driver.editReply(edit, "forged", forged)))
+    await assert.rejects(Effect.runPromise(w.driver.editReply({ ...edit }, "cloned source", receipt)))
+    assert.equal(edits.length, 0, "foreign-issued token and cloned source are rejected before native RPC")
+    await Effect.runPromise(w.driver.editReply(edit, "A revised response", receipt))
+    assert.deepEqual(edits.map(row => row.params.message), [401])
+    assert.equal(edits.at(-1).params.text, "🤖 A revised response")
+    assert.deepEqual(deletions, [[402]])
+    assert.equal(w.sent.length, 2, "editing never sends a duplicate replacement message")
+    await w.pushEdit(70, "latest source", { pts: 12 })
+    const newest = await latest.promise
+    await Effect.runPromise(w.driver.editReply(newest, "Latest answer", receipt))
+    assert.equal(edits.at(-1).params.message, 401)
+    assert.equal(edits.at(-1).params.text, "🤖 Latest answer")
+    assert.equal(w.sent.length, 2)
+    const confirmedCalls = edits.length
+    await assert.rejects(Effect.runPromise(w.driver.editReply(newest, "stale retry", receipt)))
+    assert.equal(edits.length, confirmedCalls, "an equal revision cannot retry the native RPC")
+    await w.pushEdit(70, "growing source", { pts: 13 })
+    await Effect.runPromise(w.driver.editReply(await grown.promise, "C".repeat(5000), receipt))
+    assert.equal(edits.at(-1).params.message, 401)
+    assert.deepEqual(w.sent.map(part => part.id), [401, 402, 403])
+    assert.equal(w.sent.length, 3, "growth appends only the newly required part")
+    assert.equal(w.sent[2].params.quoteText, "growing source")
+    assert.equal(w.sent[2].params.replyTo, 70)
+  }, t)
+})
+
+test("a superseded multipart send preserves its confirmed owned prefix for the next source generation", { timeout: 8000 }, async t => {
+  const w = wire(), entered = Promise.withResolvers(), release = Promise.withResolvers(), source = Promise.withResolvers(), rev11 = Promise.withResolvers(), rev12 = Promise.withResolvers()
+  const baseSend = w.client.sendMessage.bind(w.client), editIds = []
+  let calls = 0, token
+  w.client.sendMessage = async (target, params) => {
+    if (params.replyTo === 90 && ++calls === 1) { entered.resolve(); await release.promise }
+    return baseSend(target, params)
+  }
+  w.client.editMessage = async (target, params) => {
+    editIds.push(params.message)
+    return new Api.Message({ id: params.message, peerId: target, message: params.text, out: true, date: 970, fromId: user(801) })
+  }
+  await using(w, w.driver.run(message => {
+    if (message.id === "90" && !message.revision) source.resolve(message)
+    else if (message.id === "90" && message.revision?.sequence === 11) rev11.resolve(message)
+    else if (message.id === "90" && message.revision?.sequence === 12) rev12.resolve(message)
+  }), async () => {
+    await w.push(90, "plain source")
+    const delivery = Effect.runPromise(w.driver.reply(await source.promise, "S".repeat(5000), undefined, receipt => { token = receipt }))
+    await entered.promise
+    await w.pushEdit(90, "source one", { pts: 11 })
+    await rev11.promise
+    release.resolve()
+    await assert.rejects(delivery)
+    assert.equal(w.sent.length, 1, "the already-dispatched part is still recorded")
+    await w.pushEdit(90, "source two", { pts: 12 })
+    await Effect.runPromise(w.driver.editReply(await rev12.promise, "new generation", token))
+    assert.deepEqual(editIds, [401])
+    assert.equal(w.sent.length, 1, "the known prefix is edited, never duplicated")
+  }, t)
+})
+
+test("unknown Telegram sends and deletes fail closed without replacement sends", { timeout: 8000 }, async t => {
+  const partial = wire(), sourceA = Promise.withResolvers(), revisionA = Promise.withResolvers(), editsA = []
+  const baseSend = partial.client.sendMessage.bind(partial.client)
+  let calls = 0, tokenA
+  partial.client.sendMessage = async (target, params) => {
+    if (params.replyTo === 70 && ++calls === 2) throw Error("lost send acknowledgement")
+    return baseSend(target, params)
+  }
+  partial.client.editMessage = async (target, params) => { editsA.push(params); return new Api.Message({ id: params.message, peerId: target, message: params.text, out: true, date: 970, fromId: user(801) }) }
+  await using(partial, partial.driver.run(message => {
+    if (message.id === "70" && !message.revision) sourceA.resolve(message)
+    else if (message.id === "70" && message.revision) revisionA.resolve(message)
+  }), async () => {
+    await partial.push(70, "plain source")
+    const source = await sourceA.promise
+    await assert.rejects(Effect.runPromise(partial.driver.reply(source, "A".repeat(5000), undefined, receipt => { tokenA = receipt })))
+    assert(tokenA)
+    assert.equal(partial.sent.length, 1)
+    await partial.pushEdit(70, "edited source", { pts: 11 })
+    await assert.rejects(Effect.runPromise(partial.driver.editReply(await revisionA.promise, "replacement", tokenA)))
+    assert.equal(editsA.length, 0)
+    assert.equal(partial.sent.length, 1, "unknown initial sends never trigger fallback")
+  }, t)
+
+  const deletion = wire(), sourceB = Promise.withResolvers(), rev11 = Promise.withResolvers(), rev12 = Promise.withResolvers()
+  const editsB = [], deletesB = []
+  deletion.client.editMessage = async (target, params) => {
+    editsB.push(params)
+    return new Api.Message({ id: params.message, peerId: target, message: params.text, out: true, date: 970, fromId: user(801) })
+  }
+  deletion.client.deleteMessages = async (_target, ids) => { deletesB.push([...ids]); throw Error("lost delete acknowledgement") }
+  await using(deletion, deletion.driver.run(message => {
+    if (message.id === "80" && !message.revision) sourceB.resolve(message)
+    else if (message.id === "80" && message.revision?.sequence === 11) rev11.resolve(message)
+    else if (message.id === "80" && message.revision?.sequence === 12) rev12.resolve(message)
+  }), async () => {
+    await deletion.push(80, "plain source")
+    let receipt
+    await Effect.runPromise(deletion.driver.reply(await sourceB.promise, "B".repeat(5000), undefined, value => { receipt = value }))
+    assert.equal(deletion.sent.length, 2)
+    await deletion.pushEdit(80, "edited source", { pts: 11 })
+    await assert.rejects(Effect.runPromise(deletion.driver.editReply(await rev11.promise, "short", receipt)))
+    assert.deepEqual(deletesB, [[402]])
+    assert.equal(editsB.length, 1)
+    await deletion.pushEdit(80, "newer source", { pts: 12 })
+    await assert.rejects(Effect.runPromise(deletion.driver.editReply(await rev12.promise, "retry", receipt)))
+    assert.equal(editsB.length, 1, "unknown delete outcome revokes all future RPCs")
+    assert.equal(deletion.sent.length, 2)
+  }, t)
 })
 
 test("a private Telegram scope reply needs the delivered parent in the same DM and never becomes summary evidence", { timeout: 8000 }, async () => {
@@ -154,6 +337,319 @@ test("a private Telegram scope reply needs the delivered parent in the same DM a
     assert.deepEqual(reads[1], { root: "421", ids: ["12", "410"], complete: false })
     assert.deepEqual(inputs[1], ["Rehearse on Friday.", "After the original request."])
   })
+})
+
+test("a first edited native group trigger runs the real planner and quotes the edited source", { timeout: 8000 }, async () => {
+  const w = wire(), plans = []
+  let editedReceipt
+  const driver = { ...w.driver, reply: (receipt, ...args) => { editedReceipt = receipt; return w.driver.reply(receipt, ...args) } }
+  const provider = { planIntent: text => { plans.push(text); return Effect.succeed({ kind: "chat", window: null, text: null }) },
+    answerGeneral: () => Effect.succeed({ status: "answered", answer: "Edited reply." }), summarize: () => Effect.die("unexpected") }
+  await using(w, runBot(driver, provider, { botName: "Kordon", defaultLanguage: "en" }), async () => {
+    await w.push(70, "plain original")
+    await w.pushEdit(70, "@Kordon edited request", { pts: 11, editDate: 970 })
+    const reply = await sent(w, 1)
+    assert.deepEqual(plans, ["edited request"])
+    assert.equal(reply.params.replyTo, 70)
+    assert.equal(reply.params.quoteText, "@Kordon edited request")
+    assert.equal(reply.params.quoteOffset, 0)
+    await w.pushEdit(70, "@Kordon stale duplicate", { pts: 11, editDate: 970 })
+    assert.deepEqual(plans, ["edited request"])
+    await w.pushEdit(70, "", { pts: 12, editDate: 970 })
+    await assert.rejects(Effect.runPromise(w.driver.reply(editedReceipt, "stale write")))
+    assert.equal(w.sent.length, 1)
+  })
+})
+
+test("an authenticated protected edit cancels a pending planner without opening content or starting replacement work", { timeout: 8000 }, async () => {
+  const w = wire(), started = Promise.withResolvers(), release = Promise.withResolvers(), plans = [], opened = []
+  const provider = { planIntent: text => { plans.push(text); started.resolve(); return Effect.promise(() => release.promise) },
+    answerGeneral: () => Effect.succeed({ status: "answered", answer: "must not send" }), summarize: () => Effect.die("unexpected") }
+  await using(w, runBot(w.driver, provider, { botName: "Kordon", defaultLanguage: "en" }), async () => {
+    await w.push(72, "@Kordon request")
+    await started.promise
+    await w.pushEdit(72, "ignored", { pts: 12, editDate: 970, extra: { out: true }, bodyTrap: () => { opened.push("rejected header"); throw Error("rejected body opened") } })
+    await tick()
+    assert.deepEqual(plans, ["request"]); assert.deepEqual(w.sent, [])
+    await w.pushEdit(72, "ignored", { pts: 11, editDate: 970, extra: { noforwards: true }, bodyTrap: () => { opened.push("protected"); throw Error("protected content opened") } })
+    await tick()
+    assert.deepEqual(opened, [])
+    assert.deepEqual(plans, ["request"])
+    assert.deepEqual(w.sent, [])
+    release.resolve({ kind: "chat", window: null, text: null })
+    await tick()
+    assert.deepEqual(w.sent, [])
+  })
+})
+
+test("a protected DM edit cancels a pending answer without reading protected text or sending", { timeout: 8000 }, async () => {
+  const w = wire(), selected = w.driver.withSelection({ account: "telegram:user:801", chats: [{ kind: "direct", id: "user:711" }] })
+  const planned = Promise.withResolvers(), answerStarted = Promise.withResolvers(), answerRelease = Promise.withResolvers(), opened = [], plans = []
+  const provider = { planIntent: text => { plans.push(text); planned.resolve(); return Effect.succeed({ kind: "chat", window: null, text: null }) },
+    answerGeneral: () => { answerStarted.resolve(); return Effect.promise(() => answerRelease.promise) }, summarize: () => Effect.die("unexpected") }
+  await using(w, runBot(selected, provider, { botName: "Kordon", defaultLanguage: "en", allowedDirectChats: ["user:711"] }), async () => {
+    await w.push(90, "@Kordon answer this", { to: user(711), from: user(711), header: null })
+    await planned.promise; await answerStarted.promise
+    await w.pushEdit(90, "private edit", { to: user(711), header: null, pts: 11, extra: { ttlPeriod: 30 }, bodyTrap: () => { opened.push("ttl"); throw Error("protected content opened") } })
+    await tick(); answerRelease.resolve({ status: "answered", answer: "must not send" }); await tick()
+    assert.deepEqual(plans, ["answer this"]); assert.deepEqual(opened, []); assert.deepEqual(w.sent, [])
+  })
+})
+
+test("a dispatched native acknowledgement remains valid after the source is withdrawn", { timeout: 8000 }, async () => {
+  const w = wire(), started = Promise.withResolvers(), release = Promise.withResolvers(), baseSend = w.client.sendMessage.bind(w.client)
+  w.client.sendMessage = async (target, params) => { started.resolve(); await release.promise; return baseSend(target, params) }
+  const provider = { planIntent: () => Effect.succeed({ kind: "chat", window: null, text: null }),
+    answerGeneral: () => Effect.succeed({ status: "answered", answer: "Already dispatched." }), summarize: () => Effect.die("unexpected") }
+  await using(w, runBot(w.driver, provider, { botName: "Kordon", defaultLanguage: "en" }), async () => {
+    await w.push(75, "plain original")
+    await w.pushEdit(75, "@Kordon answer", { pts: 11 })
+    await started.promise
+    await w.pushEdit(75, "", { pts: 12 })
+    release.resolve()
+    for (let i = 0; i < 2000 && w.sent.length === 0; i++) await tick()
+    assert.equal(w.sent.length, 1)
+    assert.equal(w.sent[0].params.replyTo, 75)
+    // The native send did acknowledge an ID, but the edit superseded its old continuation.
+    await w.push(76, "2", { header: topic(7, w.sent[0].id) })
+    await tick()
+    assert.equal(w.sent.length, 1)
+  })
+})
+
+test("foreign, retargeted and duplicate edits are rejected before the native body getter", { timeout: 8000 }, async () => {
+  const w = wire(), seen = [], opened = []
+  await using(w, w.driver.run(message => seen.push(message)), async () => {
+    await w.push(74, "original")
+    const trap = label => () => { opened.push(label); return "@Kordon unauthorized" }
+    await w.pushEdit(74, "ignored", { author: 712, pts: 12, bodyTrap: trap("foreign") })
+    await w.pushEdit(74, "ignored", { pts: 13, header: topic(8), bodyTrap: trap("retargeted") })
+    await w.pushEdit(74, "ignored", { pts: 2, bodyTrap: trap("duplicate") })
+    await w.pushEdit(74, "ignored", { pts: 14, extra: { out: true }, bodyTrap: trap("outgoing") })
+    await w.pushEdit(74, "ignored", { pts: 15, extra: { post: true }, bodyTrap: trap("post") })
+    await w.pushEdit(74, "ignored", { pts: 16, extra: { viaBotId: 99 }, bodyTrap: trap("bot") })
+    assert.deepEqual(opened, [])
+    await w.pushEdit(74, "@Kordon authorized", { pts: 11, bodyTrap: trap("authorized") })
+    assert(opened.length > 0)
+    assert(opened.every(label => label === "authorized"))
+    assert.deepEqual(seen.map(message => message.revision?.sequence ?? 0), [0, 11])
+  })
+})
+
+test("same-second edits accept only strictly newer pts and preserve the original source sequence", { timeout: 8000 }, async () => {
+  const w = wire(), seen = []
+  await using(w, w.driver.run(message => seen.push(message)), async () => {
+    await w.push(71, "original")
+    await w.pushEdit(71, "first revision", { pts: 11, editDate: 970 })
+    await w.pushEdit(71, "newer same-second revision", { pts: 12, editDate: 970 })
+    await w.pushEdit(71, "duplicate", { pts: 12, editDate: 970 })
+    assert.deepEqual(seen.map(message => message.revision?.sequence ?? 0), [0, 11, 12])
+    assert.deepEqual(seen.slice(1).map(message => message.revision.editedAt), [970000, 970000])
+    assert.deepEqual(seen.slice(1).map(message => [message.id, message.sequence, message.timestamp]), [["71", 71, 970000], ["71", 71, 970000]])
+  })
+})
+
+test("withdrawn originals cannot be counted or revived by SQLite backfill while frozen reads remain immutable", { timeout: 8000 }, async t => {
+  const { mkdtemp, rm } = await import("node:fs/promises"), { tmpdir } = await import("node:os"), { join } = await import("node:path")
+  const dir = await mkdtemp(join(tmpdir(), "telegram-edit-history-")); t.after(() => rm(dir, { recursive: true, force: true }))
+  const { TelegramHistory } = await load("adapters/msgplatforms/telegram/history")
+  const store = new TelegramHistory(dir, "801")
+  try {
+    const source = { chatId: "supergroup:6100", threadId: "topic:7", id: "73", sequence: 73, timestamp: 970000,
+      speaker: "Ari", speakerKey: "author-key", speakerName: "Ari", text: "original evidence", fromSelf: false, isDirect: false,
+      mentionsSelf: false, historical: false }
+    assert.equal(store.remember(source, "711"), "original")
+    const root = { ...source, id: "74", sequence: 74, text: "root" }
+    const frozen = store.select(root, { limit: 1 }, new Set(["711"]))
+    assert.deepEqual(frozen.messages.map(message => message.text), ["original evidence"])
+    store.invalidateOriginal(source, "711")
+    assert.equal(store.hasOriginal(source, "711"), false)
+    assert.equal(store.remember(source, "711"), undefined)
+    assert.deepEqual(store.select(root, { limit: 1 }, new Set(["711"])).messages, [])
+    assert.deepEqual(frozen.messages.map(message => message.text), ["original evidence"])
+    const pending = { ...source, id: "76", text: "provisional DM" }
+    assert.equal(store.remember(pending, "711", false, true), "pending")
+    store.invalidateOriginal(pending, "711")
+    store.recordDirect(pending, "711")
+    assert.equal(store.hasOriginal(pending, "711"), false)
+  } finally { store.close() }
+})
+
+test("persisted replay and unknown edit after listener relink never open bodies or reseed withdrawn history", { timeout: 8000 }, async () => {
+  const first = wire(), seen = []
+  await using(first, first.driver.run(message => seen.push(message)), async () => {
+    await first.push(91, "known body")
+    await first.pushEdit(91, "withdrawn", { pts: 11 })
+    assert.deepEqual(seen.map(message => message.revision?.sequence ?? 0), [0, 11])
+  })
+  const reopened = wire(first.stateDir), reopenedSeen = [], opened = []
+  await using(reopened, reopened.driver.run(message => reopenedSeen.push(message)), async () => {
+    await reopened.push(91, "stale replay", { bodyTrap: () => { opened.push("replay"); throw Error("replay body opened") } })
+    await reopened.pushEdit(91, "unknown edit", { pts: 12, bodyTrap: () => { opened.push("unknown edit"); throw Error("unknown edit body opened") } })
+    await tick()
+    assert.deepEqual(opened, []); assert.deepEqual(reopenedSeen, [])
+  })
+  const { DatabaseSync } = await import("node:sqlite")
+  const { readdirSync } = await import("node:fs")
+  const accountDir = join(first.stateDir, "telegram-account-default")
+  const db = new DatabaseSync(join(accountDir, readdirSync(accountDir).find(name => name.endsWith(".sqlite"))))
+  try { assert.equal(db.prepare("SELECT count(*) AS n FROM events WHERE peer='supergroup:6100' AND id=91").get().n, 1) }
+  finally { db.close() }
+})
+
+for (const direct of [false, true]) test(`superseding the ${direct ? "DM" : "group"} history ROOT preserves that exact frozen read but revokes its writes`, { timeout: 8000 }, async t => {
+  const w = wire(), seen = [], chat = direct ? "user:711" : "supergroup:6100"
+  const driver = direct ? w.driver.withSelection({ account: "telegram:user:801", chats: [{ kind: "direct", id: chat }] }) : w.driver
+  const options = direct ? { to: user(711), header: null } : {}
+  await using(w, driver.run(message => seen.push(message), undefined, () => false), async () => {
+    await w.push(10, "earlier evidence", { ...options, date: 900 })
+    const evidence = seen[0]
+    if (direct) {
+      assert.equal(event(w, 10, chat).role, "pending")
+      await assert.rejects(Effect.runPromise(driver.recordDirectOriginal({ ...evidence, text: "forged body" })))
+      await assert.rejects(Effect.runPromise(driver.recordDirectOriginal({ ...evidence, speakerKey: "foreign-author" })))
+      await Effect.runPromise(driver.recordDirectOriginal(evidence))
+      assert.equal(event(w, 10, chat).body, "earlier evidence")
+      assert.equal(event(w, 10, chat).author, "711")
+    }
+    await w.push(20, "frozen root", options)
+    const root = seen.find(message => message.id === "20")
+    const binding = [root.id, root.timestamp, root.sequence, root.replyToId, root.threadId]
+    await w.push(30, "after root cutoff", { ...options, date: 971 })
+    assert.deepEqual((await Effect.runPromise(driver.history(root, { limit: 1 }))).messages.map(message => message.id), ["10"])
+    await w.pushEdit(20, "edited root", { ...options, pts: 11 })
+    assert.equal(event(w, 20, chat).role, "edited")
+    assert.equal(event(w, 20, chat).body, null)
+    assert.deepEqual((await Effect.runPromise(driver.history(root, { limit: 1 }))).messages.map(message => message.id), ["10"])
+    assert.deepEqual([root.id, root.timestamp, root.sequence, root.replyToId, root.threadId], binding)
+    await assert.rejects(Effect.runPromise(driver.reply(root, "stale write")))
+    if (direct) await assert.rejects(Effect.runPromise(driver.recordDirectOriginal(root)))
+    assert.equal(w.sent.length, 0)
+    await w.pushEdit(10, "withdraw evidence", { ...options, date: 900, pts: 12 })
+    const page = await Effect.runPromise(driver.history(root, { limit: 1 }))
+    assert.deepEqual(page.messages, [])
+    assert.equal(event(w, 10, chat).body, null)
+    await w.push(10, "stale replay", { ...options, date: 900, bodyTrap: () => { throw Error("withdrawn replay opened") } })
+    assert.deepEqual((await Effect.runPromise(driver.history(root, { limit: 1 }))).messages, [])
+  }, t)
+})
+
+for (const direct of [false, true]) for (const phase of ["planner", "answer"]) test(`protected ${direct ? "DM" : "group"} edit interrupts exactly one active ${phase} and withdraws SQL`, { timeout: 8000 }, async t => {
+  const w = wire(), entered = Promise.withResolvers(), stopped = Promise.withResolvers()
+  const chat = direct ? "user:711" : "supergroup:6100", options = direct ? { to: user(711), header: null } : {}
+  const driver = direct ? w.driver.withSelection({ account: "telegram:user:801", chats: [{ kind: "direct", id: chat }] }) : w.driver
+  let interruptions = 0, reads = 0, plans = 0, answers = 0
+  const never = () => Effect.sync(() => entered.resolve()).pipe(Effect.andThen(Effect.never),
+    Effect.onInterrupt(() => Effect.sync(() => { interruptions++; stopped.resolve() })))
+  const provider = { planIntent: () => { plans++; return phase === "planner" ? never() : Effect.succeed({ kind: "chat", window: null, text: null }) },
+    answerGeneral: () => { answers++; return never() }, summarize: () => Effect.die("unexpected") }
+  await using(w, runBot(driver, provider, { botName: "Kordon", allowedDirectChats: direct ? [chat] : [] }), async () => {
+    await w.push(100, direct ? "request" : "@Kordon request", options)
+    await entered.promise
+    if (direct && phase === "answer") assert.equal(event(w, 100, chat).body, "request", "positive: actual host promoted the DM before answering")
+    await w.pushEdit(100, "protected", { ...options, pts: 11, extra: direct ? { ttlPeriod: 30 } : { noforwards: true },
+      bodyTrap: () => { reads++; throw Error("protected text opened") } })
+    await stopped.promise
+    assert.equal(interruptions, 1); assert.equal(reads, 0); assert.equal(w.sent.length, 0)
+    const row = event(w, 100, chat)
+    assert.equal(row.body, null)
+    assert.notEqual(row.role, "original"); assert.notEqual(row.role, "pending")
+    assert.equal(plans, 1); assert.equal(answers, phase === "answer" ? 1 : 0)
+  }, t)
+})
+
+test("rejected edit headers neither withdraw evidence nor advance authority before a lower-PTS native answer", { timeout: 8000 }, async t => {
+  const w = wire(), seen = [], plans = []
+  const driver = { ...w.driver, run: (emit, tracked, addressed) => w.driver.run(message => { seen.push(message); emit(message) }, tracked, addressed) }
+  const provider = { planIntent: text => { plans.push(text); return Effect.succeed({ kind: "chat", window: null, text: null }) },
+    answerGeneral: () => Effect.succeed({ status: "answered", answer: "Authorized." }), summarize: () => Effect.die("unexpected") }
+  await using(w, runBot(driver, provider, { botName: "Kordon" }), async () => {
+    await w.push(110, "ordinary source evidence")
+    let reads = 0
+    const trap = () => { reads++; throw Error("rejected edit body opened") }
+    const cases = [
+      { author: 712 }, { header: topic(8) }, { to: small, header: null }, { missed: true }, { extra: { out: true } },
+      { extra: { post: true } }, { extra: { viaBotId: 99 } },
+      { MessageType: Api.MessageService, extra: { action: new Api.MessageActionEmpty() } },
+      { senderEntity: new Api.User({ id: 711n, bot: true }) },
+      { senderEntity: new Api.User({ id: 712n }) },
+      { peerEntity: new Api.Channel({ id: 9999n, megagroup: true }) }
+    ]
+    for (const [i, rejected] of cases.entries()) {
+      await w.pushEdit(110, "forbidden", { ...rejected, pts: 30 + i, bodyTrap: trap })
+      assert.equal(event(w, 110).role, "original")
+      assert.equal(event(w, 110).body, "ordinary source evidence")
+      assert.equal(seen.length, 1); assert.equal(plans.length, 0); assert.equal(w.sent.length, 0)
+    }
+    assert.equal(reads, 0)
+    let positiveReads = 0
+    await w.pushEdit(110, "@Kordon okay", { pts: 11, bodyTrap: () => { positiveReads++; return "@Kordon okay" } })
+    assert.equal((await sent(w, 1)).params.message, "🤖 Authorized.")
+    assert.deepEqual(plans, ["okay"]); assert.ok(positiveReads > 0)
+    assert.equal(event(w, 110).role, "edited")
+  }, t)
+})
+
+test("mid-edit native delivery really completes its Effect, native-ID callback and sent SQL; stale continuation stays inert", { timeout: 8000 }, async t => {
+  const w = wire(), entered = Promise.withResolvers(), release = Promise.withResolvers(), acknowledged = Promise.withResolvers()
+  const baseSend = w.client.sendMessage.bind(w.client), ids = [], questions = [], contexts = []
+  w.client.sendMessage = async (target, params) => { if (params.replyTo === 120) { entered.resolve(); await release.promise } return baseSend(target, params) }
+  const driver = { ...w.driver, reply: (request, text, onId, onReceipt) => w.driver.reply(request, text, id => {
+    ids.push([request.id, id]); onId?.(id)
+  }, onReceipt).pipe(Effect.tap(() => Effect.sync(() => { if (request.id === "120") acknowledged.resolve() })),
+    Effect.tapError(error => Effect.sync(() => acknowledged.reject(error)))) }
+  const provider = { planIntent: text => { questions.push(text); return Effect.succeed({ kind: "chat", window: null, text: null }) },
+    answerGeneral: () => Effect.succeed({ status: "answered", answer: "Native reply." }), summarize: () => Effect.die("unexpected"),
+    planFollowUp: input => { contexts.push(input.dialogue.turns.map(turn => turn.utterance)); return Effect.succeed({ kind: "context", answer: "Valid continuation." }) },
+    verifyFollowUp: () => Effect.succeed(true) }
+  t.after(() => release.resolve())
+  await using(w, runBot(driver, provider, { botName: "Kordon" }), async () => {
+    await w.push(120, "@Kordon old request")
+    await entered.promise
+    await w.pushEdit(120, "", { pts: 11 })
+    release.resolve(); await acknowledged.promise
+    assert.deepEqual(ids, [["120", String(w.sent[0].id)]])
+    assert.equal(event(w, w.sent[0].id).role, "sent")
+    await w.push(121, "stale continuation", { header: topic(7, w.sent[0].id) })
+    await w.push(122, "@Kordon current request")
+    const current = await sent(w, 2)
+    await w.push(123, "follow current", { header: topic(7, current.id) })
+    assert.equal((await sent(w, 3)).params.message, "🤖 Valid continuation.")
+    assert.deepEqual(questions, ["old request", "current request"])
+    assert.deepEqual(contexts, [["current request"]])
+  }, t)
+})
+
+test("SDK disconnect revokes issued original AND edit receipts before a clean persisted relink", { timeout: 8000 }, async t => {
+  const w = wire(), seen = [], rejected = Promise.withResolvers()
+  const stop = new AbortController()
+  const running = Effect.runPromise(w.driver.run(message => seen.push(message)), { signal: AbortSignal.any([stop.signal, t.signal]) })
+  const settled = running.then(() => rejected.reject(Error("disconnect must fail the listener")), error => rejected.resolve(error))
+  t.after(async () => { stop.abort(); await settled })
+  await w.attached; await tick()
+  await w.push(130, "original")
+  await w.pushEdit(130, "revision", { pts: 11 })
+  const [original, revision] = seen
+  assert.ok(original); assert.ok(revision.revision)
+  const { UpdateConnectionState } = require("teleproto/network")
+  await w.client.updates.dispatch(new UpdateConnectionState(UpdateConnectionState.disconnected))
+  await rejected.promise; await settled
+  assert.equal(w.subscriptions(), 0); assert.equal(w.destroyed(), 1)
+  for (const request of [original, revision]) {
+    await assert.rejects(Effect.runPromise(w.driver.history(request, { limit: 1 })))
+    await assert.rejects(Effect.runPromise(w.driver.reply(request, "expired")))
+    await assert.rejects(Effect.runPromise(w.driver.recordDirectOriginal(request)))
+    assert.equal(w.driver.memoryIdentity(request), undefined)
+  }
+  const reopened = wire(w.stateDir), fresh = []
+  await using(reopened, reopened.driver.run(message => fresh.push(message)), async () => {
+    await reopened.push(130, "replay", { bodyTrap: () => { throw Error("persisted body opened") } })
+    await reopened.pushEdit(130, "unknown", { pts: 12, bodyTrap: () => { throw Error("old-session edit opened") } })
+    assert.deepEqual(fresh, [])
+    assert.equal(event(reopened, 130).role, "edited")
+    assert.equal(event(reopened, 130).body, null)
+  }, t)
+  assert.equal(reopened.subscriptions(), 0); assert.equal(reopened.destroyed(), 1)
 })
 
 test("receipt identity is native, not a label; time bounds are exclusive and forged/expired receipts fail", { timeout: 8000 }, async () => {
@@ -284,7 +780,7 @@ test("phone setup persists one verified user session; a new driver reopens it fo
   await Promise.race([attached.promise, live.then(() => assert.fail("listener ended before subscribing"))])
   stop.abort(); await assert.rejects(live)
   assert.deepEqual(calls.slice(activeCalls), [["session", "persisted-user-session"]])
-  assert.deepEqual(lastClient.registered, ["connectionState", ["newMessage", "newChannelMessage"]])
+  assert.deepEqual(lastClient.registered, ["connectionState", ["newMessage", "newChannelMessage"], ["editMessage", "editChannelMessage"]])
   const denied = makeTelegramDriver({ ...env, TELEGRAM_ALLOWED_GROUPS: '{"chat:64":["711"]}' }, () => Effect.die("connected despite no selection"))
   for (const effect of [denied.run(() => {}), denied.listenOnly(() => {})])
     await assert.rejects(Effect.runPromise(effect), /--list-chats/u)

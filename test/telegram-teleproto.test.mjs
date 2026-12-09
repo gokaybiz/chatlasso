@@ -96,6 +96,209 @@ test("verified user receives actual TL events and session-bound native sends; in
   await assert.rejects(received.send(peer, params), /session is closed/)
 })
 
+test("native SDK edit and delete operations are exact-peer, account, and session bound", async () => {
+  const { client, calls } = clientFor()
+  let sourcePeer
+  const localPeer = new sdk.Api.InputPeerChat({ chatId: 123456 })
+  const wire = { edits: [], deletes: [] }
+  const { BinaryReader } = require("teleproto/extensions/BinaryReader.js")
+  const roundTrip = value => new BinaryReader(value.getBytes()).tgReadObject()
+  let badAck
+  const editResponse = message => roundTrip(new sdk.Api.Updates({ updates: [new sdk.Api.UpdateEditMessage({ message, pts: 2, ptsCount: 1 })], users: [], chats: [], date: 1, seq: 1 }))
+  client.getInputEntity = async value => { assert.equal(value, sourcePeer); return localPeer }
+  client.invoke = async request => {
+    if (request.className === "messages.EditMessage") wire.edits.push(request)
+    else if (request.className === "messages.DeleteMessages") wire.deletes.push(request)
+    roundTrip(request)
+    if (request.className === "messages.EditMessage") return editResponse(badAck ?? new sdk.Api.Message({ id: request.id,
+      peerId: new sdk.Api.PeerChat({ chatId: 123456 }), fromId: new sdk.Api.PeerUser({ userId: 987654 }), date: 1, message: request.message, out: true }))
+    return roundTrip(new sdk.Api.messages.AffectedMessages({ pts: 1, ptsCount: 1 }))
+  }
+  let received, ready
+  const fiber = Effect.runFork(makeTeleprotoTransport(() => client)(auth, profile, {
+    ready: account => { ready = account }, receive: (raw, send, history, nativeEditOps) => { received = { raw, send, history, nativeEditOps } }
+  }))
+  await waitFor(() => ready)
+  await client.updates.dispatch(update())
+  await waitFor(() => received)
+  const ops = received.nativeEditOps
+  assert.ok(ops)
+  assert.equal(ops.lifetime.aborted, false)
+  const source = sourcePeer = received.raw.message.peerId
+  const ack = await ops.edit(source, { message: 401, text: "🤖 New", formattingEntities: [], linkPreview: false })
+  assert.equal(ack.id, 401)
+  assert.notEqual(ack.peerId, source, "the real SDK response parser returns an independently decoded peer")
+  assert.equal(String(ack.peerId.chatId), String(source.chatId))
+  assert.equal(wire.edits.length, 1)
+  const request = wire.edits[0]
+  assert.equal(request.className, "messages.EditMessage")
+  assert.equal(request.peer, localPeer)
+  assert.equal(request.id, 401); assert.equal(request.message, "🤖 New"); assert.deepEqual(request.entities, []); assert.equal(request.noWebpage, true)
+  assert.equal(Object.hasOwn(request, "replyTo"), false); assert.equal(Object.hasOwn(request, "quoteText"), false)
+  assert.ok(request.getBytes().byteLength > 0)
+  for (const invalidAck of [
+    new sdk.Api.Message({ id: 999, peerId: source, date: 1, message: "wrong ID", out: true }),
+    new sdk.Api.Message({ id: 401, peerId: new sdk.Api.PeerChat({ chatId: 999999 }), date: 1, message: "foreign peer", out: true }),
+    new sdk.Api.Message({ id: 401, peerId: source, date: 1, message: "incoming", out: false })
+  ]) {
+    badAck = invalidAck
+    await assert.rejects(ops.edit(source, { message: 401, text: "not fabricated", formattingEntities: [], linkPreview: false }), /edit failed/)
+  }
+  badAck = undefined
+  await ops.remove(source, [402, 403])
+  assert.equal(wire.deletes.length, 1)
+  assert.equal(wire.deletes[0].className, "messages.DeleteMessages")
+  assert.deepEqual(wire.deletes[0].id, [402, 403])
+  assert.equal(wire.deletes[0].revoke, true)
+  assert.equal(wire.deletes[0].id.every(Number.isSafeInteger), true)
+  const before = [wire.edits.length, wire.deletes.length]
+  await assert.rejects(ops.edit(new sdk.Api.PeerChat({ chatId: 123456 }), { message: 401, text: "x", formattingEntities: [], linkPreview: false }))
+  await assert.rejects(ops.edit(source, { message: 51, text: "x", formattingEntities: [], linkPreview: false }))
+  await assert.rejects(ops.remove(source, [402, 0]))
+  await assert.rejects(ops.remove(source, ["403"]))
+  await assert.rejects(ops.remove(source, [402, , 403]))
+  assert.deepEqual([wire.edits.length, wire.deletes.length], before)
+  const started = Promise.withResolvers(), proceed = Promise.withResolvers()
+  client.deleteMessages = async () => { started.resolve(); await proceed.promise }
+  const pendingDelete = ops.remove(source, [404])
+  await started.promise
+  const stateModule = require("teleproto/network")
+  await client.updates.dispatch(new stateModule.UpdateConnectionState(stateModule.UpdateConnectionState.disconnected))
+  proceed.resolve()
+  await assert.rejects(pendingDelete, /deletion failed/)
+  const disconnectedExit = await Effect.runPromise(Fiber.await(fiber))
+  assert.equal(Exit.isFailure(disconnectedExit), true)
+  await waitFor(() => calls.destroyed === 1)
+  assert.equal(ops.lifetime.aborted, true)
+  await assert.rejects(ops.remove(source, [402]))
+})
+
+test("edit account replacement and only the typed SDK no-change error are handled safely", async () => {
+  let current = 987654
+  const { client, calls } = clientFor(async () => new sdk.Api.User({ id: current, bot: false }))
+  let sourcePeer
+  let invokeCount = 0
+  client.getInputEntity = async () => new sdk.Api.InputPeerChat({ chatId: 123456 })
+  client.invoke = async () => { invokeCount++; throw new (require("teleproto/errors/RPCErrorList.js").MessageNotModifiedError)({ request: {} }) }
+  let received, ready
+  const fiber = Effect.runFork(makeTeleprotoTransport(() => client)(auth, profile, {
+    ready: account => { ready = account }, receive: (raw, send, history, nativeEditOps) => { received = { raw, nativeEditOps } }
+  }))
+  await waitFor(() => ready)
+  await client.updates.dispatch(update())
+  await waitFor(() => received)
+  const ops = received.nativeEditOps
+  sourcePeer = received.raw.message.peerId
+  const input = { message: 401, text: "same", formattingEntities: [], linkPreview: false }
+  assert.deepEqual(await ops.edit(sourcePeer, input), { unchanged: true })
+  client.invoke = async () => { throw new Error("MESSAGE_NOT_MODIFIED") }
+  await assert.rejects(ops.edit(sourcePeer, input), /edit failed/)
+  client.invoke = async () => { invokeCount++; current = 987655; throw new Error("offline") }
+  await assert.rejects(ops.edit(sourcePeer, input), /edit failed/)
+  await assert.rejects(ops.remove(sourcePeer, [402]), /Invalid Telegram delete target/)
+  assert.equal(invokeCount, 2)
+  const exit = await Effect.runPromise(Fiber.await(fiber))
+  assert.equal(Exit.isFailure(exit), true)
+  await waitFor(() => calls.destroyed === 1)
+})
+
+// Keep the real SDK edit/delete methods AND response parser; only the network invoke is replaced.
+async function rpcOps(t, channel = false) {
+  let current = 987654, checks = 0, received, ready, mode = "valid", gate
+  const { client, calls } = clientFor(async () => { checks++; return new sdk.Api.User({ id: current, bot: false }) })
+  const { BinaryReader } = require("teleproto/extensions/BinaryReader.js")
+  const roundTrip = value => new BinaryReader(value.getBytes()).tgReadObject()
+  const requests = [], nativePeer = channel ? new sdk.Api.PeerChannel({ channelId: 6100n }) : new sdk.Api.PeerChat({ chatId: 123456n })
+  const inputPeer = channel ? new sdk.Api.InputPeerChannel({ channelId: 6100n, accessHash: 1n }) : new sdk.Api.InputPeerChat({ chatId: 123456n })
+  client.getInputEntity = async value => { assert.equal(value, received.raw.message.peerId); return inputPeer }
+  client.invoke = async request => {
+    requests.push(roundTrip(request))
+    if (gate) { gate.entered.resolve(); await gate.release.promise }
+    if (mode === "unchanged") throw new (require("teleproto/errors/RPCErrorList.js").MessageNotModifiedError)({ request })
+    if (request.className === "messages.EditMessage") {
+      const message = new sdk.Api.Message({ id: request.id, date: 1, out: true, peerId: nativePeer,
+        fromId: new sdk.Api.PeerUser({ userId: 987654n }), message: request.message })
+      const Type = channel ? sdk.Api.UpdateEditChannelMessage : sdk.Api.UpdateEditMessage
+      return roundTrip(new sdk.Api.Updates({ updates: [new Type({ message, pts: 4, ptsCount: 1 })], users: [], chats: [], date: 1, seq: 1 }))
+    }
+    return roundTrip(new sdk.Api.messages.AffectedMessages({ pts: 5, ptsCount: 1 }))
+  }
+  const fiber = Effect.runFork(makeTeleprotoTransport(() => client)(auth, profile, {
+    ready: account => { ready = account }, receive: (raw, send, history, ops) => { received = { raw, send, history, ops } }
+  }))
+  t.after(() => Effect.runPromise(Fiber.interrupt(fiber)))
+  await waitFor(() => ready)
+  const Type = channel ? sdk.Api.UpdateNewChannelMessage : sdk.Api.UpdateNewMessage
+  await client.updates.dispatch(new Type({ message: new sdk.Api.Message({ id: 51, peerId: nativePeer,
+    fromId: new sdk.Api.PeerUser({ userId: 111n }), date: 1, message: "source" }), pts: 2, ptsCount: 1 }))
+  assert.ok(received.ops)
+  return { client, calls, requests, fiber, peer: received.raw.message.peerId, ops: received.ops, checks: () => checks,
+    setCurrent: value => { current = value }, setMode: value => { mode = value },
+    gate: () => { gate = { entered: Promise.withResolvers(), release: Promise.withResolvers() }; t.after(() => gate.release.resolve()); return gate } }
+}
+
+for (const channel of [false, true]) test(`real SDK ${channel ? "channel" : "basic group"} responses round-trip without peer object identity assumptions`, async t => {
+  const f = await rpcOps(t, channel), params = { message: 401, text: "🤖 Native update", formattingEntities: [], linkPreview: false }
+  const checked = f.checks(), count = f.requests.length
+  const clone = channel ? new sdk.Api.PeerChannel({ channelId: 6100n }) : new sdk.Api.PeerChat({ chatId: 123456n })
+  await assert.rejects(f.ops.edit(clone, params))
+  await assert.rejects(f.ops.edit(f.peer, { ...params, message: 51 }))
+  await assert.rejects(f.ops.remove(clone, [402]))
+  await assert.rejects(f.ops.remove(f.peer, [402, -1]))
+  assert.equal(f.checks(), checked, "invalid targets must fail even before authentication RPCs")
+  assert.equal(f.requests.length, count)
+  const ack = await f.ops.edit(f.peer, params)
+  assert.equal(ack.id, 401); assert.equal(ack.peerId.className, f.peer.className); assert.notEqual(ack.peerId, f.peer)
+  assert.equal(String(ack.peerId[channel ? "channelId" : "chatId"]), String(f.peer[channel ? "channelId" : "chatId"]))
+  assert.equal(f.requests[0].className, "messages.EditMessage")
+  assert.equal(f.requests[0].id, 401); assert.equal(f.requests[0].message, params.text)
+  assert.equal(f.requests[0].noWebpage, true); assert.deepEqual(f.requests[0].entities, [])
+  await f.ops.remove(f.peer, [402, 403])
+  assert.equal(f.requests[1].className, channel ? "channels.DeleteMessages" : "messages.DeleteMessages")
+  assert.deepEqual(f.requests[1].id, [402, 403])
+  if (!channel) assert.equal(f.requests[1].revoke, true)
+})
+
+for (const operation of ["delete", "unchanged"]) test(`account replacement during real SDK ${operation} cannot acknowledge success`, async t => {
+  const f = await rpcOps(t), gate = f.gate()
+  if (operation === "unchanged") f.setMode("unchanged")
+  const result = operation === "delete" ? f.ops.remove(f.peer, [402])
+    : f.ops.edit(f.peer, { message: 401, text: "same", formattingEntities: [], linkPreview: false })
+  const rejected = assert.rejects(result, /failed/)
+  await gate.entered.promise
+  f.setCurrent(987655); gate.release.resolve()
+  await rejected
+  const exit = await Effect.runPromise(Fiber.await(f.fiber))
+  assert.equal(Exit.isFailure(exit), true); assert.equal(f.calls.destroyed, 1)
+})
+
+test("disconnect while the actual SDK delete RPC is gated revokes the capability", async t => {
+  const f = await rpcOps(t, true), gate = f.gate()
+  const rejected = assert.rejects(f.ops.remove(f.peer, [402]), /failed/)
+  await gate.entered.promise
+  const { UpdateConnectionState } = require("teleproto/network")
+  await f.client.updates.dispatch(new UpdateConnectionState(UpdateConnectionState.disconnected))
+  gate.release.resolve(); await rejected
+  assert.equal(Exit.isFailure(await Effect.runPromise(Fiber.await(f.fiber))), true)
+  assert.equal(f.ops.lifetime.aborted, true); assert.equal(f.calls.destroyed, 1)
+  const before = f.requests.length
+  await assert.rejects(f.ops.remove(f.peer, [402]))
+  assert.equal(f.requests.length, before)
+})
+
+for (const missing of ["editMessage", "deleteMessages"]) test(`no native edit capability is exposed when ${missing} is absent`, async t => {
+  const { client, calls } = clientFor(); client[missing] = undefined
+  let received, ready
+  const fiber = Effect.runFork(makeTeleprotoTransport(() => client)(auth, profile, {
+    ready: () => { ready = true }, receive: (raw, send, history, ops) => { received = { raw, send, ops } }
+  }))
+  t.after(() => Effect.runPromise(Fiber.interrupt(fiber)))
+  await waitFor(() => ready); await client.updates.dispatch(update())
+  assert.equal(received.ops, undefined)
+  await received.send(received.raw.message.peerId, { replyTo: 51, message: "ordinary send still works", formattingEntities: [], linkPreview: false })
+  assert.equal(calls.sends.length, 1)
+})
+
 test("passive listener authenticates but registers no message subscription", async () => {
   const { client, calls } = clientFor()
   const names = [], on = client.updates.on.bind(client.updates)

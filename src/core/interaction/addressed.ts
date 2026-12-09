@@ -30,12 +30,13 @@ export const fillSummaryScope = Effect.fn("ChatLasso.fillSummaryScope")(function
 
 /** No history or delivery capability here. Only a checked intent can reach a scoped memory function. */
 export const addressedAction = Effect.fn("ChatLasso.addressedAction")(function*(services: Services, message: ChatMessage,
-  utterance: string, context: LanguageContext, max: number, maxChars: number): Effect.fn.Return<Action, Error> {
+  utterance: string, context: LanguageContext, max: number, maxChars: number, isCurrent?: () => boolean): Effect.fn.Return<Action, Error> {
   const ui = mentionText(context.language), { planner, memory } = services
   if (!planner.planIntent || JSON.stringify(intentInput(utterance)).length > maxChars) return reply(ui.failed)
   const raw = yield* planner.planIntent(utterance, context)
   const intent = resolveIntent(raw, utterance, max, message.timestamp)
   if (!intent) return reply(ui.clarify)
+  if (isCurrent && !isCurrent()) return reply(ui.failed)
   switch (intent.kind) {
     case "countCharacters": case "countWords": case "countLetter": {
       const supplied = intent.kind === "countLetter" ? hasLetterOperands(message.text, intent.text, intent.needle) : message.text.includes(intent.text)
@@ -50,12 +51,15 @@ export const addressedAction = Effect.fn("ChatLasso.addressedAction")(function*(
     case "clarify": return reply(ui.clarify)
     case "refuse": return reply(replyText(context.language).generalRefused)
   }
+  // Edits are requests to replace a message, never authorization to rewrite persistent notes.
+  if ((intent.kind === "remember" || intent.kind === "forget") && message.revision) return reply(ui.editedNote)
   // Removing a mid-sentence handle can join two fragments that were never one note in the original.
   if ((intent.kind === "remember" || intent.kind === "forget") && !message.text.includes(intent.text)) return reply(ui.clarify)
   if (!memory || !services.identity) return reply(ui.unavailable)
   const identity = yield* Effect.try(() => services.identity!(message))
   if (!identity || !validKey(identity.namespace) || !validKey(identity.author)) return reply(ui.unavailable)
   const scope = { namespace: identity.namespace, chatId: message.chatId, threadId: message.threadId }
+  if (isCurrent && !isCurrent()) return reply(ui.failed)
   switch (intent.kind) {
     case "remember": {
       const result = yield* memory.add(scope, identity.author, intent.text)

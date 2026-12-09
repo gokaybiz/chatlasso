@@ -16,6 +16,7 @@ export interface ChatGrant {
 export interface ChatInput {
   readonly hint: string
   readonly accepts: (value: string) => boolean
+  readonly resolve?: (value: string, signal?: AbortSignal) => Promise<ChatChoice>
 }
 
 /** A wildcard is an account-level policy, never a native peer or sender ID. */
