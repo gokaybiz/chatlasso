@@ -161,7 +161,8 @@ test("compiled private WhatsApp CLI resolves a phone to an explicit canonical-LI
   assert.deepEqual(records.filter(x=>x.kind==="plan").map(x=>x.text),["hello there"],JSON.stringify(records))
   assert.deepEqual(records.filter(x=>x.kind==="connect").map(x=>x.purpose),["live"])
   assert.deepEqual(records.filter(x=>x.kind==="model").map(x=>x.text),["hello there"])
-  assert.deepEqual(records.filter(x=>["blocked-io","history","history-model","unexpected-model","unexpected-send"].includes(x.kind)),[])
+  assert.deepEqual(records.filter(x=>["blocked-io","history-model","unexpected-model","unexpected-send"].includes(x.kind)),[])
+  assert.equal(records.filter(x=>x.kind==="history").length,1,"only the admitted runtime answer may request ambient history")
   assert.equal(records.filter(x=>x.kind==="foreign-body-read").length,0)
   assert.deepEqual(records.filter(x=>x.kind==="send").map(x=>[x.chat,x.quoteChat,x.quoteId,x.text]),[["881@lid","881@lid","allowed-1","🤖 Fixture reply"]])
 

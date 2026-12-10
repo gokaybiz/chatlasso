@@ -14,21 +14,36 @@ export interface MemoryScope {
   readonly threadId: string
 }
 
+export interface MemoryProvenance {
+  readonly savedByLabel?: string
+  readonly sourceLabel?: string
+  readonly sourceTime?: number
+}
+
+export interface MemoryEntry extends MemoryProvenance { readonly text: string }
+
+/** Public attribution is display-only; strip controls and bound it before persistence or rendering. */
+export function publicMemoryLabel(value: unknown): string | undefined {
+  if (typeof value !== "string") return
+  const label = value.replace(/[\p{C}\s]+/gu, " ").trim().slice(0, 120).trim()
+  return label || undefined
+}
+
 export interface MemoryStore {
-  list(scope: MemoryScope): Effect.Effect<readonly string[], Error>
-  add(scope: MemoryScope, author: string, text: string): Effect.Effect<"added" | "duplicate" | "full", Error>
+  list(scope: MemoryScope): Effect.Effect<readonly MemoryEntry[], Error>
+  add(scope: MemoryScope, author: string, text: string, provenance?: MemoryProvenance): Effect.Effect<"added" | "duplicate" | "full", Error>
   forget(scope: MemoryScope, author: string, text: string): Effect.Effect<boolean, Error>
 }
 
 export interface MemoryQuery {
   readonly utterance: string
-  readonly notes: readonly string[]
+  readonly notes: readonly MemoryEntry[]
 }
 
 /** Validate model-selected 1-based slots and map them only to actual note text. */
-export function selectedNotes(slots: unknown, notes: readonly string[]): readonly string[] | undefined {
+export function selectedNotes<T>(slots: unknown, notes: readonly T[]): readonly T[] | undefined {
   if (!Array.isArray(slots)) return
-  const selected: string[] = []
+  const selected: T[] = []
   const seen = new Set<number>()
   for (const slot of slots) {
     if (!Number.isSafeInteger(slot) || (slot as number) < 1 || (slot as number) > notes.length || seen.has(slot as number)) return

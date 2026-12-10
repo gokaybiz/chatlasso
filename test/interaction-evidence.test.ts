@@ -44,14 +44,14 @@ test("review withholds a wake-up inference, an unrelated complaint and a diagnos
       reviewed.push(f.q); return JSON.stringify({ verdict:f.valid ? "answer" : "insufficient", quotes:[] })
     }),
     generateGeneralText: req => Effect.sync(() => {
-      assert.deepEqual(JSON.parse(req.input), { question:banter })
+      const input = JSON.parse(req.input); assert.equal(input.question,banter); assert.ok(input.ambientContext)
       assert.match(req.instructions, /Only edit spelling when asked or when ambiguity prevents an answer/)
       return JSON.stringify({ status:"answered", answer:punchline })
     })
   })
   const plans = Object.fromEntries([...cases.map(({ q }) => [q, { kind: "ask" as const, window: "2", text: null }]), [banter, { kind: "chat" as const, window: null, text: null }]])
   await Effect.runPromise(runBot(driver, withIntentPlans(provider, plans), { botName:"Gokai", mood:"playful" }))
-  assert.deepEqual(reviewed, cases.map(c => c.q)); assert.deepEqual(searched, ["0", "1", "2", "3"])
+  assert.deepEqual(reviewed, cases.map(c => c.q)); assert.deepEqual(searched, ["0", "0", "1", "1", "2", "2", "3", "3", "hi"])
   assert.equal(delivered.length, 5)
   for (const [i, f] of cases.entries()) {
     if (f.valid) assert.equal(delivered[i], `${f.proposed}\n“${f.source}” — Reader`)

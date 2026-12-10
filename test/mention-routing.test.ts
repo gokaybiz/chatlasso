@@ -42,7 +42,7 @@ test("only explicit mentions are planned; scoped summary/ask reuse history, othe
     verifyAnswer:()=>Effect.succeed(true), answerGeneral:q=>Effect.sync(()=>{assert.equal(q,cases[2]![0]);return {status:"answered" as const,answer:"Rain taps the roof."}})
   }
   await Effect.runPromise(runBot(driver,provider,{botName:"Gokai",mood:"playful"}))
-  assert.deepEqual(planned,cases.map(c=>c[0]));assert.deepEqual(read,[["p0",20001,end-7*86400_000],["p1",2,undefined]])
+  assert.deepEqual(planned,cases.map(c=>c[0]));assert.deepEqual(read,[["p0",20001,end-7*86400_000],["p1",50,undefined],["p1",2,undefined],["p2",50,undefined]])
   assert.equal(sent.size,cases.length+1);assert.match(sent.get("p0")!,/rehearsal/);assert.match(sent.get("p1")!,/Friday/)
   assert.equal(sent.get("p2"),"Rain taps the roof.");assert.match(sent.get("usage")!,/@Gokai/);assert.equal(sent.has("slash"),false)
 })
@@ -83,14 +83,18 @@ test("only the original public handle authorizes a request; native stripping can
     row("both", "@1234 @Gokai Write a poem", { mentionsSelf: true, textWithoutSelfMention: "Write a poem" }),
     row("splice", "Remember red @Gokai door")
   ]
-  await Effect.runPromise(runBot({ run: emit => Effect.sync(() => events.forEach(emit)), history: unused,
-    reply: request => Effect.sync(() => { sends.push(request.id) }),
+  let releaseBoth!: () => void, releaseSplice!: () => void
+  const bothSent = new Promise<void>(resolve => { releaseBoth = resolve }), spliceSent = new Promise<void>(resolve => { releaseSplice = resolve })
+  await Effect.runPromise(runBot({ run: emit => Effect.promise(async () => {
+      emit(events[0]!); emit(events[1]!); emit(events[2]!); await bothSent; emit(events[3]!); await spliceSent
+    }), history: unused,
+    reply: request => Effect.sync(() => { sends.push(request.id); if (request.id === "both") releaseBoth(); if (request.id === "splice") releaseSplice() }),
     memoryIdentity: () => ({ namespace: "fixture", author: "member" }) }, {
     summarize: unused, planIntent: q => Effect.sync(() => {
       planned.push(q)
       return q.includes("Remember") ? plan("remember", null, "red door") : plan("chat")
     }), answerGeneral: () => Effect.succeed({ status: "answered", answer: "A poem." })
-  }, { botName: "Gokai", memory: { list: unused, forget: unused, add: (_, __, s) => Effect.sync(() => { writes.push(s); return "added" as const }) } }))
+  }, { botName: "Gokai", memory: { list: () => Effect.succeed([]), forget: unused, add: (_, __, s) => Effect.sync(() => { writes.push(s); return "added" as const }) } }))
   assert.deepEqual(planned, ["Write a poem", "Remember red door"])
   assert.deepEqual(sends, ["both", "splice"])
   assert.deepEqual(writes, [])
@@ -146,18 +150,60 @@ test("notes require an explicit live address and stable identity; recall renders
   const results=new Map<string,string>(), called:string[]=[], picked:string[][]=[]
   const provider:SummaryProvider={summarize:unused,planIntent:q=>Effect.sync(()=>{called.push(q);return q===save?plan("remember",null,note):q===forget?plan("forget",null,note):
     q==="Store a made-up note."?plan("remember",null,"NOT IN REQUEST"):plan("recall")}),
-    pickMemories:q=>Effect.sync(()=>{assert.deepEqual(Object.keys(q).sort(),["notes","utterance"]);picked.push([...q.notes]);return q.utterance===recall?[1]:[9]})}
+    pickMemories:q=>Effect.sync(()=>{assert.deepEqual(Object.keys(q).sort(),["notes","utterance"]);picked.push(q.notes.map(note=>note.text));return q.utterance===recall?[1]:[9]})}
   await Effect.runPromise(runBot({run:emit=>Effect.sync(()=>rows.forEach(emit)),history:unused,
     memoryIdentity:r=>r.id==="unknown"?undefined:{namespace:"mock/one",author:r.id==="wrong"?"second":"first"},
     reply:(r,text)=>Effect.sync(()=>{results.set(r.id,text)})}, provider,{botName:"Gokai",memory}))
   assert.equal(called.length,rows.length-2);assert.equal(results.size,rows.length-2);assert.deepEqual(picked,[[note],[note]])
-  assert.equal(results.get("correct"),"• "+note);for(const [id,text] of results)if(id!=="correct")assert.ok(!text.includes(note),id)
+  assert.equal(results.get("correct"),"• "+note+" (saved by Peer)");for(const [id,text] of results)if(id!=="correct")assert.ok(!text.includes(note),id)
   assert.deepEqual(await Effect.runPromise(memory.list({namespace:"mock/one",chatId:"test-room",threadId:"test-thread"})),[])
+})
+
+test("structured recall selects an exact provenance-bearing note for teacher questions, even with duplicate text", async () => {
+  const request = row("recall", "@Gokai what did Mira teach you?")
+  const notes = [
+    { text: "green ink", savedByLabel: "Mira", sourceLabel: "Ravi" },
+    { text: "green ink", savedByLabel: "Ravi", sourceLabel: "Mira" }
+  ]
+  let output = ""
+  const provider: SummaryProvider = {
+    summarize: unused,
+    planIntent: () => Effect.succeed(plan("recall")),
+    pickMemories: query => Effect.sync(() => {
+      assert.deepEqual(query.notes, notes)
+      assert.equal(query.utterance, "what did Mira teach you?")
+      return [1]
+    })
+  }
+  await Effect.runPromise(runBot({ run: emit => Effect.sync(() => emit(request)), history: unused,
+    memoryIdentity: () => ({ namespace: "fixture", author: "reader" }),
+    reply: (_request, text) => Effect.sync(() => { output = text }) }, provider, { botName: "Gokai",
+    memory: { list: () => Effect.succeed(notes), add: unused, forget: unused } }))
+  assert.match(output, /green ink.*saved by Mira.*source: Ravi/u)
+  assert.doesNotMatch(output, /saved by Ravi|source: Mira/u)
+})
+
+test("recall provenance uses the request locale and does not expose English labels in Turkish", async () => {
+  const request = row("recall-tr", "@Gokai hangi notu kaydettik?", { speaker: "Ravi" })
+  const provider: SummaryProvider = {
+    summarize: unused,
+    planIntent: () => Effect.succeed(plan("recall")),
+    pickMemories: () => Effect.succeed([1])
+  }
+  let output = ""
+  await Effect.runPromise(runBot({ run: emit => Effect.sync(() => emit(request)), history: unused,
+    memoryIdentity: () => ({ namespace: "fixture", author: "ravi" }),
+    reply: (_request, text) => Effect.sync(() => { output = text }) }, provider, { botName: "Gokai",
+    memory: { list: () => Effect.succeed([{ text: "Fenerbahçe", savedByLabel: "Mira", sourceLabel: "Ravi" }]),
+      add: unused, forget: unused } }))
+  assert.match(output, /kaydeden Mira/u)
+  assert.match(output, /kaynak: Ravi/u)
+  assert.doesNotMatch(output, /saved by|source:/iu)
 })
 
 test("on quoted turns a checked chat revision does not fetch again; a new explicit scope gets a new cutoff", {timeout:8_000},async()=>{
   const texts=["@Gokai What did we decide?", "Describe the same result briefly.", "@Gokai Revise that draft.", "@Gokai Check the last two now."]
-  const planCalls:string[]=[],hist:string[]=[],deliveries:string[]=[],answers:string[]=[]
+  const planCalls:string[]=[],hist:{id:string;limit:number}[]=[],deliveries:string[]=[],answers:string[]=[]
   let finish!:()=>void, emit!: (r:ChatMessage)=>void;const done=new Promise<void>(resolve=>{finish=resolve})
   const send=(i:number)=>emit(row("q"+i,texts[i]!,{timestamp:end+i*1000,replyToId:i?"out-"+(i-1):undefined}))
   const provider:SummaryProvider={summarize:unused,planIntent:q=>Effect.sync(()=>{
@@ -166,10 +212,10 @@ test("on quoted turns a checked chat revision does not fetch again; a new explic
     verifyFollowUp:()=>Effect.succeed(true),answer:i=>Effect.sync(()=>{answers.push(i.windowEnd!);return {found:true,answer:"Friday.",language:"en",evidence:[{message:1,quote:"Friday"}]}}),
     verifyAnswer:()=>Effect.succeed(true)}
   await Effect.runPromise(runBot({run:push=>Effect.promise(async()=>{emit=push;send(0);await done}),
-    history:(anchor,q)=>Effect.sync(()=>{hist.push(anchor.id);assert.equal(q.limit,anchor.id==="q0"?20001:2);return {complete:true,messages:[row("fact","Friday is the day.",{timestamp:end-1})]}}),
+    history:(anchor,q)=>Effect.sync(()=>{hist.push({id:anchor.id,limit:q.limit});if(q.limit!==50)assert.equal(q.limit,anchor.id==="q0"?20001:2);return {complete:true,messages:[row("fact","Friday is the day.",{timestamp:end-1})]}}),
     reply:(_,s,reg)=>Effect.sync(()=>{const i=deliveries.length;deliveries.push(s);reg?.("out-"+i);if(i+1<texts.length)send(i+1);else finish()})},
     provider,{botName:"Gokai"}))
   assert.deepEqual(planCalls,[texts[0],texts[2],texts[3]].map(t=>t!.slice(7)))
-  assert.deepEqual(hist,["q0","q3"]);assert.deepEqual(answers,[new Date(end).toISOString(),new Date(end+3000).toISOString()])
+  assert.deepEqual(hist,[{id:"q0",limit:50},{id:"q0",limit:20001},{id:"q1",limit:50},{id:"q2",limit:50},{id:"q3",limit:50},{id:"q3",limit:2}]);assert.deepEqual(answers,[new Date(end).toISOString(),new Date(end+3000).toISOString()])
   assert.deepEqual(deliveries.slice(1,3),["A shorter draft.","A shorter draft."])
 })

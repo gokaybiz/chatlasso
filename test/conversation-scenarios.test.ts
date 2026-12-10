@@ -177,7 +177,7 @@ test("grounded questions bind citations to the chronological originals; missing 
     const { provider, requests, errors, finish } = openAI(script)
     const driver = singleMessageDriver(root, rows, delivered, anchor => historyAnchors.push(anchor.id))
     await Effect.runPromise(runBot(driver, provider, { botName: "Gokai", maxMessages: 3 }), { signal: AbortSignal.timeout(8_000) })
-    assert.deepEqual(errors, [], `mode=${mode}; delivered=${JSON.stringify(delivered)}; requests=${requests.length}`); finish(); assert.deepEqual(historyAnchors, [root.id])
+    assert.deepEqual(errors, [], `mode=${mode}; delivered=${JSON.stringify(delivered)}; requests=${requests.length}`); finish(); assert.deepEqual(historyAnchors, [root.id, root.id])
     assert.deepEqual(delivered.map(x => x.native), [root.id]); assert.equal(requests.length, mode === "grounded" ? 4 : 3)
     if (mode === "grounded") assert.equal(delivered[0]!.text, `Mina will deploy on Monday after tests pass.\n“${quote}” — Lea`)
     if (mode === "missing") assert.match(delivered[0]!.text, /couldn't find|could not find|not find/i)
@@ -200,7 +200,7 @@ test("a pending summary scope reply cannot switch into note authorization", asyn
     forget: (scope, author, text) => Effect.andThen(Effect.sync(() => { calls.forget++ }), memory.forget(scope, author, text))
   }
   const before = await Effect.runPromise(memory.list(scope))
-  assert.deepEqual(before, ["existing note"])
+  assert.deepEqual(before, [{ text: "existing note" }])
   const root = at("scope-root", "@Gokai summarize the room")
   const reply = at("scope-reply", "remember green ink", { replyToId: "native:scope-root", sequence: 11, timestamp: root.timestamp + 1 })
   const script: Step[] = [
@@ -272,11 +272,11 @@ test("OpenAI-decoded note lifecycle persists and enforces author and namespace s
     if (op.id === "recall") assert.match(delivered[0]!.text, /green ink/)
     if (op.id === "wrong-author") {
       assert.match(delivered[0]!.text, /couldn't find that exact note/i)
-      assert.deepEqual(await Effect.runPromise(memory.list({ namespace: "account-a", chatId: "note-room", threadId: "thread-a" })), ["green ink"])
+      assert.deepEqual(await Effect.runPromise(memory.list({ namespace: "account-a", chatId: "note-room", threadId: "thread-a" })), [{ text: "green ink", savedByLabel: "Lea" }])
     }
     if (op.id === "owner-forget") assert.match(delivered[0]!.text, /forgot|removed/i)
     if (op.id === "recall") {
-      assert.deepEqual(await Effect.runPromise(memory.list({ namespace: "account-a", chatId: "note-room", threadId: "thread-a" })), ["green ink"])
+      assert.deepEqual(await Effect.runPromise(memory.list({ namespace: "account-a", chatId: "note-room", threadId: "thread-a" })), [{ text: "green ink", savedByLabel: "Lea" }])
       assert.deepEqual(await Effect.runPromise(memory.list({ namespace: "account-a", chatId: "elsewhere", threadId: "thread-a" })), [])
       assert.deepEqual(await Effect.runPromise(memory.list({ namespace: "account-b", chatId: "note-room", threadId: "thread-a" })), [])
     }
@@ -286,7 +286,7 @@ test("OpenAI-decoded note lifecycle persists and enforces author and namespace s
   assert.deepEqual(await Effect.runPromise(memory.list({ namespace: "account-b", chatId: "note-room", threadId: "thread-a" })), [])
   assert.deepEqual(actual, [
     "remember: Saved to this conversation’s notes.",
-    "recall: • green ink",
+    "recall: • green ink 👤 Lea",
     "wrong-author: I couldn't find that exact note among the ones you saved here.",
     "owner-forget: Removed your note."
   ])

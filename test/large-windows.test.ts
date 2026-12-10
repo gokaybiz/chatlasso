@@ -71,7 +71,7 @@ test("20,001 count requests do no work; count and time asks search only the newe
   for (const window of ["20000", "2 days"]) {
     scanned = 0; batches = 0; verified = 0
     const answer = await run(command(fx.ask(window, "What was the late decision?")), rows, provider)
-    assert.deepEqual(answer.queries, [window === "20000" ? top : top + 1])
+    assert.deepEqual(answer.queries, [50, window === "20000" ? top : top + 1])
     assert.equal(scanned, top); assert.ok(batches > 1, "scanned all batches"); assert.equal(verified, 1)
     assert.equal(answer.replies.length, 1); assert.match(answer.replies[0]!, /late decision was Friday/)
     assert.match(answer.replies[0]!, /The late decision: Friday\./)

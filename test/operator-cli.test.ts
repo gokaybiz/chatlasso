@@ -59,6 +59,7 @@ const log=x=>appendFileSync(process.env.TRACE, JSON.stringify(x)+"\\n");`
             got.add(m); emit(m)
           }
         }),
+        history:(r,q)=>Effect.sync(()=>{if(!got.has(r))throw Error('foreign receipt'); if(q.limit!==50)throw Error('unexpected evidence read'); return {messages:[],complete:false}}),
         reply:(r,text)=>Effect.sync(()=>{ if(!got.has(r))throw Error('foreign receipt'); log(['reply',label,r.chatId,r.id,text])})
       }}
     }`)
@@ -117,7 +118,7 @@ test("active listeners use the injected note-store layer and keep plugin directo
   const layer = Layer.succeed(NoteStores, NoteStores.of({ forDirectory: directory => {
     directories.push(directory)
     return Effect.succeed({
-      list: () => Effect.succeed([] as readonly string[]),
+      list: () => Effect.succeed([]),
       add: (_scope, author, text) => Effect.sync(() => {
         saved.push({ directory, author, text })
         return "added" as const
@@ -189,7 +190,7 @@ test("two plugins with identical account/actor/room IDs keep separate notes and 
   assert.deepEqual(replyIds.sort(), ["a1","a2","b1","b2"])
   for (const { binding, label } of specs) {
     const notes = await Effect.runPromise(makeSqliteMemory(join(dir,"plugins",binding)).list({ namespace:"same-account",chatId:"room",threadId:"room" }))
-    assert.deepEqual(notes, ["marker "+label+"1"])
+    assert.deepEqual(notes, [{ text: "marker "+label+"1", savedByLabel: "Same" }])
   }
 })
 

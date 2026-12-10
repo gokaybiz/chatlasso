@@ -58,7 +58,7 @@ test("a genuine miss names the question and actual coverage in the context langu
   const root = {...message(700, "Requester", fx.ask("600", q)), historical:false}
   let text = ""
   await Effect.runPromise(fx.run({run:e=>Effect.sync(()=>e(root)),history:()=>Effect.succeed({messages:rows,complete:true}),
-    reply:(_,s,register)=>Effect.sync(()=>{assert.equal(register,undefined);text=s})},{summarize:()=>Effect.die("unexpected"),
+    reply:(_,s,register)=>Effect.sync(()=>{assert.equal(typeof register,"function");text=s})},{summarize:()=>Effect.die("unexpected"),
     selectEvidence:()=>Effect.succeed({refused:false,messages:[]}), answer:()=>Effect.succeed({found:false,language:"fr",answer:"invented claim",evidence:[]})}))
   assert.match(text,/İncelediğim 600 mesajda “Asya bugün neler anlattı\?” sorusunun yanıtını bulamadım\./)
   assert.doesNotMatch(text,/Olası bir yanıt|invented claim|\/ask/); assert.match(text, /Daha fazla mesajla tekrar deneyin: 1200$/)

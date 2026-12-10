@@ -3,8 +3,8 @@ import type { ChatMessage } from "../message.js"
 import type { SummaryProvider } from "../ports/capabilities.js"
 import { intentInput, resolveIntent, type AskIntent } from "./intent.js"
 import type { LanguageContext } from "../i18n/language.js"
-import { MAX_NOTE_CHARS, MAX_NOTES, selectedNotes, type MemoryIdentity, type MemoryStore } from "../ports/memory.js"
-import { mentionText, replyText } from "../i18n/catalog.js"
+import { MAX_NOTE_CHARS, MAX_NOTES, publicMemoryLabel, selectedNotes, type MemoryIdentity, type MemoryStore } from "../ports/memory.js"
+import { copyFor, mentionText, replyText } from "../i18n/catalog.js"
 import { countText, hasLetterOperands } from "./count-text.js"
 import { decideSummaryScope, needsScope, numericScopeLiteral, type SummarySlot, type SummaryDecision } from "../summary/scope.js"
 
@@ -62,19 +62,22 @@ export const addressedAction = Effect.fn("ChatLasso.addressedAction")(function*(
   if (isCurrent && !isCurrent()) return reply(ui.failed)
   switch (intent.kind) {
     case "remember": {
-      const result = yield* memory.add(scope, identity.author, intent.text)
+      const result = yield* memory.add(scope, identity.author, intent.text, { savedByLabel: publicMemoryLabel(message.speaker) })
       return reply(result === "added" ? ui.added : result === "duplicate" ? ui.duplicate : result === "full" ? ui.full : ui.failed)
     }
     case "forget": return reply((yield* memory.forget(scope, identity.author, intent.text)) === true ? ui.removed : ui.notOwned)
     case "recall": {
       if (!planner.pickMemories) return reply(ui.unavailable)
       const rows = yield* memory.list(scope)
-      if (!Array.isArray(rows) || rows.length > MAX_NOTES || [...rows].some(s => typeof s !== "string" || !s.trim() || s.length > MAX_NOTE_CHARS || s.includes("\0"))) return reply(ui.failed)
+      if (!Array.isArray(rows) || rows.length > MAX_NOTES || rows.some(note => typeof note.text !== "string" || !note.text.trim() || note.text.length > MAX_NOTE_CHARS || note.text.includes("\0"))) return reply(ui.failed)
       if (!rows.length) return reply(ui.noNotes)
-      const query = { utterance, notes: Object.freeze([...rows]) }
+      const notes = Object.freeze(rows.map(note => Object.freeze({ ...note })))
+      const query = { utterance, notes }
       if (JSON.stringify(query).length > maxChars) return reply(ui.failed)
-      const chosen = selectedNotes(yield* planner.pickMemories(query, context), query.notes)
-      return reply(!chosen ? ui.failed : chosen.length ? chosen.map(text => "• " + text).join("\n") : ui.noNotes)
+      const selectedRows = selectedNotes(yield* planner.pickMemories(query, context), query.notes)
+      if (!selectedRows) return reply(ui.failed)
+      const provenance = copyFor(context.language).memoryProvenance
+      return reply(selectedRows.length ? selectedRows.map(note => `• ${note.text}${note.savedByLabel ? ` ${provenance.savedBy(note.savedByLabel)}` : ` ${provenance.unknown}`}${note.sourceLabel ? provenance.source(note.sourceLabel) : ""}`).join("\n") : ui.noNotes)
     }
   }
 })

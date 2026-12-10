@@ -1,7 +1,18 @@
 import { Effect, Exit } from "effect"
 import type { ChatDriver, ReplyReceipt } from "../ports/capabilities.js"
 import type { ChatMessage } from "../message.js"
-import type { MessageWindow } from "./windows.js"
+
+export interface OwnedReplyContext {
+  readonly id: string
+  readonly replyToId: string
+  readonly text: string
+  readonly timestamp: number
+  readonly initiator: { readonly id: string; readonly speaker: string; readonly text: string; readonly timestamp: number; readonly replyToId?: string }
+  readonly expires: number
+  readonly chatId: string
+  readonly threadId: string
+}
+import type { HistoryWindow, QuotedNeighborhood } from "./windows.js"
 import type { ActivitySnapshot } from "../evidence/activity-reference.js"
 import type { StoredTurn } from "./dialogue.js"
 import type { SummarySlot } from "../summary/scope.js"
@@ -9,7 +20,7 @@ import type { QuotedSubject } from "../interaction/quoted-task.js"
 
 export interface QuotedContext { readonly request: ChatMessage; readonly source: ChatMessage; readonly subject: QuotedSubject }
 export type AskOrigin =
-  | { readonly kind: "grounded"; readonly root: ChatMessage; readonly question: string; readonly window: MessageWindow; readonly language: string; readonly turns: readonly StoredTurn[]; readonly activity?: ActivitySnapshot; readonly quoted?: QuotedContext }
+  | { readonly kind: "grounded"; readonly root: ChatMessage; readonly question: string; readonly window: HistoryWindow; readonly language: string; readonly turns: readonly StoredTurn[]; readonly activity?: ActivitySnapshot; readonly neighborhood?: QuotedNeighborhood; readonly quoted?: QuotedContext }
   | { readonly kind: "standalone"; readonly language: string; readonly turns: readonly StoredTurn[]; readonly quoted?: QuotedContext }
 type SummaryPrompt = { readonly kind: "summary-scope"; readonly root: ChatMessage; readonly slot: SummarySlot; readonly language: string }
 interface Receipt {
@@ -25,6 +36,7 @@ interface Response {
   receipt?: ReplyReceipt
   target?: ReplyTarget
   lastId?: string
+  owned?: OwnedReplyContext
 }
 export type ReplyTarget = (AskOrigin | SummaryPrompt) & Receipt
 const keyOf = (chat: string, thread: string, id: string) => JSON.stringify([chat, thread, id])
@@ -35,6 +47,11 @@ const RETENTION_MS = 30 * 60_000
 export class AskReplies {
   private readonly targets = new Map<string, ReplyTarget>()
   private readonly responses = new Map<string, Response>()
+  ambientReplies(chat: string, thread: string): readonly OwnedReplyContext[] {
+    const now = Date.now()
+    return [...this.responses.values()].flatMap(response => response.owned && response.owned.expires > now &&
+      response.owned.chatId === chat && response.owned.threadId === thread ? [response.owned] : [])
+  }
   private live(chat: string, thread: string, id: string) {
     const key = keyOf(chat, thread, id), target = this.targets.get(key)
     if (target && target.expires <= Date.now()) { this.targets.delete(key); return }
@@ -110,7 +127,7 @@ export class AskReplies {
       if (replacing && response.lastId) reserve(response.lastId)
       const delivery = Effect.suspend(() => replacing
         ? driver.editReply!(message, text, response.receipt!, reserve)
-        : driver.reply(message, text, origin ? reserve : undefined, receipt => {
+        : driver.reply(message, text, reserve, receipt => {
           if (open && !response.receipt && receipt && typeof receipt === "object") response.receipt = receipt
         }))
       return delivery.pipe(Effect.onExit(exit => Effect.sync(() => {
@@ -118,6 +135,12 @@ export class AskReplies {
         response.busy = false
         if (this.responses.get(source) === response) { this.responses.delete(source); this.responses.set(source, response) }
         this.trimResponses()
+        if (Exit.isSuccess(exit) && isCurrent() && response.lastId) {
+          response.owned = { id: response.lastId, replyToId: message.id, text, timestamp: Date.now(),
+            initiator: { id: message.id, speaker: message.speaker, text: message.text, timestamp: message.timestamp,
+              ...(message.replyToId && { replyToId: message.replyToId }) },
+            expires: response.expires, chatId: message.chatId, threadId: message.threadId }
+        }
         if (target) {
           target.state = Exit.isSuccess(exit) && isCurrent() ? "delivered" : "consumed"
           if (this.targets.get(target.key) === target) { this.targets.delete(target.key); this.targets.set(target.key, target) }

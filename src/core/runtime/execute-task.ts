@@ -1,19 +1,20 @@
-import { DateTime, Effect, Option, Schema } from "effect"
+import { Cause, DateTime, Effect, Option, Schema } from "effect"
 import type { ChatDriver, SummaryProvider } from "../ports/capabilities.js"
+import { publicMemoryLabel, type MemoryStore } from "../ports/memory.js"
 import type { BotPersona } from "../interaction/persona.js"
 import { assertsBotIdentity } from "../interaction/bot-disclosure.js"
 import { addressedText } from "../interaction/bot-name.js"
 import type { ChatMessage } from "../message.js"
 import { scopeHistory } from "../conversation/history.js"
 import { botReply, MAX_ANSWER_CHARS, type BotReply } from "../conversation/reply.js"
-import type { AskOrigin, AskReplies, QuotedContext } from "../conversation/ask-replies.js"
+import type { AskOrigin, AskReplies, QuotedContext, OwnedReplyContext } from "../conversation/ask-replies.js"
 import { appendStandaloneTurn, appendTurn, prepareFollowUpInput, prepareQuestion, sourceRefs, type SourceRef } from "../conversation/dialogue.js"
-import { largerWindow, timeSince, type MessageWindow } from "../conversation/windows.js"
+import { largerWindow, timeSince, type HistoryWindow, type QuotedNeighborhood } from "../conversation/windows.js"
 import { activityIntent, activityResult } from "../evidence/activity.js"
 import type { ActivitySnapshot } from "../evidence/activity-reference.js"
 import { canonicalHash, senderHashOf, redactSenderHashes } from "../evidence/sender-privacy.js"
 import { omitInventedOrdinals } from "../evidence/source-markers.js"
-import { answerQuestion, decodeFollowUpPlan, GeneralAnswerSchema, type AnswerInput, type FollowUpPlan, type FollowUpVerification } from "../evidence/questions.js"
+import { answerQuestion, decodeFollowUpPlan, GeneralAnswerSchema, type AmbientContext, type AnswerInput, type FollowUpPlan, type FollowUpVerification } from "../evidence/questions.js"
 import type { WindowScope } from "../evidence/window-reasoning.js"
 import { questionLanguage, selectLanguage } from "../i18n/language.js"
 import { mentionText, replyText } from "../i18n/catalog.js"
@@ -23,7 +24,7 @@ import { renderSummary, type SummaryReport } from "../summary/render.js"
 import type { SummaryWindow } from "../summary/scope.js"
 import type { QuotedSubject } from "../interaction/quoted-task.js"
 
-type Task = { kind: "summary"; window: SummaryWindow; root: ChatMessage; language: string } | { kind: "ask"; window: MessageWindow; question: string; subject?: QuotedSubject } | { kind: "general"; question: string; subject?: QuotedSubject }
+type Task = { kind: "summary"; window: SummaryWindow; root: ChatMessage; language: string } | { kind: "ask"; window: HistoryWindow; question: string; neighborhood?: QuotedNeighborhood; subject?: QuotedSubject } | { kind: "general"; question: string; subject?: QuotedSubject }
 interface Job {
   message: ChatMessage; task: Task; followup?: AskOrigin
   /** Inherit the confirmed parent's cutoff unless a different scope was requested. */
@@ -45,10 +46,13 @@ function referenceFor(job: Job): AskOrigin | undefined {
     language: prior.language, turns: prior.turns.map(t => ({ ...t, sources: [] })), ...(prior.quoted && { quoted: prior.quoted }) }
 }
 interface ReportReply extends BotReply { readonly standalone?: true; readonly sources?: readonly SourceRef[]; readonly activity?: ActivitySnapshot; readonly language?: string }
+const MemoryIdentitySchema = Schema.Struct({ namespace: Schema.String, author: Schema.String })
 
 interface TaskContext {
   readonly driver: ChatDriver
   readonly provider: SummaryProvider
+  readonly memory?: MemoryStore
+  readonly ambientReplies: (chatId: string, threadId: string) => readonly OwnedReplyContext[]
   readonly max: number
   readonly monthMax: number
   readonly maxChars: number
@@ -56,16 +60,72 @@ interface TaskContext {
 }
 
 const report = Effect.fn("ChatLasso.report")(function*(
-  { driver, provider, max, monthMax, maxChars, persona }: TaskContext, { message, task, dialogueOnly, quotedCurrent }: Job,
+  { driver, provider, memory, ambientReplies, max, monthMax, maxChars, persona }: TaskContext, { message, task, dialogueOnly, quotedCurrent }: Job,
   followup: AskOrigin | undefined, fallback: string, privateTags: Set<string>
 ): Effect.fn.Return<ReportReply, Error> {
   const anchorMessage = task.kind === "summary" ? task.root : followup?.kind === "grounded" ? followup.root : message
   const subject = "subject" in task ? task.subject : followup?.quoted?.subject
   if (subject && quotedCurrent && !(yield* quotedCurrent())) return botReply(replyText(fallback).unconfirmed)
+  let ambientContext: AmbientContext | undefined
+  const needsAmbient = task.kind === "general"
+    ? !!provider.answerGeneral || followup?.kind === "standalone" && !!provider.planFollowUp
+    : task.kind === "ask" && (dialogueOnly ? !!followup && !!provider.planFollowUp : !!provider.answer || !!provider.windowReasoner)
+  if (needsAmbient) {
+    const query = { limit: 50 }
+    const page = yield* driver.history(message, query).pipe(Effect.catchCause(cause => Cause.hasInterrupts(cause) ? Effect.interrupt : Effect.succeed(undefined)))
+    const scoped = page ? scopeHistory(page.messages, message, query, page.complete, text => addressedText(persona.botName, text) !== undefined) : undefined
+    let notes: AmbientContext["notes"] = []
+    if (memory && driver.memoryIdentity) {
+      const identity = yield* Effect.try({ try: () => driver.memoryIdentity!(message), catch: () => undefined }).pipe(Effect.catch(() => Effect.succeed(undefined)))
+      const validIdentity = Schema.is(MemoryIdentitySchema)(identity) &&
+        [identity.namespace, identity.author].every(value => value.length > 0 && value.length <= 512 && value === value.trim() && !/[\p{C}]/u.test(value))
+      if (validIdentity && identity) {
+        const entries: readonly unknown[] = yield* memory.list({ namespace: identity.namespace, chatId: message.chatId, threadId: message.threadId })
+          .pipe(Effect.catch(() => Effect.succeed([])))
+        if (entries.length <= 16) {
+          const safe = entries.map((entry): AmbientContext["notes"][number] | undefined => {
+            if (typeof entry !== "object" || entry === null || !("text" in entry) || typeof entry.text !== "string" ||
+                !entry.text.trim() || entry.text.length > 240 || entry.text.includes("\0")) return
+            const row = entry as { text: string; savedByLabel?: unknown; sourceLabel?: unknown; sourceTime?: unknown }
+            const validLabel = (label: unknown): label is string | undefined => label === undefined || typeof label === "string" && publicMemoryLabel(label) === label
+            if (!validLabel(row.savedByLabel) || !validLabel(row.sourceLabel) || row.sourceTime !== undefined && (!Number.isSafeInteger(row.sourceTime) || Option.isNone(DateTime.make(row.sourceTime as number)))) return
+            return { text: row.text, ...(row.savedByLabel && { savedByLabel: row.savedByLabel }),
+              ...(row.sourceLabel && { sourceLabel: row.sourceLabel }), ...(typeof row.sourceTime === "number" && { sourceTime: row.sourceTime }) }
+          })
+          if (safe.every((entry): entry is AmbientContext["notes"][number] => entry !== undefined)) notes = safe
+        }
+      }
+    }
+    const owned = ambientReplies(message.chatId, message.threadId).filter(row => row.timestamp < message.timestamp && row.initiator.timestamp < message.timestamp)
+    const knownHumans = new Set((scoped?.messages ?? []).map(row => row.id))
+    const initiatingTurns = owned.map(row => row.initiator).filter(row => row.id !== message.id && !knownHumans.has(row.id))
+    const humans = [...(scoped?.messages ?? []).filter(row => row.id !== message.id), ...initiatingTurns, message]
+      .map(row => ({ id: row.id, replyToId: "replyToId" in row && typeof row.replyToId === "string" ? row.replyToId : undefined, timestamp: row.timestamp,
+        speaker: row.speaker, role: "human" as const, text: row.text }))
+    const bots = owned.map(row => ({ id: row.id, replyToId: row.replyToId, timestamp: row.timestamp,
+      speaker: persona.botName, role: "assistant" as const, text: row.text }))
+    const allRecent = [...humans, ...bots].sort((a, b) => a.timestamp - b.timestamp)
+    let boundedRecent = allRecent.slice(-50)
+    let boundedNotes = notes
+    let trimmed = allRecent.length > 50
+    const budget = Math.min(8_000, Math.max(256, Math.floor(maxChars / 3)))
+    const serialized = () => JSON.stringify({ messages: boundedRecent.map(({ id: _id, replyToId: _parent, ...row }) => row), notes: boundedNotes })
+    while (serialized().length > budget && (boundedRecent.length || boundedNotes.length)) {
+      if (boundedRecent.length) boundedRecent = boundedRecent.slice(1)
+      else boundedNotes = boundedNotes.slice(1)
+      trimmed = true
+    }
+    const uniqueRecent = [...new Map(boundedRecent.map(row => [row.id, row])).values()]
+    const positions = new Map(uniqueRecent.map((row, i) => [row.id, i + 1]))
+    const projected = uniqueRecent.map(row => ({ speaker: row.speaker, role: row.role, text: row.text,
+      ...(row.replyToId && positions.has(row.replyToId) && { replyToPosition: positions.get(row.replyToId) }) }))
+    const coverage = trimmed ? "partial/unknown" : page && scoped?.complete ? "complete" : page ? "partial/unknown" : "unavailable"
+    ambientContext = { messages: projected, coverage, notes: boundedNotes }
+  }
   if (task.kind === "general" && followup?.kind !== "standalone") {
     const ui = replyText(fallback)
     if (!provider.answerGeneral) return botReply(ui.generalUnsupported)
-    const result = yield* provider.answerGeneral(task.question, { language: fallback, ...persona }, subject)
+    const result = yield* provider.answerGeneral(task.question, { language: fallback, ...persona }, subject, ambientContext)
     const decoded = yield* Schema.decodeUnknownEffect(GeneralAnswerSchema, { onExcessProperty: "error" })(result)
     if (decoded.status === "unknown") return botReply(ui.generalUnknown)
     if (decoded.status === "refused") return botReply(ui.generalRefused)
@@ -77,7 +137,7 @@ const report = Effect.fn("ChatLasso.report")(function*(
   const snapshot = followup?.kind === "grounded" ? followup.activity : undefined
   let plan: FollowUpPlan | undefined
   if ((task.kind === "ask" || task.kind === "general") && followup && provider.planFollowUp) {
-    const input = prepareFollowUpInput(followup, message, task.question, maxChars, subject)
+    const input = prepareFollowUpInput(followup, message, task.question, maxChars, subject, ambientContext)
     const language = followup.language
     if (input) {
       plan = yield* Effect.suspend(() => provider.planFollowUp!(input, { language, ...persona })).pipe(
@@ -87,7 +147,7 @@ const report = Effect.fn("ChatLasso.report")(function*(
         const answer = omitInventedOrdinals(plan.answer.trim(), snapshot?.rows.map(r => ({ speaker:r.label, speakerKey:String(r.rank) })) ?? [])
         const focus = plan.focus
         const check: FollowUpVerification = { kind: plan.kind, question: task.question, answer, dialogue: input.dialogue,
-          ...(input.subject && { subject: input.subject }), ...(focus === undefined ? {} : { focus }) }
+          ...(ambientContext && { ambientContext }), ...(input.subject && { subject: input.subject }), ...(focus === undefined ? {} : { focus }) }
         if ((focus === undefined || snapshot?.rows.some(row => row.rank === focus)) && JSON.stringify(check).length <= maxChars) {
           const supported = yield* Effect.suspend(() => provider.verifyFollowUp!(check, { language, ...identity })).pipe(Effect.catch(() => Effect.succeed(false)))
           if (supported === true) return { ...botReply(answer, plan.kind === "clarify" ? "clarification" : "answer"),
@@ -105,20 +165,39 @@ const report = Effect.fn("ChatLasso.report")(function*(
   const activity = task.kind !== "ask" ? undefined : plan?.kind === "activity"
     ? { topics: plan.topics, top: plan.top }
     : followup ? undefined : activityIntent(task.question)
-  const since = selectedWindow.kind === "dates" ? selectedWindow.since : selectedWindow.kind === "time" ? timeSince(anchor.value, selectedWindow) : undefined
-  // When the range includes the request day, the native receipt (with its sequence tie-breaker) is the tighter cutoff.
-  const until = selectedWindow.kind === "dates" && selectedWindow.until <= before ? selectedWindow.until : undefined
+  const neighborhood = task.kind === "ask" ? task.neighborhood : undefined
+  const since = neighborhood?.since ?? (selectedWindow.kind === "dates" ? selectedWindow.since : selectedWindow.kind === "time" ? timeSince(anchor.value, selectedWindow) : undefined)
+  // Calendar upper bounds are applied before the limit; the original request receipt remains a tighter cutoff.
+  const until = neighborhood?.until ?? (selectedWindow.kind === "dates" ? selectedWindow.until : undefined)
   if (selectedWindow.kind === "time" && since === undefined) return botReply(mentionText(fallback).clarify)
   if (task.kind === "ask" && !provider.answer && !provider.windowReasoner && plan?.kind !== "activity") return botReply(replyText(fallback).unsupported)
   // One extra eligible row distinguishes an exactly-full time range from an oversized one.
   const limit = selectedWindow.kind === "count" ? selectedWindow.count : monthMax + 1
-  const query = { limit, since, ...(until === undefined ? {} : { until }) }
-  const page = yield* driver.history(anchorMessage, query)
-  if (subject && quotedCurrent && !(yield* quotedCurrent())) return botReply(replyText(fallback).unconfirmed)
-  const { messages, complete } = scopeHistory(page.messages, anchorMessage, query, page.complete,
-    text => addressedText(persona.botName, text) !== undefined)
-  const timeTruncated = since !== undefined && messages.length > monthMax
-  const eligible = timeTruncated ? messages.slice(-monthMax) : messages
+  const isAddressed = (text: string) => addressedText(persona.botName, text) !== undefined
+  let messages: readonly ChatMessage[], complete: boolean, timeTruncated: boolean, historyCoverage = ""
+  if (neighborhood) {
+    const beforeQuery = { limit: neighborhood.beforeLimit, since: neighborhood.since, until: neighborhood.sourceTime }
+    const afterQuery = { limit: neighborhood.afterLimit, since: neighborhood.sourceTime, until: neighborhood.until }
+    const beforePage = neighborhood.beforeLimit > 0 ? yield* driver.history(anchorMessage, beforeQuery) : { messages: [], complete: false }
+    if (subject && quotedCurrent && !(yield* quotedCurrent())) return botReply(replyText(fallback).unconfirmed)
+    const afterPage = neighborhood.afterLimit > 0 ? yield* driver.history(anchorMessage, afterQuery) : { messages: [], complete: false }
+    if (subject && quotedCurrent && !(yield* quotedCurrent())) return botReply(replyText(fallback).unconfirmed)
+    const beforeRows = scopeHistory(beforePage.messages, anchorMessage, beforeQuery, beforePage.complete, isAddressed)
+    const afterRows = scopeHistory(afterPage.messages, anchorMessage, afterQuery, afterPage.complete, isAddressed)
+    messages = [...beforeRows.messages, ...afterRows.messages].sort((a, b) => a.timestamp - b.timestamp || (a.sequence ?? 0) - (b.sequence ?? 0))
+    complete = beforeRows.complete && afterRows.complete && beforeRows.messages.length < beforeQuery.limit && afterRows.messages.length < afterQuery.limit
+    timeTruncated = !complete
+  } else {
+    const query = { limit: limit!, since, ...(until === undefined ? {} : { until }) }
+    const page = yield* driver.history(anchorMessage, query)
+    if (subject && quotedCurrent && !(yield* quotedCurrent())) return botReply(replyText(fallback).unconfirmed)
+    const scoped = scopeHistory(page.messages, anchorMessage, query, page.complete, isAddressed)
+    historyCoverage = page.coverage ?? ""
+    messages = scoped.messages
+    complete = scoped.complete
+    timeTruncated = since !== undefined && messages.length > monthMax
+  }
+  const eligible = timeTruncated && !neighborhood ? messages.slice(-monthMax) : messages
   for (const m of eligible) { const h = senderHashOf(m); if (h) privateTags.add(h) }
   const language = selectLanguage(eligible.map(item => item.text), fallback)
   const context = { language, ...identity }, writing = { language, ...persona }
@@ -140,11 +219,11 @@ const report = Effect.fn("ChatLasso.report")(function*(
     const prepared = prepareQuestion(task.question, message, records, eligible, followup, plan)
     const { ambiguous, prior } = prepared
     const requesterSenderHash = followup ? undefined : senderHashOf(message)
-    const windowEnd = DateTime.formatIso(anchor.value)
-    const windowScope: WindowScope | undefined = reasoner ? { window: task.window, end: windowEnd,
+    const windowEnd = DateTime.formatIso(DateTime.makeUnsafe(until === undefined ? before : Math.min(until, before)))
+    const windowScope: WindowScope | undefined = reasoner ? { ...(neighborhood ? { neighborhood } : { window: task.window }), end: windowEnd,
       ...(since !== undefined && { start: DateTime.formatIso(DateTime.makeUnsafe(since)) }),
       available: records.length, complete: complete && !timeTruncated } : undefined
-    const input: AnswerInput = { ...prepared.input, ...(subject && { subject }), windowEnd, ...(windowScope && { windowScope }), ...(requesterSenderHash && { requesterSenderHash }) }
+    const input: AnswerInput = { ...prepared.input, ...(ambientContext && { ambientContext }), ...(subject && { subject }), windowEnd, ...(windowScope && { windowScope }), ...(requesterSenderHash && { requesterSenderHash }) }
     if (ambiguous) return { ...botReply(ui.whichPerson(ambiguous), "clarification"), language }
     const coverage = timeTruncated ? ui.limitedHistory(records.length) : ""
     return yield* answerQuestion({
@@ -157,7 +236,8 @@ const report = Effect.fn("ChatLasso.report")(function*(
       verify: !provider.reviewAnswer && provider.verifyAnswer ? check => provider.verifyAnswer!(check, context) : undefined,
       review: provider.reviewAnswer ? check => provider.reviewAnswer!(check, context) : undefined,
       select: provider.selectEvidence ? input => provider.selectEvidence!(input, context) : undefined
-    }, input, { kind: task.window.kind, max, next: timeTruncated ? undefined : largerWindow(task.window, max, anchor.value) }, maxChars, language, prior).pipe(
+    }, input, { kind: task.window.kind === "dates" ? "time" : task.window.kind, max,
+      next: neighborhood || timeTruncated || task.window.kind === "dates" ? undefined : largerWindow(task.window, max, anchor.value) }, maxChars, language, prior).pipe(
       Effect.map(reply => ({ ...reply, language, sources: sourceRefs(reply.sourcePositions ?? [], eligible),
         text: coverage && reply.text !== ui.refused && reply.text !== ui.askFailed ? `${coverage} ${reply.text}` : reply.text })),
       Effect.catch(() => Effect.succeed(botReply(ui.askFailed)))
@@ -166,9 +246,10 @@ const report = Effect.fn("ChatLasso.report")(function*(
 
   const format = (summary: Summary | null) => Effect.try(() => {
     const report: SummaryReport = {
-      language, window: selectedWindow.kind === "count" ? { kind: "count", requestedCount: limit, before } : { kind: "time", before: until ?? before, since: since! },
+      language, window: selectedWindow.kind === "count" ? { kind: "count", requestedCount: limit, before } :
+        { kind: "time", before: until === undefined ? before : Math.min(until, before), since: since! },
       included: eligible.length, coverage: { complete: complete && !timeTruncated,
-        note: timeTruncated ? ui.limitedHistory(eligible.length) : page.coverage ?? (complete ? "" : "Only available history was included.") },
+        note: timeTruncated ? ui.limitedHistory(eligible.length) : historyCoverage || (complete ? "" : "Only available history was included.") },
       ...(timeTruncated ? { truncated: { limit: monthMax } } : {}), summary
     }
     const result = driver.formatSummary ? driver.formatSummary(report) : renderSummary(report)
@@ -227,6 +308,7 @@ export function makeTaskRunner(context: TaskContext, replies: AskReplies, defaul
         const origin = branch?.kind === "grounded" ? branch : undefined
         return yield* send(text, { kind: "grounded", root: origin?.root ?? job.message,
           window: job.task.window, question: origin?.question ?? job.task.question, language,
+          ...(job.task.neighborhood && { neighborhood: job.task.neighborhood }),
           turns: appendTurn(branch?.turns ?? [], job.message, job.task.question, text, reply.sources ?? []),
           activity: reply.activity ?? origin?.activity, ...(job.quoted && { quoted: job.quoted }) })
       }))

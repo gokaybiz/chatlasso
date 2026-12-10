@@ -5,7 +5,7 @@ import { share } from "../evidence/activity-reference.js"
 import { senderHashOf } from "../evidence/sender-privacy.js"
 import { matchParticipants, type ParticipantHint } from "../evidence/participants.js"
 import { withReplyLinks } from "../evidence/question-context.js"
-import type { AnswerInput, DialogueContext, DialogueTurn, FollowUpInput, FollowUpPlan, PriorEvidence, TranscriptRecord } from "../evidence/questions.js"
+import type { AmbientContext, AnswerInput, DialogueContext, DialogueTurn, FollowUpInput, FollowUpPlan, PriorEvidence, TranscriptRecord } from "../evidence/questions.js"
 import type { QuotedSubject } from "../interaction/quoted-task.js"
 
 const MAX_TURNS = 4, UTTERANCE_CHARS = 800, REPLY_CHARS = 1800
@@ -135,24 +135,61 @@ function* dialogueVariants(d: DialogueContext) {
     ...d, turns: [{ ...last, utterance: clip(last.utterance, n), reply: clip(last.reply, n) }]
   }
 }
-export function prepareFollowUpInput(branch: AskOrigin, message: ChatMessage, latestUtterance: string, maxChars: number, subject?: QuotedSubject): FollowUpInput | undefined {
+export function prepareFollowUpInput(branch: AskOrigin, message: ChatMessage, latestUtterance: string, maxChars: number, subject?: QuotedSubject, ambientContext?: FollowUpInput["ambientContext"]): FollowUpInput | undefined {
   const priorVerifiedSourcesAvailable = branch.turns.some(t => t.sources.length > 0)
   for (const dialogue of dialogueVariants(dialogueContext(branch, message, latestUtterance))) {
-    const input = { latestUtterance, dialogue, priorVerifiedSourcesAvailable, ...(subject && { subject }) }
-    if (JSON.stringify(input).length <= maxChars) return input
+    const input = { latestUtterance, dialogue, priorVerifiedSourcesAvailable, ...(subject && { subject }), ...(ambientContext && { ambientContext }) }
+    const fitted = fitAmbientContext(input, candidate => JSON.stringify(candidate).length <= maxChars)
+    if (JSON.stringify(fitted).length <= maxChars) return fitted
   }
 }
 
 type Fields = Omit<AnswerInput, "messages">
-/** Prefer removing duplicated compatibility prose, then older turns, to dropping original evidence. */
+/** Shrink optional ambient history before touching the current scoped question or evidence. */
+function* ambientVariants<T extends { readonly ambientContext?: AmbientContext }>(fields: T): Generator<T> {
+  const original = fields.ambientContext
+  if (!original) return
+  let messages = [...original.messages]
+  let notes = [...original.notes]
+  const project = (): T => {
+    if (!messages.length && !notes.length) {
+      const { ambientContext: _ambientContext, ...retained } = fields
+      return retained as T
+    }
+    return { ...fields, ambientContext: { ...original,
+      ...(messages.length < original.messages.length ? { coverage: "partial/unknown" } : {}), messages, notes } } as T
+  }
+  while (messages.length) {
+    messages.shift()
+    messages = messages.map(message => {
+      const parent = message.replyToPosition !== undefined && message.replyToPosition > 1 ? message.replyToPosition - 1 : undefined
+      const { replyToPosition: _replyToPosition, ...retained } = message
+      return parent ? { ...retained, replyToPosition: parent } : retained
+    })
+    yield project()
+  }
+  while (notes.length) { notes.shift(); yield project() }
+  yield project()
+}
+function fitAmbientContext<T extends { readonly ambientContext?: AmbientContext }>(fields: T, fits: (candidate: T) => boolean): T {
+  if (fits(fields)) return fields
+  let candidate = fields
+  for (candidate of ambientVariants(fields)) if (fits(candidate)) return candidate
+  return candidate
+}
+
+/** Prefer removing optional ambient context, then duplicated dialogue, to dropping original evidence. */
 export function fitDialogue(fields: Fields, fits: (candidate: Fields) => boolean): Fields {
-  const d = fields.dialogue
-  if (!d || fits(fields)) return fields
-  const { previousReply: _previousReply, ...retained } = fields
-  const base = { ...retained, question: d.latestUtterance }
-  let candidate: Fields = fields
+  if (fits(fields)) return fields
+  let base = fitAmbientContext(fields, fits)
+  if (fits(base)) return base
+  const d = base.dialogue
+  if (!d) return base
+  const { previousReply: _previousReply, ...retained } = base
+  const dialogueBase = { ...retained, question: d.latestUtterance }
+  let candidate: Fields = base
   for (const dialogue of dialogueVariants(d)) {
-    candidate = { ...base, dialogue }
+    candidate = { ...dialogueBase, dialogue }
     if (fits(candidate)) break
   }
   // Even the smallest result retains the quoted exchange. Callers fail closed if it cannot fit.

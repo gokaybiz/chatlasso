@@ -81,14 +81,14 @@ test("shared count and UTC time windows clamp calendar units and preserve exact 
     received.push(input.question); return { found: false, language: "en", answer: "", evidence: [] }
   }) }
   const leap = await check([askStart], { complete: true, messages: [entry("a", yearStart, "Friday")] }, undefined, answering)
-  assert.deepEqual(leap.queries, [{ since: yearStart, limit: MAX_MESSAGES + 1 }])
+  assert.deepEqual(leap.queries.at(-1), { since: yearStart, limit: MAX_MESSAGES + 1 })
   const doubled = await check([cmd({ text: intents.ask('3 months', 'why?') })], { complete: true, messages: [] }, undefined, {
     summarize: () => Effect.die("unexpected"), answer: () => Effect.succeed({ found: false, language: "en", answer: "", evidence: [] })
   })
   assert.match(doubled.replies[0]!.text, /Try a longer time range: 6 months$/); assert.doesNotMatch(doubled.replies[0]!.text, /\/ask/)
   const ordinaryWords = await check([cmd({ text: intents.ask('3', 'monthly plans?\nPlease confirm.') })],
     { complete: true, messages: [entry("b", 1, "Yes")] }, undefined, answering)
-  assert.equal(ordinaryWords.queries[0]?.limit, 3)
+  assert.equal(ordinaryWords.queries.at(-1)?.limit, 3)
   assert.deepEqual(received, ["Ne oldu?", "monthly plans?\nPlease confirm."])
   const oversized = await check([askStart], { complete: true, messages: [entry("a", yearStart, "a"), entry("b", yearStart + 1, "b")] }, { maxMonthMessages: 1 }, answering)
   assert.match(oversized.replies[0]!.text, /son 1 mesaj kapsamda/)
@@ -98,13 +98,15 @@ test("shared count and UTC time windows clamp calendar units and preserve exact 
     const n = String(count)
     for (const text of [intents.summary(n), intents.ask(n, `What did we decide in the last ${n} messages?`)]) {
       const result = await check([cmd({ text })], { complete: true, messages: [] }, undefined, answering)
-      assert.deepEqual(result.queries, [{ limit: count, since: undefined }])
+      const expected = { limit: count, since: undefined }
+      assert.deepEqual(result.queries.at(-1), expected)
+      if (text.startsWith("What did we decide")) assert.equal(result.queries.filter(query => query.limit === 50).length, 1)
     }
   }
   for (const window of ["", "-1", "0", "NaN", "3.5", "+2", "1e1", "0x10", "20001", "9000000000000000 years", "1constructor", "3 months extra"]) {
     for (const text of [intents.summary(window, "Please summarize last week."), intents.ask(window, "Where did we meet last week?")]) {
       const result = await check([cmd({ text })], { complete: true, messages: [] }, undefined, answering)
-      assert.equal(result.queries.length, 0); assert.match(result.replies[0]!.text, /What would you like me to do/)
+      assert.equal(result.queries.length, 0, `invalid window ${JSON.stringify(window)}`); assert.match(result.replies[0]!.text, /What would you like me to do/)
     }
   }
   const badAnchor = await check([cmd({ timestamp: Number.NaN, text: intents.summary("1 day") })], { complete: true, messages: [] })
@@ -287,8 +289,14 @@ test("A scoped question grounds answers in the shared chronological filtered his
     })
   }
   const { replies, queries } = await check([request], { complete: true, messages: rows }, undefined, provider)
-  assert.equal(queries[0]?.limit, 3)
-  assert.deepEqual(received, { question: "Why did Ayşe leave?", windowEnd: "2025-03-31T12:00:00.000Z", messages: [
+  assert.equal(queries.at(-1)?.limit, 3)
+  assert.deepEqual(received, { question: "Why did Ayşe leave?", windowEnd: "2025-03-31T12:00:00.000Z", ambientContext: {
+    coverage: "partial/unknown", notes: [], messages: [
+      { role: "human", speaker: "Alice", text: "Ayşe left the group." },
+      { role: "human", speaker: "Bob", text: "Ayşe said she left because she is moving to İzmir." },
+      { role: "human", speaker: "Alice", text: "@Gokai Why did Ayşe leave?" }
+    ]
+  }, messages: [
     { time: new Date(1).toISOString(), speaker: "Alice", text: "Ayşe left the group." },
     { time: new Date(2).toISOString(), speaker: "Bob", text: "Ayşe said she left because she is moving to İzmir." }
   ] })
@@ -480,7 +488,7 @@ test("a mixed-language question is answered in the group's language but keeps th
     }),
     verifyAnswer: (check, ctx) => Effect.succeed(ctx?.language === "tr" && check.evidence[0]?.text === quote)
   })
-  assert.deepEqual(queries, [{ since, limit: MAX_MESSAGES + 1 }])
+  assert.deepEqual(queries.at(-1), { since, limit: MAX_MESSAGES + 1 })
   assert.match(replies[0]!.text, /^Toplantı cuma günü\./)
   assert.ok(replies[0]!.text.includes("“" + quote + "”"))
 })
@@ -491,7 +499,7 @@ test("Turkish no-history fallback keeps the exact two-day question and does not 
     { complete: false, messages: [] }, { defaultLanguage: "tr-TR" }, {
       summarize: () => Effect.die("unexpected summary"), answer: () => Effect.die("unexpected empty-window call")
     })
-  assert.equal(queries.length, 1)
+  assert.equal(queries.filter(query => query.limit !== 50).length, 1)
   assert.ok(replies[0]!.text.includes(question)); assert.match(replies[0]!.text, /İncelediğim 0 mesajda[\s\S]*Daha geniş bir zaman aralığıyla tekrar deneyin: 4 days$/)
   assert.doesNotMatch(replies[0]!.text, /\/ask/); assert.match(replies[1]!.text, /Bu grupta @Gokai diye seslen/)
 })
@@ -706,7 +714,7 @@ test("does not post an early candidate when a later selector fails", async () =>
     summarize: () => Effect.die("unexpected"), selectEvidence: () => ++batches === 1 ? Effect.succeed({ refused: false, messages: [1] }) : Effect.fail(new Error("fixture diagnostic")),
     answer: () => { answered = true; return Effect.die("must not answer") }
   })
-  assert.equal(queries[0]!.limit, 900); assert.equal(batches, 2); assert.equal(answered, false)
+  assert.equal(queries.at(-1)!.limit, 900); assert.equal(batches, 2); assert.equal(answered, false)
   assert.match(replies[0]!.text, /couldn't check/); assert.doesNotMatch(replies[0]!.text, /diagnostic|I checked|Team meeting/)
 })
 
@@ -733,7 +741,7 @@ test("two-day ask scans the complete in-range original history in bounded calls"
   assert.ok(calls > 1)
   assert.match(result.replies[0]!.text, /new shift was the reason/)
   assert.ok(result.replies[0]!.text.includes("Yeni vardiyam"))
-  assert.equal(result.queries[0]!.limit, MAX_MESSAGES + 1)
+  assert.equal(result.queries.at(-1)!.limit, MAX_MESSAGES + 1)
 })
 
 test("summary rendering is readable and WhatsApp markup never wraps untrusted names or content", () => {

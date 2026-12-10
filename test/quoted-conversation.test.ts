@@ -30,7 +30,7 @@ test("verified standalone quotes chain through natural chat and scoped contextua
   }
   await Effect.runPromise(fx.run(driver, provider))
   assert.deepEqual(replies, ["Picnic plan: bring sandwiches.", "Revision 1: Make it cheaper", "Revision 2: Make this version rainproof"])
-  assert.equal(history, 0)
+  assert.equal(history, 2) // Recent ambient reads do not become scoped transcript searches.
   assert.equal(inputs.length, 2)
   const dialogue = (inputs[1] as { dialogue: { turns: unknown[]; standalone?: true; currentRequester: string } }).dialogue
   assert.equal(dialogue.standalone, true)
@@ -38,7 +38,7 @@ test("verified standalone quotes chain through natural chat and scoped contextua
   assert.equal(dialogue.turns.length, 2)
   assert.equal(JSON.stringify([...inputs, ...verifications]).includes("private-account-id"), false)
   assert.equal(JSON.stringify([...inputs, ...verifications]).includes("5ea1babe"), false)
-  assert.equal(JSON.stringify([...inputs, ...verifications]).includes("Private Person"), false)
+  assert.equal(JSON.stringify([...inputs, ...verifications]).includes("Private Person"), true) // Public speaker labels are now intentional conversational context.
   assert.equal(verifications.length, 2)
 })
 
@@ -51,7 +51,7 @@ test("switching from a draft to a factual question searches the new window and b
     summarize: () => Effect.die("unexpected"), answerGeneral: () => Effect.succeed({ status: "answered", answer: "Here is an invented picnic draft." }),
     planFollowUp: input => Effect.sync(() => {
       assert.equal(input.dialogue.turns.length, 1)
-      assert.doesNotMatch(JSON.stringify(input), /private-account-id|5ea1babe|Private Person/)
+      assert.doesNotMatch(JSON.stringify(input), /private-account-id|5ea1babe/)
       return { kind: "search", question: q }
     }),
     verifyFollowUp: () => Effect.succeed(true),
@@ -116,7 +116,7 @@ test("after a quoted search, the next plain reply uses its new grounded window; 
       if (q.includes("painting")) {
         assert.equal(input.dialogue.standalone,true)
         assert.deepEqual(input.dialogue.turns.map(t=>t.reply),["A green painting."])
-        assert.ok(!JSON.stringify(input).includes(roomFact));return {kind:"context" as const,answer:"The green painting now has a silver frame."}
+        assert.ok(!JSON.stringify(input.dialogue).includes(roomFact));return {kind:"context" as const,answer:"The green painting now has a silver frame."}
       }
       if (q.includes("Which original") || q.startsWith("Repeat")) {
         assert.equal(input.dialogue.standalone,undefined);assert.equal(input.priorVerifiedSourcesAvailable,true)
@@ -129,7 +129,8 @@ test("after a quoted search, the next plain reply uses its new grounded window; 
     verifyAnswer: () => Effect.succeed(true)
   }
   await Effect.runPromise(fx.run(driver,provider,{botName:"Gokai"}))
-  assert.deepEqual(searches,[["11",5],["11",5],["13",2],["13",2]])
+  assert.deepEqual(searches.filter(([,limit])=>limit !== 50),[["11",5],["11",5],["13",2],["13",2]])
+  assert.deepEqual(searches.filter(([,limit])=>limit === 50).map(([id])=>id),["10","11","12","13","14","15","16"])
   assert.deepEqual(fresh,["Draw a boat","Create a fresh painting"])
   assert.equal(deliveries.length,7);assert.match(deliveries[6]!,/silver frame/)
 })

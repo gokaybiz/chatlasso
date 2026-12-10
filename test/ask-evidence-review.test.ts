@@ -127,7 +127,11 @@ test("the same originals and relative question on different dates get distinct a
     await Effect.runPromise(fx.run({run:emit=>Effect.sync(()=>emit(root)),history:()=>Effect.succeed({complete:true,messages:[original]}),reply:()=>Effect.void},provider))
   }
   const expected = {question:q,messages:[{speaker:original.speaker,text:original.text,time:new Date(original.timestamp).toISOString()}]}
-  assert.deepEqual(inputs,[{...expected,windowEnd},{...expected,windowEnd:new Date(end+86_400_000).toISOString()}])
+  const ambientContext = { coverage: "complete", notes: [], messages: [
+    { role: "human", speaker: "Peer", text: original.text },
+    { role: "human", speaker: "Reader", text: fx.ask("20", q) }
+  ] }
+  assert.deepEqual(inputs,[{...expected,ambientContext,windowEnd},{...expected,ambientContext,windowEnd:new Date(end+86_400_000).toISOString()}])
   const compact = fitDialogue({question:q, windowEnd, dialogue:{turns:[{utterance:"earlier",author:"Reader",reply:"x".repeat(500)}],
     latestUtterance:q,currentRequester:"Reader"}}, candidate=>JSON.stringify(candidate).length < 20)
   assert.equal(compact.windowEnd,windowEnd)

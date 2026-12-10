@@ -59,7 +59,7 @@ test("a real clarification uses the original anchor, clarified speaker, previous
     found.push(x.question); return {found:true,language:"tr",answer:"Tatil için ayrıldım.",evidence:[{message:1,quote:"Tatil için ayrıldım."}]}
   }),verifyAnswer: x=>Effect.succeed(!!x.previousReply && x.evidence.length===1 && x.evidence[0]!.speaker==="Ayşe Demir" && !!x.dialogue)}
   await Effect.runPromise(fx.run(driver,provider),{signal:t.signal})
-  assert.deepEqual(replies,["ask","follow","another-peer","pronoun"]); assert.equal(found.length,3); assert.equal(reads.length,4); assert.ok(reads.every(r=>r===ask))
+  assert.deepEqual(replies,["ask","follow","another-peer","pronoun"]); assert.equal(found.length,3); assert.deepEqual(reads.map(r=>r.id),["ask","ask","follow","ask","another-peer","ask","pronoun","ask"]); assert.ok(reads.filter((_,i)=>i%2===1).every(r=>r===ask))
 })
 
 test("bounded semantic hook handles an arbitrary native reaction and rejects unsupported identity claims", {timeout: 5000}, async () => {
@@ -126,7 +126,7 @@ test("quoting bot notices, non-grounded replies or another member never starts a
       reply:(m,_text,register)=>Effect.sync(()=>{
         sent.push(m.id)
         if(m !== root) return
-        assert.equal(register,undefined,name);assert.equal(tracked!(root.chatId,root.threadId,"outbound"),false,name)
+        assert.equal(typeof register,"function",name);register!("outbound");assert.equal(tracked!(root.chatId,root.threadId,"outbound"),false,name)
         push(quote("native-reply-to-notice"));push(quote("native-reply-to-member",{replyToId:row.id}));done.resolve()
       })
     }
@@ -170,5 +170,5 @@ test("a synchronous native reply queued before a failed send is revoked; indepen
     })
   }
   await Effect.runPromise(fx.run(driver,{summarize:()=>Effect.die("unused"),answer:()=>Effect.succeed({found:true,language:"en",answer:"It was Friday.",evidence:[{message:1,quote:"It was Friday."}]})}),{signal:t.signal})
-  assert.deepEqual(reads,[ask]);assert.deepEqual(replies,["ask","help"])
+  assert.deepEqual(reads,[ask,ask]);assert.deepEqual(replies,["ask","help"])
 })

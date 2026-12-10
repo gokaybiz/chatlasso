@@ -142,7 +142,7 @@ test("a through-date asks only for the start; the original same-day cutoff and o
       message("3", "Earlier sequence.", { sequence: 9 }), message("4", "Later sequence.", { sequence: 11 }),
       message("5", "Later time.", { timestamp: cutoff + 1 })] })
   assert.match(result.sent[0]!.text, /Ending on 2025-03-07.*first UTC date/)
-  assert.deepEqual(result.reads.map(r => [r.anchor.id, r.query]), [["root", { since: day(7), limit: 3 }]])
+  assert.deepEqual(result.reads.map(r => [r.anchor.id, r.query]), [["root", { since: day(7), until: day(8), limit: 3 }]])
   assert.deepEqual(result.inputs, [["Earlier.", "Earlier sequence."]])
   assert.deepEqual(result.reports[0]!.window, { kind: "time", since: day(7), before: cutoff })
   assert.deepEqual(result.reports[0]!.truncated, { limit: 2 })

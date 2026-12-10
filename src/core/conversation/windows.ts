@@ -5,7 +5,33 @@ export const MAX_MESSAGES = 20_000
 const units = ["seconds", "minutes", "hours", "days", "weeks", "months", "years"] as const
 type Unit = typeof units[number]
 type TimeWindow = { readonly kind: "time"; readonly amount: number; readonly unit: Unit }
+export type CalendarWindow = { readonly kind: "dates"; readonly since: number; readonly until: number }
+export interface QuotedNeighborhood {
+  readonly kind: "quoted-neighborhood"
+  readonly sourceTime: number
+  readonly since: number
+  readonly until: number
+  readonly beforeLimit: number
+  readonly afterLimit: number
+}
 export type MessageWindow = { readonly kind: "count"; readonly count: number } | TimeWindow
+export type HistoryWindow = MessageWindow | CalendarWindow
+
+/** Parse a complete normalized UTC date or inclusive range; the returned upper bound is exclusive. */
+export function parseCalendarWindow(input: string, anchor: number): CalendarWindow | undefined {
+  const value = input.trim()
+  const match = /^(\d{4}-\d{2}-\d{2})(?:\.\.(\d{4}-\d{2}-\d{2}))?$/u.exec(value)
+  if (!match) return
+  const day = (text: string) => {
+    if (!/^\d{4}-\d{2}-\d{2}$/u.test(text)) return
+    const parsed = DateTime.make(`${text}T00:00:00.000Z`)
+    if (parsed._tag !== "Some" || DateTime.formatIsoDate(parsed.value) !== text || DateTime.toEpochMillis(parsed.value) > anchor) return
+    return parsed.value
+  }
+  const from = day(match[1]!), through = day(match[2] ?? match[1]!)
+  if (!from || !through || match[1]! > (match[2] ?? match[1]!)) return
+  return { kind: "dates", since: DateTime.toEpochMillis(from), until: DateTime.toEpochMillis(DateTime.add(through, { days: 1 })) }
+}
 
 type Position = Pick<ChatMessage, "timestamp" | "sequence">
 /** A calendar end is exclusive. The original request further limits every window, even at equal timestamps. */

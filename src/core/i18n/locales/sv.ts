@@ -2,6 +2,7 @@ import { choices, sameNames } from "../format.js"
 import type { LocaleCopy } from "./types.js"
 
 export const sv = {
+  memoryProvenance: { savedBy: name => `(sparad av ${name})`, source: name => `; källa: ${name}`, unknown: "(okänt ursprung)" },
   interaction: {
     help: name => `Skriv @${name} i gruppen. Prova ”@${name} sammanfatta senaste veckan”. Du kan också fråga om samtalet, chatta utan historik eller be mig spara, hitta eller glömma en kort anteckning. Anteckningarna delas här. Upprepa den exakta texten för att ta bort din anteckning.`,
     clarify:"Vad vill du att jag ska göra? Ange gärna vilka meddelanden eller vilken anteckning du menar.",

@@ -8,7 +8,7 @@ import type { Summary } from "../summary/content.js"
 import type { SummaryReport } from "../summary/render.js"
 import type { TopicInput, TopicReport } from "../evidence/activity-topics.js"
 import type { WindowReasoner } from "../evidence/window-reasoning.js"
-import type { Answer, AnswerInput, AnswerReviewDecision, AnswerVerification, EvidenceSelection, ExampleAnswerInput, FollowUpInput, FollowUpPlan, FollowUpVerification, GeneralAnswer } from "../evidence/questions.js"
+import type { AmbientContext, Answer, AnswerInput, AnswerReviewDecision, AnswerVerification, EvidenceSelection, ExampleAnswerInput, FollowUpInput, FollowUpPlan, FollowUpVerification, GeneralAnswer } from "../evidence/questions.js"
 import type { SummarySlot } from "../summary/scope.js"
 import type { IntentPlan } from "../interaction/intent.js"
 import type { QuotedAuthorizeInput, QuotedAuthorizeResult, QuotedResolveInput, QuotedResolveResult, QuotedSubject } from "../interaction/quoted-task.js"
@@ -90,8 +90,8 @@ export interface SummaryProvider {
   verifyAnswer?(check: AnswerVerification, language?: LanguageContext): Effect.Effect<boolean, Error>
   /** Optional structured review replacing verifyAnswer for grounded answers. */
   reviewAnswer?(check: AnswerVerification, language?: LanguageContext): Effect.Effect<AnswerReviewDecision, Error>
-  /** Optional standalone informational answer; receives no chat transcript or identifiers. */
-  answerGeneral?(question: string, language?: LanguageContext, subject?: QuotedSubject): Effect.Effect<GeneralAnswer, Error>
+  /** Optional informational answer; context is bounded, scoped and separate from historical evidence. */
+  answerGeneral?(question: string, language?: LanguageContext, subject?: QuotedSubject, ambientContext?: AmbientContext): Effect.Effect<GeneralAnswer, Error>
   /** Optional two-phase interpretation of an explicitly addressed human quote. Authorization receives no quote or history. */
   planQuotedTask?(input: QuotedAuthorizeInput | QuotedResolveInput, language?: LanguageContext): Effect.Effect<QuotedAuthorizeResult | QuotedResolveResult, Error>
   /** A fresh request carries only the utterance. A native scope reply may also name the missing summary argument. */

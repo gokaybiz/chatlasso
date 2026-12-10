@@ -108,9 +108,9 @@ async function sent(w, n) {
 }
 
 test("real SDK dispatch → admission → host-only scope → anchored account history → native topic reply", { timeout: 8000 }, async () => {
-  const w = wire(), plans = [], reads = [], transcripts = []
+  const w = wire(), plans = [], reads = [], ambientReads = [], transcripts = []
   let frozenRoot
-  const driver = { ...w.driver, history: (root, q) => { frozenRoot ??= root; return w.driver.history(root, q).pipe(Effect.tap(page => Effect.sync(() => reads.push({ root: root.id, page })))) } }
+  const driver = { ...w.driver, history: (root, q) => { if(q.limit !== 50) frozenRoot ??= root; return w.driver.history(root, q).pipe(Effect.tap(page => Effect.sync(() => (q.limit === 50 ? ambientReads : reads).push({ root: root.id, page })))) } }
   const provider = { planIntent: utterance => { plans.push(utterance); return Effect.succeed({ kind: utterance === "recap" ? "summary" : "chat", window: null, text: null }) },
     answerGeneral: () => Effect.succeed({ status: "answered", answer: "Twenty." }),
     summarize: input => { transcripts.push(JSON.parse(input)); return Effect.succeed({ events: ["The room agreed to rehearse."], discussions: [], participants: [] }) } }
@@ -130,7 +130,7 @@ test("real SDK dispatch → admission → host-only scope → anchored account h
     await w.push(22, "@Kordon talk", { header: topic(11, 900, { replyToPeerId: small }) })
     await w.push(23, "@KoRdOn talk")
     const standalone = await sent(w, 1); assert.equal(standalone.params.message, "🤖 Twenty."); assert.equal(standalone.params.replyTo, 23)
-    assert.equal(reads.length, 0); assert.deepEqual(plans, ["talk"])
+    assert.equal(reads.length, 0); assert.deepEqual(ambientReads.map(read => read.root), ["23"]); assert.deepEqual(plans, ["talk"])
     await w.push(24, "Other topic.", { header: topic(8) }); await w.push(25, "Other room.", { to: small, header: null })
     await w.push(27, "Bring the scores."); await w.push(28, "Rehearse on Sunday.")
     await w.push(29, "@Kordon recap"); const prompt = await sent(w, 2)
@@ -300,7 +300,7 @@ test("a private Telegram scope reply needs the delivered parent in the same DM a
   const w = wire(), peers = [711, 712], chats = peers.map(id => ({ kind: "direct", id: `user:${id}` }))
   const selected = w.driver.withSelection({ account: "telegram:user:801", chats }), reads = [], inputs = []
   const driver = { ...selected, history: (root, q) => selected.history(root, q).pipe(Effect.tap(page => Effect.sync(() => {
-    reads.push({ root: root.id, ids: page.messages.map(m => m.id), complete: page.complete })
+    if(q.limit !== 50) reads.push({ root: root.id, ids: page.messages.map(m => m.id), complete: page.complete })
   }))) }
   const provider = { planIntent: text => Effect.succeed({ kind: text.startsWith("recap") ? "summary" : "chat", window: text === "recap last 20" ? "20" : null, text: null }),
     answerGeneral: () => Effect.succeed({status:"answered",answer:"Acknowledged."}),
@@ -685,9 +685,9 @@ test("explicit notes use the actual account, room, topic and author, even when t
   try { await using(w, runBot(w.driver, provider, { botName: "Kordon", memory }), async () => {
     await w.push(60, "@Kordon please remember red kite"); await sent(w, 1)
     await w.push(61, "@Kordon please forget red kite", { author: 712 }); await sent(w, 2)
-    assert.deepEqual(await Effect.runPromise(memory.list(scope)), [note])
+    assert.deepEqual(await Effect.runPromise(memory.list(scope)), [{ text: note, savedByLabel: "Ari" }])
     await w.push(62, "@Kordon which note did we save?", { header: topic(8) }); assert(!((await sent(w, 3)).params.message.includes(note)))
-    await w.push(63, "@Kordon which note did we save?", { author: 712 }); assert.equal((await sent(w, 4)).params.message, "🤖 • red kite")
+    await w.push(63, "@Kordon which note did we save?", { author: 712 }); assert.equal((await sent(w, 4)).params.message, "🤖 • red kite (saved by Ari)")
     await w.push(64, "@Kordon please forget red kite"); await sent(w, 5)
     assert.deepEqual(await Effect.runPromise(memory.list(scope)), [])
   }) } finally { await rm(dir, { recursive: true, force: true }) }
@@ -705,7 +705,7 @@ test("mentionless direct notes and scope requests never enter evidence; ordinary
       await w.push(10+i,text,{to:user(711),from:user(711),header:null}); await sent(w,i+1)
     }
   })
-  assert.deepEqual(await Effect.runPromise(memory.list({namespace:"telegram:user:801",chatId:"user:711",threadId:"user:711"})),["blue ink"])
+  assert.deepEqual(await Effect.runPromise(memory.list({namespace:"telegram:user:801",chatId:"user:711",threadId:"user:711"})),[{text:"blue ink",savedByLabel:"Ari"}])
   const dir=join(w.stateDir,"telegram-account-default"), {readdir}=await import("node:fs/promises"),{DatabaseSync}=await import("node:sqlite")
   const db=new DatabaseSync(join(dir,(await readdir(dir)).find(n=>n.endsWith(".sqlite"))),{readOnly:true})
   try { assert.deepEqual(db.prepare("SELECT body FROM events WHERE body IS NOT NULL").all().map(row=>row.body),["Good morning."]) } finally { db.close() }

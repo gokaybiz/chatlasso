@@ -51,6 +51,7 @@ export interface FollowUpInput {
   readonly latestUtterance: string
   readonly subject?: QuotedSubject
   readonly dialogue: DialogueContext
+  readonly ambientContext?: AmbientContext
   readonly priorVerifiedSourcesAvailable: boolean
 }
 const nonblankText = (limit: number) => Schema.String.check(Schema.isMaxLength(limit), Schema.isPattern(/\S/u))
@@ -63,9 +64,22 @@ const FollowUpPlanSchema = Schema.Union([
 ])
 export type FollowUpPlan = typeof FollowUpPlanSchema.Type
 export const decodeFollowUpPlan = Schema.decodeUnknownEffect(FollowUpPlanSchema, { onExcessProperty: "error" })
-export interface FollowUpVerification { readonly kind: "context" | "clarify"; readonly question: string; readonly answer: string; readonly dialogue: DialogueContext; readonly subject?: QuotedSubject; readonly focus?: number }
+export interface FollowUpVerification { readonly kind: "context" | "clarify"; readonly question: string; readonly answer: string; readonly dialogue: DialogueContext; readonly ambientContext?: AmbientContext; readonly subject?: QuotedSubject; readonly focus?: number }
+export interface AmbientMessage {
+  readonly speaker: string
+  readonly role: "human" | "assistant"
+  readonly text: string
+  readonly replyToPosition?: number
+}
+export interface AmbientContext {
+  readonly messages: readonly AmbientMessage[]
+  readonly coverage: string
+  readonly notes: readonly import("../ports/memory.js").MemoryEntry[]
+}
 export interface AnswerInput {
   readonly question: string
+  /** Recent authorized conversation and shared notes; not transcript evidence or citation slots. */
+  readonly ambientContext?: AmbientContext
   /** Verified public archive subject, separate from transcript evidence and citations. */
   readonly subject?: QuotedSubject
   /** Original UTC cutoff that admitted this window; not the reply's processing time. */
@@ -96,6 +110,7 @@ export interface AnswerVerification {
   readonly requesterSenderHash?: string
   readonly previousReply?: string
   readonly dialogue?: DialogueContext
+  readonly ambientContext?: AmbientContext
   readonly answer: string
   /** Whole source messages, not just excerpts: a quote can leave out a negation. */
   readonly evidence: readonly (TranscriptRecord & { readonly quote: string })[]
@@ -182,7 +197,7 @@ interface QuestionService {
 interface QuestionReply extends BotReply { readonly sourcePositions?: readonly number[]; readonly activity?: ActivitySnapshot }
 function windowFrame(fields: Omit<AnswerInput, "messages">, scope: WindowScope, max: number, groupReport?: ActivityIntent): WindowFrame {
   const frame = (value: typeof fields): WindowFrame => ({ question: value.question, scope,
-    ...(value.subject && { subject: value.subject }), ...(value.dialogue && { dialogue: value.dialogue }), ...(value.previousReply && { previousReply: value.previousReply }),
+    ...(value.subject && { subject: value.subject }), ...(value.dialogue && { dialogue: value.dialogue }), ...(value.ambientContext && { ambientContext: value.ambientContext }), ...(value.previousReply && { previousReply: value.previousReply }),
     ...(value.participantHints && { participantHints: value.participantHints }), ...(value.requesterSenderHash && { requesterSenderHash: value.requesterSenderHash }),
     ...(groupReport && { groupReport }) })
   return frame(fitDialogue(fields, candidate => JSON.stringify(frame(candidate)).length <= max / 2))

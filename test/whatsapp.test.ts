@@ -295,14 +295,14 @@ test("WhatsApp archive and note ownership survive phone changes while recycled n
   await runStart()
   assert.equal(identities.length, 2)
   assert.deepEqual(identities[1], savedIdentity, "same native account/author LIDs preserve note ownership across phone and label changes")
-  assert.deepEqual(await Effect.runPromise(memory.list(scope(identities[1]!))), ["persisted by native author"], "actual SQLite notes reopen under the same LIDs")
+  assert.deepEqual(await Effect.runPromise(memory.list(scope(identities[1]!))), [{ text: "persisted by native author" }], "actual SQLite notes reopen under the same LIDs")
   authorLid = "9002@lid"
   await runStart()
   assert.equal(identities.length, 3)
   assert.notEqual(identities[2]!.author, savedIdentity.author)
   assert.equal(await Effect.runPromise(memory.forget(scope(identities[2]!), identities[2]!.author, "persisted by native author")), false,
     "a recycled phone with a new native author cannot remove the prior author's note")
-  assert.deepEqual(await Effect.runPromise(memory.list(scope(savedIdentity))), ["persisted by native author"])
+  assert.deepEqual(await Effect.runPromise(memory.list(scope(savedIdentity))), [{ text: "persisted by native author" }])
   const history = new HistoryStore(join(root, "whatsapp-account-default"), accountLid)
   try {
     assert.deepEqual(history.select({ ...cmdForHistory(), timestamp: 200_000 }, { limit: 10 }).map(message => [message.id, message.text, message.speakerName]), [
@@ -1145,7 +1145,7 @@ test("a bare configured-name greeting reaches the standalone answer and actual q
     summarize: () => Effect.die("Standalone chat must not summarize")
   }, {botName:"Gokai"})
   await assert.rejects(Effect.runPromise(bot, { signal: AbortSignal.any([stop.signal, t.signal]) }))
-  assert.deepEqual({reads, plans, answers, sent:sent.length}, {reads:0, plans:1, answers:1, sent:1})
+  assert.deepEqual({reads, plans, answers, sent:sent.length}, {reads:1, plans:1, answers:1, sent:1})
   const [chat, content, options] = sent[0]!
   assert.equal(chat, room); assert.equal(content.text, "🤖 Selam!"); assert.equal(options.quoted, request)
   const envelope = generateWAMessageFromContent(chat, { extendedTextMessage: { text: content.text } }, { userJid: me.id, ...options })
@@ -1294,7 +1294,7 @@ test("the native send hides participant keys in summaries, citations, clarificat
     answer:q=>Effect.sync(()=>{questionCalls++;assert.deepEqual(q.messages.map(m=>m.speaker),["Alex","Alex"]);assert.deepEqual(q.messages.map(m=>m.senderHash),tags);assert.ok(q.messages.every(m=>!("speakerKey" in m)));assert.ok(!JSON.stringify(q).includes(room));assert.ok(!JSON.stringify(q).includes(jids[0]!));assert.ok(!JSON.stringify(q).includes(jids[1]!));return {found:true,language:"en",answer:b.message!.conversation!,evidence:[{message:2,quote:b.message!.conversation!}]}}),
     answerGeneral:()=>Effect.succeed({status:"answered",answer:`An old label: Alex [${tags[0]}]. Actual commit: [defaced0].`})
   }, {botName:"Gokai"}),{signal:AbortSignal.any([stop.signal,t.signal])}))
-  assert.equal(summaryCalls,1);assert.equal(questionCalls,1);assert.equal(historyCalls,3)
+  assert.equal(summaryCalls,1);assert.equal(questionCalls,1);assert.equal(historyCalls,6)
   assert.deepEqual(sends.map(args=>args[2].quoted.key.id),cmds.map(c=>c.key.id));const bodies=sends.map(s=>s[1].text)
   assert.ok(bodies.every(s=>tags.every(tag=>!s.toLowerCase().includes(tag))));assert.match(bodies[0]!,/Alex and Alex booked the hall for 2028/);assert.match(bodies[1]!,/— Alex/);assert.doesNotMatch(bodies[2]!,/Alex \(1\)|Alex \(2\)/);assert.match(bodies[2]!,/quote a message or add a detail/)
   assert.ok(bodies.every(s => s.startsWith("🤖 ")))
@@ -1503,7 +1503,7 @@ test("native quotes of another member, the account owner's command, or a deliver
   const observed = { ...driver, history: (...args: Parameters<typeof driver.history>) => { historyReads.push(args[0].id); return driver.history(...args) } }
   await assert.rejects(Effect.runPromise(runBot(observed, { planIntent:()=>Effect.succeed({kind:"ask",window:"1",text:null}), summarize: () => Effect.die("unused"), answer: () => { answers++; return Effect.fail(new Error("fixture")) } }, {botName:"Gokai"}),
     { signal: AbortSignal.any([stop.signal, t.signal]) }))
-  assert.deepEqual(sentTo, ["operator-ask", "end-help"]); assert.deepEqual(historyReads, ["operator-ask"]); assert.equal(answers, 1)
+  assert.deepEqual(sentTo, ["operator-ask", "end-help"]); assert.deepEqual(historyReads, ["operator-ask", "operator-ask"]); assert.equal(answers, 1)
 })
 
 test("a linked owner can quote a delivered grounded answer and continue the original ask", { timeout:5000 }, async t => {

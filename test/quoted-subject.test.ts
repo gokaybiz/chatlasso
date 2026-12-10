@@ -82,6 +82,83 @@ test("grounded answer and independent review receive the subject separately from
   assert.match(replies[0]!, /Ravi says two plus two is four/)
 })
 
+test("unscoped quoted context reads the source neighborhood before answering and excludes later traffic", { timeout: 5000 }, async t => {
+  const replies: string[] = [], events: string[] = []
+  const quote = { ...source, timestamp: 1_600_000_000_000, text: "Hazır yemeği kendine göre seç bakalim" }
+  const root = { ...request("@Gokai why did Mira say that?"), timestamp: 1_800_000_000_000 }
+  const before = { ...quote, id: "near-before", timestamp: quote.timestamp - 5 * 60_000, text: "Işıl suggested choosing the ready meal." }
+  const after = { ...quote, id: "near-after", timestamp: quote.timestamp + 5 * 60_000, text: "Mira was answering Işıl's menu question." }
+  const unrelated = { ...quote, id: "later", timestamp: root.timestamp - 1_000, text: "Dinner is at eight." }
+  const driver: ChatDriver = { ...driverFor(root, text => replies.push(text), undefined, () => quote), history: (requestMessage, query) => Effect.sync(() => {
+    assert.equal(requestMessage, root, "both reads use the exact admitted receipt")
+    events.push(`read:${query.since}:${query.until}:${query.limit}`)
+    return { complete: true, messages: [before, after, unrelated].filter(row =>
+      row.timestamp < root.timestamp && (query.since === undefined || row.timestamp >= query.since) && (query.until === undefined || row.timestamp < query.until)) }
+  }) }
+  const provider: SummaryProvider = { summarize: unused, planIntent: () => Effect.die("unexpected intent phase"),
+    planQuotedTask: input => Effect.succeed(input.phase === "authorize" ? { kind: "respond" } :
+      { kind: "ask", question: "Why did Mira say this?", window: null }),
+    windowReasoner: {
+      plan: frame => Effect.sync(() => { events.push("answer"); assert.deepEqual(frame.scope.neighborhood, {
+        kind: "quoted-neighborhood", sourceTime: quote.timestamp, since: quote.timestamp - 30 * 60_000,
+        until: quote.timestamp + 30 * 60_000, beforeLimit: 25, afterLimit: 25
+      }); return "window" as const }),
+      write: packet => Effect.sync(() => { assert.deepEqual(packet.messages?.map(row => row.text), [before.text, after.text]); return { status: "ok" as const, text: "Mira was answering Işıl's question about the menu." } }),
+      check: () => Effect.succeed(true)
+    } }
+  await Effect.runPromise(runBot(driver, provider, { botName: "Gokai" }), { signal: t.signal })
+  assert.equal(events.length, 4)
+  assert.equal(events[0], "read:undefined:undefined:50", "ambient context is a separate recent read")
+  assert.match(events[1]!, /1599998200000:1600000000000:25$/)
+  assert.match(events[2]!, /1600000000000:1600001800000:25$/)
+  assert.equal(events[3], "answer")
+  assert.match(replies[0]!, /Mira was answering/)
+})
+
+test("quoted calendar windows use the complete UTC day and reject invalid dates without history", { timeout: 5000 }, async t => {
+  const date = "2020-01-02", sourceTime = source.timestamp
+  let validQuery: { limit: number; since?: number; until?: number } | undefined
+  const validRoot = request("@Gokai on that date?")
+  const validDriver: ChatDriver = { ...driverFor(validRoot, () => undefined), history: (_request, query) => Effect.sync(() => {
+    validQuery = query
+    return { complete: true, messages: [] }
+  }) }
+  const provider: SummaryProvider = { summarize: unused, planIntent: () => Effect.die("unexpected intent phase"),
+    planQuotedTask: input => Effect.succeed(input.phase === "authorize" ? { kind: "respond" } :
+      { kind: "ask", question: "What happened?", window: date }),
+    answer: () => Effect.succeed({ found: false, language: "en", answer: "", evidence: [] }) }
+  await Effect.runPromise(runBot(validDriver, provider, { botName: "Gokai" }), { signal: t.signal })
+  assert.deepEqual(validQuery, { limit: 20_001, since: Date.parse(`${date}T00:00:00.000Z`), until: Date.parse("2020-01-03T00:00:00.000Z") })
+  assert.ok(validQuery!.since! < sourceTime)
+
+  let reads = 0
+  const invalidDriver: ChatDriver = { ...driverFor(request("@Gokai on that date?"), () => undefined), history: () => Effect.sync(() => {
+    reads++
+    return { complete: true, messages: [] }
+  }) }
+  const invalidProvider: SummaryProvider = { ...provider, planQuotedTask: input => Effect.succeed(input.phase === "authorize" ? { kind: "respond" } :
+    { kind: "ask", question: "What happened?", window: "2020-02-31" }) }
+  await Effect.runPromise(runBot(invalidDriver, invalidProvider, { botName: "Gokai" }), { signal: t.signal })
+  assert.equal(reads, 0)
+})
+
+test("explicit quoted count and duration scopes retain bounded history queries", { timeout: 5000 }, async t => {
+  for (const [scope, expected] of [["7", { limit: 7 }], ["4 hours", { limit: 20_001, since: request("x").timestamp - 4 * 60 * 60_000 }]] as const) {
+    let query: unknown
+    const root = request("@Gokai summarize this scope")
+    const driver: ChatDriver = { ...driverFor(root, () => undefined), history: (_request, value) => Effect.sync(() => {
+      query = value
+      return { complete: true, messages: [] }
+    }) }
+    const provider: SummaryProvider = { summarize: unused, planIntent: () => Effect.die("unexpected intent phase"),
+      planQuotedTask: input => Effect.succeed(input.phase === "authorize" ? { kind: "respond" } :
+        { kind: "ask", question: "What happened?", window: scope }),
+      answer: () => Effect.succeed({ found: false, language: "en", answer: "", evidence: [] }) }
+    await Effect.runPromise(runBot(driver, provider, { botName: "Gokai" }), { signal: t.signal })
+    assert.deepEqual(query, scope === "7" ? { ...expected, since: undefined } : { ...expected, since: root.timestamp - 4 * 60 * 60_000 })
+  }
+})
+
 test("window planner, writer and checker receive the typed quoted subject", { timeout: 5000 }, async t => {
   const replies: string[] = [], evidenceMessage: ChatMessage = { ...source, id: "window-original", timestamp: source.timestamp + 500,
     speaker: "Ravi", text: "Two plus two is four." }
@@ -182,7 +259,7 @@ test("host rejects a resolve-time remember after respond permission without SQLi
   await Effect.runPromise(runBot(driverFor(request("@Gokai is he right?"), text => outputs.push(text), undefined, () => hostileSource), provider,
     { botName: "Gokai", memory }), { signal: t.signal })
   assert.deepEqual(phases, ["authorize", "resolve"])
-  assert.deepEqual(await Effect.runPromise(memory.list(scope)), ["keep this note"])
+  assert.deepEqual(await Effect.runPromise(memory.list(scope)), [{ text: "keep this note" }])
   assert.deepEqual({ adds, forgets }, { adds: 0, forgets: 0 })
   assert.deepEqual(outputs, ["What would you like me to do? If you mean a particular set of messages or a saved note, please say which."])
 })
@@ -247,7 +324,7 @@ test("explicit save stores only a literal quoted excerpt for the requester", { t
   await Effect.runPromise(runBot(driverFor(request("@Gokai remember this for me"), text => outputs.push(text)), provider,
     { botName: "Gokai", memory }), { signal: t.signal })
   const scope = { namespace: "synthetic-account", chatId: "room", threadId: "room" }
-  assert.deepEqual(await Effect.runPromise(memory.list(scope)), ["What is 2+2?"])
+  assert.deepEqual(await Effect.runPromise(memory.list(scope)), [{ text: "What is 2+2?" }])
   assert.deepEqual(owners, ["requester"])
   assert.equal(await Effect.runPromise(sqlite.forget(scope, "private-speaker-key", "What is 2+2?")), false)
   assert.equal(outputs.length, 1)
@@ -316,7 +393,7 @@ test("withdrawal during quoted-note planning cannot mutate seeded SQLite notes, 
     planQuotedTask: input => input.phase === "authorize" ? Effect.succeed({ kind: "remember" }) : Effect.promise(async () => { entered.resolve(); await release.promise; return { kind: "remember" as const, text: source.text } }) }
   await Effect.runPromise(runBot(driver, provider, { botName: "Gokai", memory }), { signal: t.signal })
   assert.equal(adds, 0); assert.ok(lookups >= 2)
-  assert.deepEqual(await Effect.runPromise(sqlite.list(scope)), ["keep this note"])
+  assert.deepEqual(await Effect.runPromise(sqlite.list(scope)), [{ text: "keep this note" }])
   assert.equal(replies.length, 1)
   const revised = { ...root, revision: { sequence: 1, editedAt: root.timestamp + 1 } }
   const editedReplies: string[] = []

@@ -140,7 +140,7 @@ async function fixture(mode, root) {
       assert.deepEqual(identity,{namespace:"telegram:user:"+activeAccount,author:"user:711"})
       const scope={namespace:identity.namespace,chatId:request.chatId,threadId:request.threadId}
       if (mode === "seed") assert.equal(await Effect.runPromise(memory.add(scope,identity.author,"practice on Sunday")),"added")
-      assert.deepEqual(await Effect.runPromise(memory.list(scope)),mode === "new-account" ? [] : ["practice on Sunday"])
+      assert.deepEqual(await Effect.runPromise(memory.list(scope)),mode === "new-account" ? [] : [{ text: "practice on Sunday" }])
       if (mode === "new-account") assert.equal(await Effect.runPromise(memory.forget(scope,identity.author,"practice on Sunday")),false)
     }
   } finally { ctl.abort(); release.resolve(); await stopped }

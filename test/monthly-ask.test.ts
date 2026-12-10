@@ -83,7 +83,7 @@ test("a native reply accepting examples keeps the month, then a citation-only fo
     })
   })
   await Effect.runPromise(fx.run(driver, provider, { defaultLanguage: "tr", mood: "playful", maxTranscriptChars: budget }), { signal: t.signal })
-  assert.deepEqual(reads, ["root", "root", "root"]); assert.deepEqual(scans, [count, count, 0]); assert.equal(finalCalls, 3)
+  assert.deepEqual(reads, ["root", "root", "relax", "root", "revisit", "root"]); assert.deepEqual(scans, [count, count, 0]); assert.equal(finalCalls, 3)
   assert.deepEqual(reviews.map(r => r.exampleScope), [{ scanned: count, candidates: count }, undefined])
   assert.doesNotMatch(sent[0]!, /bulamadım|metronom|\/ask 2 months/)
   assert.ok(sent[1]!.includes(String(count))); assert.ok(sent[1]!.includes(String(compared))); assert.match(sent[1]!, /örnek/i)

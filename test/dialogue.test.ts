@@ -21,13 +21,20 @@ const noSummary = () => Effect.die("unexpected summary")
 /** A finite native-driver exchange: only an actual send can create the next incoming quote. */
 async function play(root: ChatMessage, turns: readonly ChatMessage[], rows: (read: number) => ChatMessage[], provider: SummaryProvider, budget = 60_000) {
   const sent = new Map<string, { text: string; registered: boolean }>(), anchors: string[] = []
+  let evidenceReads = 0
   let push!: (m: ChatMessage) => void, finish!: () => void
   const done = new Promise<void>(r => { finish = r })
   const driver: ChatDriver = makeChatDriver<ChatMessage>({ allowedChats: [root.chatId], normalize: m => m,
     subscribe: emit => Effect.promise(async () => { push = emit; emit(root); await done }),
-    history: { kind: "platform", read: native => Effect.sync(() => {
+    history: { kind: "platform", read: (native, _request, query) => Effect.sync(() => {
+      // Ambient context is a separate current-message read; keep fixture evidence pages
+      // indexed only by the explicit root-scoped search so arrival order cannot swap them.
+      if (query.limit === 50 && query.since === undefined && query.until === undefined) {
+        return { complete: true, messages: rows(Math.max(evidenceReads, 1)).slice(-50) }
+      }
       assert.equal(native, root); anchors.push(native.id)
-      return { complete: true, messages: rows(anchors.length) }
+      evidenceReads++
+      return { complete: true, messages: rows(evidenceReads) }
     }) },
     delivery: { kind: "native", reply: (native, text, _, register) => Effect.sync(() => {
       sent.set(native.id, { text, registered: !!register }); const outgoing = "out:" + native.id
@@ -91,7 +98,7 @@ test("branch dialogue reaches selection, answering and verification; ‘that’ 
   assert.equal(anchors.length, 5); assert.match(sent.get("who")!.text, /Jules announced it/); assert.match(sent.get("self")!.text, /Friday/)
   assert.deepEqual(operations.get(reference), ["answer", "verifyAnswer"])
   for (const newQuestion of [q, change, firstPerson, unsupported]) assert.equal(scanned.get(newQuestion), 90)
-  assert.match(sent.get("premise")!.text, /couldn't verify/); assert.equal(sent.get("premise")!.registered, false)
+  assert.match(sent.get("premise")!.text, /couldn't verify/); assert.equal(sent.get("premise")!.registered, true) // Native IDs also identify delivered ambient replies, not continuation authority.
 })
 
 test("first-person continuations use sender attribution, never copied display names as identity proof", async () => {
@@ -120,7 +127,7 @@ test("first-person continuations use sender attribution, never copied display na
     if (input.dialogue) return { found:false, language:"en", answer:"", evidence:[] }
     return { found:true, language:"en", answer:rows[0]!.text, evidence:[{message:1, quote:rows[0]!.text}] }
   }) })
-  assert.doesNotMatch(second.sent.get("stranger")!.text, /taking the bus/); assert.equal(second.sent.get("stranger")!.registered, false)
+  assert.doesNotMatch(second.sent.get("stranger")!.text, /taking the bus/); assert.equal(second.sent.get("stranger")!.registered, true)
 })
 
 test("an unresolved name choice does not veto an unrelated new question in the same window", async () => {
@@ -146,7 +153,7 @@ test("an answer reference needs all of its actual cited originals, not text matc
     const { sent, anchors } = await play(root, [turn], i => i === 1 ? [a, b] : [a, { ...b, ...change }], provider)
     assert.equal(anchors.length, 2); assert.equal(answers, 1); assert.equal(verifies, 1)
     assert.ok(["en", "tr", "sv", "es", "und"].some(code => sent.get("ref")!.text === replyText(code).unconfirmed))
-    assert.equal(sent.get("ref")!.registered, false)
+    assert.equal(sent.get("ref")!.registered, true)
   }
   // Position changes alone are allowed: rebind by ID and content, then use the new local labels.
   const { sent } = await play(root, [turn], i => i === 1 ? [a, b] : [member("earlier", "Before that.", actor, 1), a, b], {
@@ -304,7 +311,7 @@ test("a terse reply to an ordinary grounded answer inherits the group language a
     }), verifyFollowUp:() => Effect.sync(() => { verifies++; return true })
   }, budget)
   assert.deepEqual(anchors, ["root"]); assert.equal(plans, 1); assert.equal(verifies, 0)
-  assert.equal(sent.get("reaction")!.text, replyText("tr").unconfirmed); assert.equal(sent.get("reaction")!.registered, false)
+  assert.equal(sent.get("reaction")!.text, replyText("tr").unconfirmed); assert.equal(sent.get("reaction")!.registered, true)
 })
 
 test("a bounded branch retains the latest question even when it consumes the whole question limit", async () => {

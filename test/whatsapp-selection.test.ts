@@ -182,7 +182,7 @@ test("one saved account-wide WhatsApp grant admits eligible new peers, never a s
       await assert.rejects(Effect.runPromise(native.history(receipt,{limit:1})),/unavailable/)
     }
   } finally {ctl.abort();await done.catch(()=>{})}
-  assert.deepEqual(await Effect.runPromise(makeSqliteMemory(memoryDir).list({namespace:account,chatId:direct,threadId:direct})),["green ink"])
+  assert.deepEqual(await Effect.runPromise(makeSqliteMemory(memoryDir).list({namespace:account,chatId:direct,threadId:direct})),[{text:"green ink",savedByLabel:"👤"}])
   const directory=join(root,"whatsapp-account-default"), file=(await readdir(directory)).find(f=>f.endsWith(".sqlite"))!
   const db=new DatabaseSync(join(directory,file),{readOnly:true})
   try { assert.deepEqual(db.prepare("SELECT body FROM messages WHERE body<>'' ORDER BY ts").all().map(row=>row.body),["The doors open on Sunday.","I brought a kettle."]) } finally {db.close()}

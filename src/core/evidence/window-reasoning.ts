@@ -1,15 +1,18 @@
 import { Effect, Schema } from "effect"
-import type { MessageWindow } from "../conversation/windows.js"
+import type { HistoryWindow, QuotedNeighborhood } from "../conversation/windows.js"
 import type { DialogueContext, TranscriptRecord } from "./questions.js"
 import type { ParticipantHint } from "./participants.js"
 import type { ActivityIntent } from "./activity-reference.js"
 import type { LanguageContext } from "../i18n/language.js"
 import type { QuotedSubject } from "../interaction/quoted-task.js"
+import type { AmbientContext } from "./questions.js"
 import { MAX_ANSWER_CHARS } from "../conversation/reply.js"
 import { omitInventedOrdinals, omitSourceMarkers } from "./source-markers.js"
 
 export interface WindowScope {
-  readonly window: MessageWindow
+  readonly window?: HistoryWindow
+  /** A bounded, source-centered pair of reads; unlike a count, it has two independent bounds. */
+  readonly neighborhood?: QuotedNeighborhood
   /** Inclusive UTC lower bound of a time window; a count has no fixed duration. */
   readonly start?: string
   readonly end: string
@@ -21,6 +24,7 @@ export interface WindowFrame {
   readonly subject?: QuotedSubject
   readonly scope: WindowScope
   readonly dialogue?: DialogueContext
+  readonly ambientContext?: AmbientContext
   readonly previousReply?: string
   readonly participantHints?: readonly ParticipantHint[]
   readonly requesterSenderHash?: string

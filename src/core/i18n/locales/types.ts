@@ -30,4 +30,5 @@ export interface LocaleCopy {
   readonly summary: SummaryCopy
   readonly activity: ActivityCopy
   readonly quota: QuotaCopy
+  readonly memoryProvenance: { readonly savedBy: (name: string) => string; readonly source: (name: string) => string; readonly unknown: string }
 }

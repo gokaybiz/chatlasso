@@ -1,9 +1,9 @@
-import { Option, Schema } from "effect"
+import { DateTime, Option, Schema } from "effect"
 import { MAX_NOTE_CHARS } from "../ports/memory.js"
 import { MAX_UTTERANCE_CHARS } from "../message.js"
 import { hasLetterOperands } from "./count-text.js"
 import { decideSummaryScope, type SummaryDecision, type SummarySlot } from "../summary/scope.js"
-import { parseWindow, type MessageWindow } from "../conversation/windows.js"
+import { parseCalendarWindow, parseWindow, timeSince, type HistoryWindow } from "../conversation/windows.js"
 
 export const IntentPlanSchema = Schema.Struct({
   kind: Schema.Literals(["chat", "summary", "ask", "remember", "recall", "forget", "countCharacters", "countWords", "countLetter", "readLink", "help", "clarify", "refuse"]),
@@ -18,7 +18,7 @@ export const intentInput = (utterance: string, missing?: SummarySlot["missing"])
 
 export interface AskIntent {
   readonly kind: "ask"
-  readonly window: MessageWindow
+  readonly window: HistoryWindow
   /** A defaulted window may inherit the cutoff of the delivered reply. */
   readonly explicitWindow: boolean
 }
@@ -49,8 +49,12 @@ export function resolveIntent(plan: unknown, utterance: string, max: number, anc
   if (pending) return // an argument reply can never switch operations
   if (decoded.kind === "ask") {
     if (decoded.text !== null) return
-    const window: MessageWindow | undefined = decoded.window === null
-      ? { kind: "count", count: Math.min(50, max) } : parseWindow(decoded.window, max)
+    const window: HistoryWindow | undefined = decoded.window === null
+      ? { kind: "count", count: Math.min(50, max) } : parseWindow(decoded.window, max) ?? parseCalendarWindow(decoded.window, anchor)
+    if (window?.kind === "time") {
+      const cutoff = DateTime.make(anchor)
+      if (Option.isNone(cutoff) || timeSince(cutoff.value, window) === undefined) return
+    }
     return window && { kind: decoded.kind, window, explicitWindow: decoded.window !== null }
   }
   if (decoded.kind === "countLetter") {

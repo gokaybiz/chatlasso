@@ -295,5 +295,5 @@ test("shared OpenAI provider decodes successful intent, general answer, and note
   } })
   assert.equal((await Effect.runPromise(provider.planIntent!("summarize this chat"))).kind, "summary")
   assert.deepEqual(await Effect.runPromise(provider.answerGeneral!("hello")), { status: "answered", answer: "offline answer" })
-  assert.deepEqual(await Effect.runPromise(provider.pickMemories!({ utterance: "note?", notes: ["offline note"] })), [1])
+  assert.deepEqual(await Effect.runPromise(provider.pickMemories!({ utterance: "note?", notes: [{ text: "offline note", savedByLabel: "Mira" }] })), [1])
 })

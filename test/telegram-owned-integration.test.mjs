@@ -171,9 +171,7 @@ test("actual Teleproto contextual quote uses the one-row native history and keep
   await f.push(51, "The answer is 42.", { parent: 50 })
   await f.push(52, "Gokai what did they answer?", { parent: 50 })
   await delivered.promise
-  assert.equal(queries.length, 1)
-  assert.equal(queries[0].options.limit, 1)
-  assert.equal(queries[0].request.id, "52")
+  assert.deepEqual(queries.map(query => [query.request.id, query.options.limit]), [["52", 50], ["52", 1]])
   assert.equal(models[0].subject.text, "What is the result?")
   assert.deepEqual(models[0].messages.map(message => message.text), ["The answer is 42."])
   assert.equal(seen.some(message => message.id === "50" && message.text.includes("What is the result?")), true)
@@ -222,7 +220,7 @@ test("actual Teleproto quoted save is owned by the different authenticated reque
   assert.deepEqual(phases[0], { phase: "authorize", utterance: "remember this for me" })
   assert.equal(phases[1].subject.text, "Remember this literal.")
   const scope = { namespace: requester.namespace, chatId: request.chatId, threadId: request.threadId }
-  assert.deepEqual(await Effect.runPromise(memory.list(scope)), ["Remember this literal."])
+  assert.deepEqual(await Effect.runPromise(memory.list(scope)), [{ text: "Remember this literal.", savedByLabel: "Unselected", sourceLabel: "Speaker", sourceTime: 500000 }])
   assert.equal(await Effect.runPromise(memory.forget(scope, sourceOwner.author, "Remember this literal.")), false)
   await close()
 })
@@ -254,7 +252,7 @@ test("actual Teleproto quoted prompt injection cannot mutate real SQLite notes",
   assert.equal(current.threadId, scope.threadId)
   assert.equal(f.driver.memoryIdentity(current).namespace, scope.namespace)
   assert.equal(adds, 0); assert.equal(forgets, 0)
-  assert.deepEqual(await Effect.runPromise(memory.list(scope)), ["preexisting note"])
+  assert.deepEqual(await Effect.runPromise(memory.list(scope)), [{ text: "preexisting note" }])
   assert.equal(f.sends.length, 1)
   assert.match(f.sends[0].params.message, /which|what/i)
   await close()

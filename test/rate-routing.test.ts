@@ -25,7 +25,7 @@ test("intake rejects a cross-room sender burst before planning; retries, spoofed
     planIntent:()=>{plans++;return Effect.succeed({kind:"chat",window:null,text:null})},
     answerGeneral:()=>{answers++;return Effect.succeed({status:"answered",answer:"hello"})}
   },{botName:"Gokai",rateLimit:{userRequests:2}}))
-  assert.deepEqual([plans,answers,reads],[3,3,0])
+  assert.deepEqual([plans,answers,reads],[3,3,3]) // Only admitted answers read ambient context; denied burst entries do not.
   for(const id of ["one","two","fresh"]) assert.equal(sent.get(id),"hello")
   assert.equal(sent.size,5)
   assert.match(sent.get("three")!,/limit|sınır/i)
@@ -39,7 +39,7 @@ test("one accepted request finishes all summary batches and merge; model steps a
   await Effect.runPromise(runBot({
     run:emit=>Effect.sync(()=>emit(row("root","@Gokai summarize the last three messages"))),
     history:()=>Effect.sync(()=>{reads++;return {complete:true,messages:[1,2,3].map(i=>row(String(i),"a".repeat(90),{timestamp:1700000000000+i}))}}),
-    reply:(_,s,cb)=>Effect.sync(()=>{assert.equal(cb,undefined);sent.push(s)})
+    reply:(_,s,cb)=>Effect.sync(()=>{assert.equal(typeof cb,"function");sent.push(s)})
   },{
     planIntent:()=>{plans++;return Effect.succeed({kind:"summary",window:"3",text:null})},
     summarize:()=>{writes++;return Effect.succeed({events:["draft"],participants:[],discussions:[]})},

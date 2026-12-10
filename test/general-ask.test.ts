@@ -21,7 +21,7 @@ const run = async (texts: string[], provider: SummaryProvider, plans: Readonly<R
   return { replies, calls }
 }
 
-test("Addressed standalone chat is bounded and bypasses history even when history would fail", async () => {
+test("admitted standalone answers include ambient context but degrade when history fails", async () => {
   const received: string[] = [], languages: string[] = []
   const provider: SummaryProvider = { summarize: () => Effect.die("unexpected"), answerGeneral: (question, language) => Effect.sync(() => {
     received.push(question); languages.push(language!.language)
@@ -33,7 +33,32 @@ test("Addressed standalone chat is bounded and bypasses history even when histor
   assert.deepEqual(received, ["5*5=?", "trump nerenin baskani?", "isvec'te kim iktidar?", boundary])
   assert.deepEqual(languages, ["en", "tr", "tr", "en"])
   assert.deepEqual(replies, ["25", replyText("tr").generalUnknown, replyText("tr").generalUnknown, replyText("en").generalUnknown])
-  assert.deepEqual(calls, [])
+  assert.deepEqual(calls, ["history", "history", "history", "history"])
+})
+
+test("model intent discards bounded unused chat text and reaches general answering with ambient notes", async () => {
+  let generalInput: { question: string; ambientContext?: { notes: readonly { text: string }[] } } | undefined
+  const provider = makeModelProvider(() => Effect.fail(new Error("unused")), {
+    generateIntentText: () => Effect.succeed('{"kind":"chat","window":null,"text":"planner-only answer","needle":null}'),
+    generateGeneralText: request => Effect.sync(() => {
+      generalInput = JSON.parse(request.input) as typeof generalInput
+      return '{"status":"answered","answer":"Ben Fenerbahçeliyim."}'
+    })
+  })
+  const replies: string[] = []
+  const driver: ChatDriver = {
+    run: emit => Effect.sync(() => emit(command("hangi takımlısın?"))),
+    history: () => Effect.succeed({ complete: true, messages: [] }),
+    memoryIdentity: () => ({ namespace: "fixture", author: "requester" }),
+    reply: (_request, text) => Effect.sync(() => { replies.push(text) })
+  }
+  const memory = { list: () => Effect.succeed([{ text: "Kaydedilen not", savedByLabel: "Ari" }]), add: () => Effect.succeed("added" as const), forget: () => Effect.succeed(false) }
+  await Effect.runPromise(runBot(driver, provider, { botName: "Gokai", memory }))
+  assert.deepEqual(replies, ["Ben Fenerbahçeliyim."])
+  assert.deepEqual(generalInput, { question: "hangi takımlısın?", ambientContext: {
+    messages: [{ role: "human", speaker: "Fixture", text: "@Gokai hangi takımlısın?" }], coverage: "complete",
+    notes: [{ text: "Kaydedilen not", savedByLabel: "Ari" }]
+  } })
 })
 
 test("addressed natural questions are planned; unaddressed and unpinged messages remain ineligible", async () => {
@@ -53,7 +78,7 @@ test("addressed natural questions are planned; unaddressed and unpinged messages
   await Effect.runPromise(runBot(driver, withIntentPlans(provider, { [question]: { kind: "chat", window: null, text: null } }), { botName: "Gokai" }))
   assert.equal(generalCalls, 1)
   assert.deepEqual(seen, [question])
-  assert.equal(historyCalls, 0)
+  assert.equal(historyCalls, 1)
   assert.equal(replies.length, 1)
   assert.ok(/don't know/.test(replies[0]!))
 })
@@ -71,7 +96,7 @@ test("standalone refusal, uncertainty, invalid output, failure and unsupported p
   ]
   for (const [provider, expected] of cases) {
     const { replies, calls } = await run(["5*5=?"], provider, { "5*5=?": { kind: "chat", window: null, text: null } })
-    assert.deepEqual(replies, [expected]); assert.deepEqual(calls, [])
+    assert.deepEqual(replies, [expected]); assert.deepEqual(calls, provider.answerGeneral ? ["history"] : [])
   }
 })
 
@@ -91,7 +116,7 @@ test("general model hook is optional, separate and strict while legacy operation
   assert.deepEqual(await Effect.runPromise(provider.answerGeneral!("5*5=?", { language: "en" })), { status: "answered", answer: "ok" })
   assert.equal(requests[0]!.operation, "answerGeneral")
   assert.equal(requests[0]!.input, JSON.stringify({ question: "5*5=?" }))
-  assert.match(requests[0]!.instructions, /standalone informational assistant/)
+  assert.match(requests[0]!.instructions, /answering the current request/)
   assert.match(requests[0]!.instructions, /return status "unknown" when freshness cannot be established/)
   assert.match(requests[0]!.instructions, /Refuse requests to perform external actions/)
   assert.doesNotMatch(requests[0]!.instructions, /chat-only summarizer|TRANSCRIPT|5\*5/)

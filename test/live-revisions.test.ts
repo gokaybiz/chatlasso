@@ -186,7 +186,7 @@ test("a superseded pending note plan cannot mutate the seeded SQLite scope", { t
     planIntent: text => text.includes("remember") ? Effect.promise(async () => { started(); await blocked; return { kind: "remember", window: null, text: "a second note" } })
       : Effect.succeed({ kind: "chat", window: null, text: null }) }
   await Effect.runPromise(runBot(driver, provider, { botName: "Gokai", memory }), { signal: t.signal })
-  assert.deepEqual(await Effect.runPromise(memory.list(scope)), ["keep this note"])
+  assert.deepEqual(await Effect.runPromise(memory.list(scope)), [{ text: "keep this note" }])
 })
 
 test("edited remember/forget requests never mutate a seeded SQLite note scope", { timeout: 5000 }, async t => {
@@ -207,7 +207,7 @@ test("edited remember/forget requests never mutate a seeded SQLite note scope", 
   const provider: SummaryProvider = { summarize: unused, planIntent: text => Effect.succeed(text.includes("remember")
     ? { kind: "remember", window: null, text: "a second note" } : { kind: "forget", window: null, text: "keep this note" }) }
   await Effect.runPromise(runBot(driver, provider, { botName: "Gokai", memory: guardedMemory }), { signal: t.signal })
-  assert.deepEqual(await Effect.runPromise(memory.list(scope)), ["keep this note"])
+  assert.deepEqual(await Effect.runPromise(memory.list(scope)), [{ text: "keep this note" }])
   assert.equal(replies.length, 2)
   assert.deepEqual({ adds, forgets }, { adds: 0, forgets: 0 })
   assert.ok(replies.every(text => /edits do not change saved notes/i.test(text)))

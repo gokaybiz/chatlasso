@@ -3,7 +3,7 @@ import type { ChatDriver, SummaryProvider, BotOptions } from "./ports/capabiliti
 import type { ChatMessage } from "./message.js"
 import { routeMessage, type Route } from "./routing.js"
 import { AskReplies, type ReplyTarget } from "./conversation/ask-replies.js"
-import { MAX_MESSAGES } from "./conversation/windows.js"
+import { MAX_MESSAGES, parseCalendarWindow, type QuotedNeighborhood } from "./conversation/windows.js"
 import { senderHashOf, redactSenderHashes } from "./evidence/sender-privacy.js"
 import { languageCode, questionLanguage } from "./i18n/language.js"
 import { mentionText, replyText } from "./i18n/catalog.js"
@@ -14,7 +14,7 @@ import { DispatchQueue } from "./runtime/dispatch-queue.js"
 import { RequestRevisions } from "./runtime/request-revisions.js"
 import { makeTaskRunner } from "./runtime/execute-task.js"
 import { ListenerRateLimit, quotaNotice, quotaSubject } from "./runtime/rate-limit.js"
-import { MAX_NOTE_CHARS } from "./ports/memory.js"
+import { MAX_NOTE_CHARS, publicMemoryLabel } from "./ports/memory.js"
 import { parseWindow } from "./conversation/windows.js"
 import { isEligibleQuotedOriginal, QuotedAuthorizeResultSchema, QuotedResolveResultSchema, quotedSubject, sameQuotedSnapshot } from "./interaction/quoted-task.js"
 import type { SummaryDecision } from "./summary/scope.js"
@@ -97,7 +97,8 @@ export const runBot = Effect.fn("ChatLasso.run")(function*(driver: ChatDriver, p
   }, (chat, thread, id) => replies.tracked(chat, thread, id),
     text => addressedText(botName, text) !== undefined).pipe(Effect.tap(() => jobs.end()), Effect.ensuring(maintain))
 
-  const taskRunner = makeTaskRunner({ driver, provider, max, monthMax, maxChars, persona: { ...persona, botName } }, replies, defaultLanguage)
+  const taskRunner = makeTaskRunner({ driver, provider, memory: options.memory, ambientReplies: (chatId, threadId) => replies.ambientReplies(chatId, threadId),
+    max, monthMax, maxChars, persona: { ...persona, botName } }, replies, defaultLanguage)
   const handleTask = (job: Parameters<typeof taskRunner>[0]) => {
     const quoted = job.quoted ?? job.followup?.quoted
     const check = job.quotedCurrent ?? (quoted ? () => driver.quotedOriginal
@@ -161,7 +162,8 @@ export const runBot = Effect.fn("ChatLasso.run")(function*(driver: ChatDriver, p
       const validIdentity = (value: unknown): value is string => typeof value === "string" && !!value.trim() && value.length <= 512 && !value.includes("\0")
       if (!options.memory || !identity || !validIdentity(identity.namespace) || !validIdentity(identity.author)) { yield* sendReply(message, ui.unavailable); return true }
       if (!current() || !(yield* stillCurrent())) { yield* sendReply(message, ui.quotedUnavailable); return true }
-      const saved = yield* options.memory.add({ namespace: identity.namespace, chatId: message.chatId, threadId: message.threadId }, identity.author, result.text)
+      const saved = yield* options.memory.add({ namespace: identity.namespace, chatId: message.chatId, threadId: message.threadId }, identity.author, result.text,
+        { savedByLabel: publicMemoryLabel(message.speaker), sourceLabel: publicMemoryLabel(original.speaker), sourceTime: original.timestamp })
       if (!current()) return true
       yield* sendReply(message, saved === "added" ? ui.added : saved === "duplicate" ? ui.duplicate : saved === "full" ? ui.full : ui.failed)
       return true
@@ -177,9 +179,15 @@ export const runBot = Effect.fn("ChatLasso.run")(function*(driver: ChatDriver, p
     }
     if (result.kind !== "ask") { yield* sendReply(message, ui.clarify); return true }
     if (JSON.stringify({ question: result.question, subject }).length > maxChars) { yield* sendReply(message, ui.quotedTooLarge); return true }
-    const window = result.window === null ? { kind: "count" as const, count: Math.min(50, max) } : parseWindow(result.window, max)
+    const sourceTime = original.timestamp
+    const neighborhood: QuotedNeighborhood | undefined = result.window === null ? {
+      kind: "quoted-neighborhood", sourceTime, since: sourceTime - 30 * 60_000, until: sourceTime + 30 * 60_000,
+      beforeLimit: Math.floor(Math.min(50, max) / 2), afterLimit: Math.ceil(Math.min(50, max) / 2)
+    } : undefined
+    const window = result.window === null ? { kind: "count" as const, count: Math.min(50, max) } :
+      parseWindow(result.window, max) ?? parseCalendarWindow(result.window, message.timestamp)
     if (!window) { yield* sendReply(message, ui.clarify); return true }
-    yield* handleTask({ message, task: { kind: "ask", question: result.question, window, subject }, quotedCurrent: stillCurrent, quoted: quoteContext })
+    yield* handleTask({ message, task: { kind: "ask", question: result.question, window, ...(neighborhood && { neighborhood }), subject }, quotedCurrent: stillCurrent, quoted: quoteContext })
     return true
   })
 
@@ -214,7 +222,7 @@ export const runBot = Effect.fn("ChatLasso.run")(function*(driver: ChatDriver, p
           : Effect.succeed(false) }),
         task: prior.kind === "standalone"
           ? { kind: "general", question: utterance, ...(inheritedSubject && { subject: inheritedSubject }) }
-          : { kind: "ask", question: utterance, window: prior.window, ...(inheritedSubject && { subject: inheritedSubject }) } })
+          : { kind: "ask", question: utterance, window: prior.window, ...(prior.neighborhood && { neighborhood: prior.neighborhood }), ...(inheritedSubject && { subject: inheritedSubject }) } })
     }
     const language = parent && parentConfirmed(parent, message) ? parent.language : questionLanguage(utterance, defaultLanguage)
     if (route.kind === "addressed" && message.replyToId && !(parent && parentConfirmed(parent, message))) {

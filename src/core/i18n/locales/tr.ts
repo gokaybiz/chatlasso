@@ -2,6 +2,7 @@ import { choices, sameNames } from "../format.js"
 import type { LocaleCopy } from "./types.js"
 
 export const tr = {
+  memoryProvenance: { savedBy: name => `(kaydeden ${name})`, source: name => `; kaynak: ${name}`, unknown: "(kaynağı bilinmiyor)" },
   interaction: {
     help: name => `Bu grupta @${name} diye seslen. Örneğin: “@${name} son haftayı özetler misin?” veya “Hangi tarihte anlaştık?” Geçmişi okumadan sohbet edebilir ya da kısa bir notu kaydetmemi, hatırlatmamı veya unutmamı isteyebilirsin. Notlar bu konuşmada paylaşılır; kendi notunu silmek için tam metnini yaz.`,
     clarify:"Ne yapmamı istersin? Belirli bir mesaj aralığını veya kayıtlı bir notu kastediyorsan hangisi olduğunu söyler misin?",

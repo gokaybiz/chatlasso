@@ -129,10 +129,10 @@ test("a native search keeps its capped time window; a new explicit scope uses th
       check:()=>Effect.sync(()=>{calls++;return true})
     }}
   await Effect.runPromise(fx.run({run:send=>Effect.promise(async()=>{emit=send;send(commands[0]!);await done}),
-    history:(anchor,query)=>Effect.sync(()=>{anchors.push(anchor.id);assert.equal(query.since,anchor.id==="a"?from:undefined);return {complete:true,messages:facts}}),
+    history:(anchor,query)=>Effect.sync(()=>{anchors.push(anchor.id);assert.equal(query.since,query.limit === 50 ? undefined : anchor.id==="a"?from:undefined);return {complete:true,messages:facts}}),
     reply:(req,text,register)=>Effect.sync(()=>{delivered.push(text);register?.("out-"+req.id);const next=commands[delivered.length];if(next)emit(next);else finish()})
   },provider,{maxMonthMessages:2}))
-  assert.deepEqual(anchors,["a","a","c"]);assert.equal(calls,3)
+  assert.deepEqual(anchors,["a","a","b","a","c","c","d","e"]);assert.equal(calls,3)
   const capped = {...scope,available:2};assert.deepEqual(scopes,[capped,capped,{window:{kind:"count",count:2},end:iso(commands[2]!.timestamp),available:2,complete:true}])
   assert.deepEqual(shown,[facts.slice(1,3),facts.slice(1,3),facts.slice(2)].map(rs=>rs.map(r=>r.text)))
   assert.deepEqual(delivered.slice(3,5),["A shorter draft.","A standalone idea."])

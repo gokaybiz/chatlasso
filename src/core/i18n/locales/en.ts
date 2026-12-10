@@ -2,6 +2,7 @@ import { choices, sameNames } from "../format.js"
 import type { LocaleCopy } from "./types.js"
 
 export const en = {
+  memoryProvenance: { savedBy: name => `(saved by ${name})`, source: name => `; source: ${name}`, unknown: "(provenance unknown)" },
   interaction: {
     help: name => `Address @${name} in this group. Try “@${name} catch me up on the last week” or ask what the group decided. You can chat without reading history, or ask me to remember, recall or forget a short note. Saved notes are shared in this conversation; to remove your note, repeat its exact text.`,
     clarify:"What would you like me to do? If you mean a particular set of messages or a saved note, please say which.",

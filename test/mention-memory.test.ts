@@ -3,6 +3,7 @@ import test from "node:test"
 import { link, mkdir, mkdtemp, readFile, readdir, rm, stat, symlink, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
+import { DatabaseSync } from "node:sqlite"
 import { Effect } from "effect"
 import { makeSqliteMemory } from "../src/adapters/storage/sqlite-note-store.js"
 import { MAX_NOTE_CHARS } from "../src/core/ports/memory.js"
@@ -30,6 +31,29 @@ test("private note storage rejects linked directories, files and SQLite sidecars
   }
 })
 
+test("additive provenance migration preserves old note text and deletion ownership as unknown", async t => {
+  const parent = await mkdtemp(join(tmpdir(), "mention-memory-migration-"))
+  t.after(() => rm(parent, { recursive: true, force: true }))
+  const directory = join(parent, "private")
+  await mkdir(directory, { mode: 0o700 })
+  const db = new DatabaseSync(join(directory, "memory.sqlite"))
+  db.exec(`CREATE TABLE notes (namespace TEXT NOT NULL, chat TEXT NOT NULL, thread TEXT NOT NULL,
+    author TEXT NOT NULL, text TEXT NOT NULL, PRIMARY KEY(namespace,chat,thread,author,text));
+    INSERT INTO notes VALUES ('acct','room','thread','owner','preserved note');`)
+  db.close()
+  const store = makeSqliteMemory(directory), scope = { namespace: "acct", chatId: "room", threadId: "thread" }
+  assert.deepEqual(await run(store.list(scope)), [{ text: "preserved note" }])
+  assert.equal(await run(store.add(scope, "owner", "preserved note", { savedByLabel: "New label" })), "duplicate")
+  assert.equal(await run(store.add(scope, "teacher", "source-backed note", { savedByLabel: "Ravi", sourceLabel: "Mira", sourceTime: Date.UTC(2025, 0, 2) })), "added")
+  assert.deepEqual(await run(store.list(scope)), [{ text: "preserved note" },
+    { text: "source-backed note", savedByLabel: "Ravi", sourceLabel: "Mira", sourceTime: Date.UTC(2025, 0, 2) }])
+  const reopened = makeSqliteMemory(directory)
+  assert.deepEqual(await run(reopened.list(scope)), [{ text: "preserved note" },
+    { text: "source-backed note", savedByLabel: "Ravi", sourceLabel: "Mira", sourceTime: Date.UTC(2025, 0, 2) }])
+  assert.equal(await run(store.forget(scope, "someone-else", "preserved note")), false)
+  assert.equal(await run(store.forget(scope, "owner", "preserved note")), true)
+})
+
 test("SQLite memory is lazy, private, persistent, scope-separated, owner-exact and bounded", async () => {
   const parent = await mkdtemp(join(tmpdir(), "mention-memory-test-"))
   const directory = join(parent, "private")
@@ -40,13 +64,13 @@ test("SQLite memory is lazy, private, persistent, scope-separated, owner-exact a
     assert.equal(await run(memory.add(scope, "author-a", "Launch is Friday")), "added")
     assert.equal(await run(memory.add(scope, "author-a", "Launch is Friday")), "duplicate")
     assert.equal(await run(memory.add(scope, "author-b", "Launch is Friday")), "added")
-    assert.deepEqual(await run(memory.list(scope)), ["Launch is Friday", "Launch is Friday"])
+    assert.deepEqual(await run(memory.list(scope)), [{ text: "Launch is Friday" }, { text: "Launch is Friday" }])
     assert.equal(await run(memory.forget(scope, "author-b", "Launch")), false)
     assert.deepEqual(await run(memory.list({ ...scope, namespace: "whatsapp/account-b" })), [])
     assert.deepEqual(await run(memory.list({ ...scope, threadId: "thread-b" })), [])
     assert.equal(await run(memory.forget(scope, "author-b", "Launch is Friday")), true)
     assert.equal(await run(memory.forget(scope, "author-b", "Launch is Friday")), false)
-    assert.deepEqual(await run(memory.list(scope)), ["Launch is Friday"])
+    assert.deepEqual(await run(memory.list(scope)), [{ text: "Launch is Friday" }])
 
     const otherScope = { namespace: "acct", chatId: "chat", threadId: "thread" }
     for (let n = 0; n < 16; n++) assert.equal(await run(memory.add(otherScope, `a${n}`, `note ${n}`)), "added")

@@ -2,6 +2,7 @@ import { choices, sameNames } from "../format.js"
 import type { LocaleCopy } from "./types.js"
 
 export const es = {
+  memoryProvenance: { savedBy: name => `(guardado por ${name})`, source: name => `; fuente: ${name}`, unknown: "(procedencia desconocida)" },
   interaction: {
     help: name => `Escribe @${name} en este grupo. Prueba «@${name} resume la última semana». Puedes preguntar por el chat, conversar sin consultar el historial o pedirme que guarde, recuerde u olvide una nota. Las notas se comparten aquí; para borrar una tuya, repite el texto exacto.`,
     clarify:"¿Qué quieres que haga? Si te refieres a ciertos mensajes o a una nota, dime cuáles.",

@@ -1,0 +1,221 @@
+import assert from "node:assert/strict"
+import test from "node:test"
+import { Effect } from "effect"
+import { runBot, type ChatDriver, type ChatMessage, type MemoryStore, type SummaryProvider } from "../src/core/bot.js"
+import { AskReplies } from "../src/core/conversation/ask-replies.js"
+import { fitDialogue } from "../src/core/conversation/dialogue.js"
+import { questionLanguage } from "../src/core/i18n/language.js"
+import { resolveIntent } from "../src/core/interaction/intent.js"
+
+const turn = (id: string, text: string, timestamp: number, replyToId?: string): ChatMessage => ({
+  id, chatId: "same-room", threadId: "same-thread", timestamp, speaker: "Ravi", text: `@Gokai ${text}`,
+  fromSelf: false, isDirect: false, mentionsSelf: true, historical: false, ...(replyToId && { replyToId })
+})
+
+test("admitted ordinary answers receive shared notes, bounded originals and delivered native bot turns with local links", async t => {
+  const first = turn("human-1", "hello", Date.now())
+  const second = turn("human-2", "which club do you support?", first.timestamp + 1_000)
+  const contexts: unknown[] = [], historyQueries: unknown[] = [], listed: unknown[] = [], deliveries: string[] = []
+  let firstDelivered!: () => void
+  const firstSent = new Promise<void>(resolve => { firstDelivered = resolve })
+  const memory: MemoryStore = {
+    list: scope => Effect.sync(() => {
+      listed.push(scope)
+      return [{ text: "Gokai supports Fenerbahçe", savedByLabel: "Mira", sourceLabel: "Ravi" }]
+    }),
+    add: () => Effect.succeed("added"), forget: () => Effect.succeed(false)
+  }
+  const provider: SummaryProvider = {
+    summarize: () => Effect.die("unused"),
+    planIntent: () => Effect.succeed({ kind: "chat", window: null, text: null }),
+    planFollowUp: () => Effect.succeed({ kind: "context", answer: "Mira saved Ravi's statement." }),
+    verifyFollowUp: check => Effect.sync(() => { contexts.push(check); return true }),
+    answerGeneral: (_question, _language, _subject, context) => Effect.sync(() => {
+      contexts.push(context)
+      return { status: "answered", answer: "Fenerbahçe" }
+    })
+  }
+  const driver: ChatDriver = {
+    memoryIdentity: () => ({ namespace: "verified-account", author: "current-requester" }),
+    run: emit => Effect.promise(async () => { emit(first); await firstSent; emit(second) }),
+    history: (request, query) => Effect.sync(() => {
+      historyQueries.push({ request: request.id, query })
+      return { messages: request.id === second.id ? [first] : [], complete: true }
+    }),
+    reply: (request, text, nativeId) => Effect.sync(() => {
+      deliveries.push(text)
+      nativeId?.(`native:${request.id}`)
+      if (request.id === first.id) firstDelivered()
+    })
+  }
+  t.after(() => firstDelivered())
+  await Effect.runPromise(runBot(driver, provider, { botName: "Gokai", memory }))
+  assert.deepEqual(historyQueries.map(row => (row as { query: unknown }).query), [{ limit: 50 }, { limit: 50 }])
+  assert.deepEqual(listed, [
+    { namespace: "verified-account", chatId: "same-room", threadId: "same-thread" },
+    { namespace: "verified-account", chatId: "same-room", threadId: "same-thread" }
+  ])
+  const secondContext = contexts.find(value => typeof value === "object" && value !== null && "messages" in value &&
+    (value as { messages: readonly { text: string }[] }).messages.some(row => row.text.includes("which club do you support?"))) as {
+      messages: readonly { speaker: string; role: string; text: string; replyToPosition?: number }[]
+      notes: readonly { text: string; savedByLabel?: string; sourceLabel?: string }[]
+    }
+  assert.ok(secondContext)
+  assert.ok(secondContext.messages.some(row => row.role === "assistant" && row.text === "Fenerbahçe"))
+  assert.ok(secondContext.messages.some(row => row.text === "Fenerbahçe" && row.replyToPosition === 1))
+  assert.deepEqual(secondContext.notes, [{ text: "Gokai supports Fenerbahçe", savedByLabel: "Mira", sourceLabel: "Ravi" }])
+  assert.equal(deliveries.length, 2)
+})
+
+test("delivered native reply chains stay linked across continuation turns; copied text cannot forge a parent", async () => {
+  const originalNow = Date.now
+  let now = originalNow()
+  Date.now = () => now
+  const first = turn("chain-1", "hello", now)
+  const second = turn("chain-2", "which club do you support?", now + 10_000, "native:chain-1")
+  const third = turn("chain-3", "why?", now + 20_000, "native:chain-2")
+  const copied = turn("chain-copy", "which club do you support?", now + 30_000, "manual-copy")
+  const contexts: { messages: readonly { text: string; role: string; replyToPosition?: number }[] }[] = []
+  const released: (() => void)[] = []
+  const sent = [first, second, third].map(() => new Promise<void>(resolve => released.push(resolve)))
+  const provider: SummaryProvider = {
+    summarize: () => Effect.die("unused"), planIntent: () => Effect.succeed({ kind: "chat", window: null, text: null }),
+    planFollowUp: () => Effect.succeed({ kind: "context", answer: "A short answer." }),
+    verifyFollowUp: input => Effect.sync(() => { contexts.push(input.ambientContext!); return true }),
+    answerGeneral: (_question, _language, _subject, context) => Effect.sync(() => {
+      contexts.push(context as typeof contexts[number]); return { status: "answered", answer: "A short answer." }
+    })
+  }
+  try {
+    await Effect.runPromise(runBot({ run: emit => Effect.promise(async () => {
+        emit(first); await sent[0]; emit(second); await sent[1]; emit(third); await sent[2]; emit(copied)
+      }), history: () => Effect.succeed({ messages: [], complete: true }),
+      reply: (message, _text, nativeId) => Effect.sync(() => {
+        nativeId?.(`native:${message.id}`); now = message.timestamp + 1_000
+        released[Number(message.id === "chain-1" ? 0 : message.id === "chain-2" ? 1 : 2)]?.()
+      })
+    }, provider, { botName: "Gokai" }))
+  } finally { Date.now = originalNow }
+  const secondContext = contexts[1]!
+  assert.ok(secondContext.messages.some(message => message.role === "assistant" && message.replyToPosition === 1))
+  const thirdContext = contexts[2]!
+  const humanReply = thirdContext.messages.find(message => message.text.includes("which club do you support?"))!
+  const botReply = thirdContext.messages.find(message => message.role === "assistant" && message.replyToPosition === 3)
+  assert.equal(humanReply.replyToPosition, 2)
+  assert.ok(botReply, JSON.stringify(thirdContext.messages))
+  const copiedContext = contexts.at(-1)!
+  assert.equal(copiedContext.messages.at(-1)?.replyToPosition, undefined)
+})
+
+test("ambient truncation marks coverage, remaps only surviving local links, and rejects malformed identities before listing", async () => {
+  const request = turn("latest", "what's happening?", Date.now() + 1_000)
+  const historyMessages = Array.from({ length: 52 }, (_, index): ChatMessage => ({ ...turn(`prior-${index}`, `message ${index}`, request.timestamp - 52_000 + index * 1_000),
+    ...(index > 0 && { replyToId: `prior-${index - 1}` }) }))
+  const seen: { messages: readonly { replyToPosition?: number }[]; coverage: string; notes: readonly unknown[] }[] = []
+  let listCalls = 0
+  const provider: SummaryProvider = {
+    summarize: () => Effect.die("unused"), planIntent: () => Effect.succeed({ kind: "chat", window: null, text: null }),
+    answerGeneral: (_question, _language, _subject, context) => Effect.sync(() => {
+      seen.push(context as typeof seen[number])
+      return { status: "answered", answer: "A short answer." }
+    })
+  }
+  await Effect.runPromise(runBot({ run: emit => Effect.sync(() => emit(request)),
+    history: () => Effect.succeed({ messages: historyMessages, complete: true }),
+    memoryIdentity: () => ({ namespace: " invalid ", author: "requester" }),
+    reply: () => Effect.void }, provider, { botName: "Gokai", memory: {
+      list: () => Effect.sync(() => { listCalls++; return [{ text: "should not be loaded" }] }),
+      add: () => Effect.succeed("added"), forget: () => Effect.succeed(false)
+    }, maxTranscriptChars: 150 }))
+  assert.equal(listCalls, 0)
+  assert.equal(seen.length, 1)
+  assert.ok(seen[0]!.messages.length < 50)
+  assert.equal(seen[0]!.coverage, "partial/unknown")
+  assert.deepEqual(seen[0]!.notes, [])
+  assert.ok(seen[0]!.messages.every(row => row.replyToPosition === undefined || row.replyToPosition >= 1 && row.replyToPosition <= seen[0]!.messages.length))
+})
+
+test("provider budget drops optional ambient rows first, marks coverage partial, and remaps surviving links", () => {
+  const fields = { question: "current question", ambientContext: { coverage: "complete", notes: [], messages: [
+    { role: "human" as const, speaker: "Peer", text: "old" },
+    { role: "assistant" as const, speaker: "Gokai", text: "middle", replyToPosition: 1 },
+    { role: "human" as const, speaker: "Peer", text: "latest", replyToPosition: 2 }
+  ] } }
+  const expected = { ...fields, ambientContext: { coverage: "partial/unknown", notes: [], messages: [
+    { role: "assistant" as const, speaker: "Gokai", text: "middle" },
+    { role: "human" as const, speaker: "Peer", text: "latest", replyToPosition: 1 }
+  ] } }
+  const budget = JSON.stringify(expected).length
+  const fitted = fitDialogue(fields, candidate => JSON.stringify(candidate).length <= budget)
+  assert.deepEqual(fitted, expected)
+  assert.ok(JSON.stringify(fitted).length <= budget)
+})
+
+test("unsupported general answers do not trigger ambient history or note reads", async () => {
+  const request = turn("unsupported", "chat", Date.now())
+  let histories = 0, lists = 0
+  await Effect.runPromise(runBot({ run: emit => Effect.sync(() => emit(request)),
+    history: () => Effect.sync(() => { histories++; return { messages: [], complete: true } }), reply: () => Effect.void },
+    { summarize: () => Effect.die("unused"), planIntent: () => Effect.succeed({ kind: "chat", window: null, text: null }) },
+    { botName: "Gokai", memory: { list: () => Effect.sync(() => { lists++; return [] }), add: () => Effect.succeed("added"), forget: () => Effect.succeed(false) } }))
+  assert.deepEqual({ histories, lists }, { histories: 0, lists: 0 })
+})
+
+test("only successful, current native-ID delivery enters AskReplies ambient ownership", async () => {
+  const replies = new AskReplies()
+  const request = turn("human", "question", Date.now())
+  const driver: ChatDriver = {
+    run: () => Effect.void, history: () => Effect.succeed({ messages: [], complete: true }),
+    reply: (_message, _text, nativeId) => Effect.sync(() => nativeId?.("actual-native-id"))
+  }
+  await Effect.runPromise(replies.send(driver, request, "verified assistant reply"))
+  assert.deepEqual(replies.ambientReplies(request.chatId, request.threadId).map(row => row.id), ["actual-native-id"])
+  const failed: ChatDriver = { ...driver, reply: (_message, _text, nativeId) => Effect.sync(() => nativeId?.("failed-native-id")).pipe(Effect.andThen(Effect.fail(new Error("send failed")))) }
+  await Effect.runPromise(replies.send(failed, { ...request, id: "failed" }, "not delivered").pipe(Effect.catch(() => Effect.void)))
+  assert.deepEqual(replies.ambientReplies(request.chatId, request.threadId).map(row => row.id), ["actual-native-id"])
+})
+
+test("confirmed ownership has one global 128-response bound, excludes stale sends and expires without renewal", async () => {
+  const replies = new AskReplies()
+  let now = Date.now()
+  const originalNow = Date.now
+  Date.now = () => now
+  try {
+    const driver: ChatDriver = {
+      run: () => Effect.void, history: () => Effect.succeed({ messages: [], complete: true }),
+      reply: (message, _text, nativeId) => Effect.sync(() => nativeId?.(`native:${message.id}`))
+    }
+    for (let i = 0; i < 129; i++) {
+      const message = { ...turn(`owned-${i}`, "question", now + i), chatId: `room-${i}` }
+      await Effect.runPromise(replies.send(driver, message, `answer-${i}`))
+    }
+    assert.deepEqual(replies.ambientReplies("room-0", "same-thread"), [])
+    assert.equal(replies.ambientReplies("room-1", "same-thread").length, 1)
+    assert.equal(replies.ambientReplies("room-128", "same-thread").length, 1)
+    const stale = turn("stale", "question", now)
+    const deliveredThenStale: ChatDriver = { ...driver, reply: (_message, _text, nativeId) => Effect.sync(() => {
+      nativeId?.("stale-native")
+      now += 1
+    }) }
+    await Effect.runPromise(replies.send(deliveredThenStale, stale, "stale", undefined, () => false))
+    assert.deepEqual(replies.ambientReplies(stale.chatId, stale.threadId), [])
+    now += 30 * 60_000
+    assert.deepEqual(replies.ambientReplies("room-1", "same-thread"), [])
+  } finally {
+    Date.now = originalNow
+  }
+})
+
+test("retrieval scope does not turn an answer into a summary, calendar asks normalize, and ASCII Turkish notes use Turkish", () => {
+  const answer = resolveIntent({ kind: "ask", window: "4", text: null }, "read last 4 and answer the question directed at you", 50, Date.UTC(2025, 0, 10))
+  assert.deepEqual(answer, { kind: "ask", window: { kind: "count", count: 4 }, explicitWindow: true })
+  const summary = resolveIntent({ kind: "summary", window: "4", text: null }, "summarize the last 4 messages", 50, Date.UTC(2025, 0, 10))
+  assert.equal(summary?.kind, "summary")
+  const calendar = resolveIntent({ kind: "ask", window: "2025-01-01..2025-01-03", text: null }, "what happened on these dates?", 50, Date.UTC(2025, 0, 10))
+  assert.equal(calendar?.kind, "ask")
+  assert.equal(questionLanguage("hatirla: biri sana sorarsa fenerbahcelisin. kaydet bunu", "en"), "tr")
+  assert.equal(questionLanguage("Vi bestämde att träffas på fredag under mötet.", "en"), "sv")
+  assert.equal(questionLanguage("Decidimos reunirnos el viernes durante la reunión.", "en"), "es")
+  assert.equal(questionLanguage("ما هو الفريق الذي تشجعه في كرة القدم؟", "en"), "ar")
+  assert.equal(questionLanguage("Quelle équipe soutiens-tu dans le football ?", "en"), "fr")
+})
