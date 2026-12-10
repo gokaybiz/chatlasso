@@ -1,0 +1,141 @@
+import assert from "node:assert/strict"
+import test from "node:test"
+import { createHash } from "node:crypto"
+import { mkdtemp, rm } from "node:fs/promises"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
+import { createRequire } from "node:module"
+import { pathToFileURL } from "node:url"
+import { Effect } from "effect"
+import { DEFAULT_CONNECTION_CONFIG, makeEventBuffer, proto, useMultiFileAuthState } from "@whiskeysockets/baileys"
+
+const require = createRequire(import.meta.url)
+const { default: processMessage } = await import(new URL("./Utils/process-message.js", pathToFileURL(require.resolve("@whiskeysockets/baileys"))).href)
+const source = process.env.CHAT_TEST_EDIT_RECEIVE_SOURCE === "1"
+const base = source ? "../../src" : "../../dist", extension = source ? "ts" : "js"
+const app = path => import(new URL(`${base}/${path}.${extension}`, import.meta.url))
+const { runBot } = await app("core/bot")
+const { makeWhatsAppDriver } = await app("adapters/msgplatforms/whatsapp/index")
+const { WhatsAppLiveEdits } = await app("adapters/msgplatforms/whatsapp/live-edits")
+const { makeWhatsAppParser } = await app("adapters/msgplatforms/whatsapp/messages")
+const { HistoryStore } = await app("adapters/msgplatforms/whatsapp/history")
+const me = { id: "1111@s.whatsapp.net", lid: "9999@lid", name: "Fixture" }
+const room = "123456@g.us", peer = "2222@lid"
+const logger = DEFAULT_CONNECTION_CONFIG.logger.child({})
+logger.level = "silent"
+const codec = message => proto.Message.decode(proto.Message.encode(message).finish())
+const wrap = (message, depth = 1) => {
+  for (let i = 0; i < depth; i++) message = { editedMessage: { message } }
+  return message
+}
+
+for (const own of [false, true]) test(`SDK buffered wrapped ${own ? "owner" : "peer"} edit newly addresses the bot once and then replaces its owned reply`, { timeout: 10000 }, async t => {
+  const root = await mkdtemp(join(tmpdir(), "wa-sdk-edit-receive-"))
+  const auth = await useMultiFileAuthState(join(root, "whatsapp-account-default", "auth"))
+  auth.state.creds.me = me
+  await auth.saveCreds()
+  const stop = new AbortController(), ready = Promise.withResolvers(), sent = Promise.withResolvers(), changed = Promise.withResolvers()
+  const ev = makeEventBuffer(logger), updates = [], plans = [], sends = [], edits = [], requests = []
+  ev.on("messages.update", rows => updates.push(...rows.map(row => Object.keys(row.update.message ?? {}))))
+  const key = { remoteJid: room, id: "test-original", fromMe: own,
+    ...(own ? {} : { participant: "2222@s.whatsapp.net", participantAlt: peer }) }
+  const original = { key, messageTimestamp: 300, message: codec({ conversation: "test" }) }
+  const marker = { key: { remoteJid: room, id: "ready", fromMe: false, participant: peer }, messageTimestamp: 301, message: { conversation: "Readiness marker" } }
+  const socket = { ev, user: me, groupFetchAllParticipating: async () => ({}), end: async () => {},
+    requestPairingCode: async () => { throw Error("No pairing permitted") },
+    fetchMessageHistory: async () => { throw Error("No native network permitted") },
+    sendMessage: async (chat, content, options) => { sends.push({ chat, content, options }); sent.resolve() },
+    editMessage: async (chat, message, options) => { edits.push({ chat, message, options }); changed.resolve() } }
+  const account = "whatsapp:" + createHash("sha256").update("namespace\0" + me.lid).digest("hex")
+  const driver = makeWhatsAppDriver({ stateDir: root }, { connect: () => {
+    setImmediate(() => {
+      ev.emit("connection.update", { connection: "open" })
+      ev.emit("messages.upsert", { type: "notify", messages: [original, marker] })
+    })
+    return socket
+  } }, { account, chats: [{ kind: "group", id: room }] })
+  const observed = { ...driver, run: (emit, tracked, addressed) => driver.run(message => {
+    requests.push(message)
+    emit(message)
+    if (message.id === marker.key.id) ready.resolve()
+  }, tracked, addressed) }
+  const provider = { summarize: () => Effect.die("No summary expected"),
+    planIntent: text => Effect.sync(() => { plans.push(text); return { kind: "chat", window: null, text: null } }),
+    answerGeneral: text => Effect.succeed({ status: "answered", answer: text === "naber" ? "İyiyim, sen nasılsın?" : "Yeniden selam!" }) }
+  const running = Effect.runPromise(runBot(observed, provider, { botName: "Gokai", defaultLanguage: "tr" }), { signal: AbortSignal.any([stop.signal, t.signal]) })
+  const settled = running.catch(() => {})
+  t.after(async () => { stop.abort(); ev.flush(); await settled; await rm(root, { recursive: true, force: true }) })
+  await ready.promise
+  assert.deepEqual(plans, [], "the original plain test is not a request")
+  const publish = async (id, text, editedAt, type = "notify") => {
+    const raw = { key: { ...key, id }, messageTimestamp: 300,
+      message: codec(wrap({ protocolMessage: { type: proto.Message.ProtocolMessage.Type.MESSAGE_EDIT,
+        key, timestampMs: editedAt, editedMessage: { conversation: text } } })) }
+    ev.buffer()
+    try {
+      ev.emit("messages.upsert", { type, messages: [raw] })
+      await processMessage(raw, { ev, creds: auth.state.creds, logger })
+    } finally { ev.flush() }
+  }
+  await publish("native-edit-1", "@gokai naber", 300001)
+  await sent.promise
+  await new Promise(resolve => setImmediate(resolve))
+  await publish("native-edit-2", "@gokai tekrar selam ver", 300002)
+  await changed.promise
+  await new Promise(resolve => setImmediate(resolve))
+  await publish("duplicate-edit", "@gokai tekrar selam ver", 300002)
+  await publish("historical-edit", "@gokai historical must not run", 300003, "append")
+  await new Promise(resolve => setImmediate(resolve))
+  assert.deepEqual(plans, ["naber", "tekrar selam ver"])
+  assert.equal(sends.length, 1)
+  assert.equal(edits.length, 1)
+  assert.deepEqual(updates, Array.from({ length: 4 }, () => ["editedMessage"]), "actual SDK also emitted normalized updates; none caused duplicate work")
+  assert.equal(sends[0].chat, room)
+  assert.equal(sends[0].content.text, "🤖 İyiyim, sen nasılsın?")
+  assert.equal(sends[0].options.quoted.key.id, key.id)
+  const outgoing = edits[0].message.protocolMessage
+  assert.equal(outgoing.key.id, sends[0].options.messageId, "the second edit replaces the exact owned bot message")
+  assert.equal(outgoing.editedMessage.extendedTextMessage.text, "🤖 Yeniden selam!")
+  const revised = requests.filter(message => message.revision)
+  assert.deepEqual(revised.map(message => [message.id, message.timestamp, message.revision.editedAt]), [
+    [key.id, 300000, 300001], [key.id, 300000, 300002]
+  ])
+  assert.equal(revised[0].sequence, revised[1].sequence)
+})
+
+test("wrapped edit metadata rejects excessive depth, ambiguity, unknown actors and stale sources before replacement body access", async t => {
+  const directory = await mkdtemp(join(tmpdir(), "wa-edit-envelope-"))
+  t.after(() => rm(directory, { recursive: true, force: true }))
+  const store = new HistoryStore(directory, me.lid)
+  t.after(() => store.close())
+  const key = { remoteJid: room, id: "source", fromMe: false, participant: "2222@s.whatsapp.net", participantAlt: peer }
+  const raw = { key, messageTimestamp: 300, message: { conversation: "test" } }
+  const parsed = makeWhatsAppParser(me, false)(raw)
+  assert.ok(parsed)
+  const original = { ...parsed, sequence: store.remember(parsed) }
+  for (const kind of ["depth", "ambiguous", "unknown", "foreign", "stale", "expired", "protected"]) {
+    let now = 0, bodyReads = 0, protectedReads = 0
+    const live = new WhatsAppLiveEdits(() => now)
+    assert.equal(live.remember(original, peer, key), true)
+    const protocol = proto.Message.ProtocolMessage.create({ type: proto.Message.ProtocolMessage.Type.MESSAGE_EDIT,
+      key: { ...key, id: kind === "unknown" ? "unknown" : key.id }, timestampMs: kind === "stale" ? 299999 : 300001 })
+    Object.defineProperty(protocol, "editedMessage", { get() { bodyReads++; throw Error("untrusted replacement opened") } })
+    let message = wrap({ protocolMessage: protocol }, kind === "depth" ? 6 : 1)
+    if (kind === "ambiguous") message = { protocolMessage: protocol, editedMessage: { message: { conversation: "not a protocol" } } }
+    if (kind === "protected") Object.defineProperty(message, "viewOnceMessage", { enumerable: true, get() { protectedReads++; throw Error("protected content opened") } })
+    if (kind === "expired") now = 30 * 60000
+    const result = live.edit({ key: { ...key, id: "edit", ...(kind === "foreign" && { participantAlt: "3333@lid" }) }, messageTimestamp: 300, message }, me, store)
+    if (kind === "protected") { assert.equal(result?.message.text, ""); assert.equal(live.isCurrent(original), false) }
+    else assert.equal(result, undefined, kind)
+    assert.equal(bodyReads, 0, kind)
+    assert.equal(protectedReads, 0, kind)
+    live.clear()
+  }
+  const deepest = new WhatsAppLiveEdits(() => 0)
+  assert.equal(deepest.remember(original, peer, key), true)
+  const valid = { type: proto.Message.ProtocolMessage.Type.MESSAGE_EDIT, key, timestampMs: 300002,
+    editedMessage: { conversation: "@gokai naber" } }
+  assert.equal(deepest.edit({ key: { ...key, id: "deep-valid" }, messageTimestamp: 300,
+    message: wrap({ protocolMessage: valid }, 5) }, me, store)?.message.text, "@gokai naber")
+  deepest.clear()
+})

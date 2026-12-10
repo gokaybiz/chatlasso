@@ -818,7 +818,7 @@ test("a bare configured-name alone uses local help without history or provider c
   assert.equal(ev.listenerCount("messages.upsert"), 0)
 })
 
-for (const own of [false, true]) test(`a serialized live WhatsApp edit of a known ${own ? "owner" : "peer"} original triggers the actual quoted host reply`, { timeout: 5000 }, async t => {
+for (const own of [false, true]) for (const wrapped of [false, true]) test(`a serialized live ${wrapped ? "wrapped " : "flat "}WhatsApp edit of a known ${own ? "owner" : "peer"} original triggers the actual quoted host reply`, { timeout: 5000 }, async t => {
   const { root } = await profile(t, true), stop = new AbortController()
   const { sock, ev } = fakeSocket(me), original = raw("edit-original", 300, "We discussed this ordinary speech")
   original.key = own ? { remoteJid: room, id: "edit-original", fromMe: true } : { ...original.key, participantAlt: "2222@lid" }
@@ -854,7 +854,7 @@ for (const own of [false, true]) test(`a serialized live WhatsApp edit of a know
   const foreign: WAMessage = {key:{remoteJid:room, participant:"3333@lid", id:"foreign-edit", fromMe:false},
     messageTimestamp:300, message:{protocolMessage:foreignProto}}
   const edit: WAMessage = { key: own ? { remoteJid: room, id: "native-edit", fromMe: true } : {remoteJid:room, participant:"2222@lid", id:"native-edit", fromMe:false},
-    messageTimestamp: 300, message: {protocolMessage: editProto} }
+    messageTimestamp: 300, message: wrapped ? {editedMessage: {message: {protocolMessage: editProto}}} : {protocolMessage: editProto} }
   await assert.rejects(Effect.runPromise(bot, {signal:AbortSignal.any([stop.signal, t.signal])}))
   assert.deepEqual({plans, answers, sends:sent.length, foreignBodyReads, validBodyReads}, {plans:1, answers:1, sends:1, foreignBodyReads:0, validBodyReads:1})
   const [chat, content, options] = sent[0]!

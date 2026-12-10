@@ -6,6 +6,29 @@ import type { HistoryStore } from "./history.js"
 
 const MAX_SOURCES = 20_000
 const RETENTION_MS = 30 * 60_000
+const MAX_EDIT_WRAPPERS = 5
+
+type EditProtocol = NonNullable<NonNullable<WAMessage["message"]>["protocolMessage"]>
+
+/** Finds only MESSAGE_EDIT protocol containers inside Baileys editedMessage.message wrappers. */
+function editProtocol(message: WAMessage["message"]): { readonly protocol?: EditProtocol; readonly protected: boolean; readonly malformed: boolean } {
+  let current = message
+  let protectedPayload = false
+  for (let depth = 0; current && depth <= MAX_EDIT_WRAPPERS; depth++) {
+    protectedPayload ||= hasProtectedContent(current)
+    const candidate = current.protocolMessage
+    const nested = current.editedMessage
+    if (candidate) {
+      if (nested) return { protected: protectedPayload, malformed: true }
+      return { ...(candidate.type === proto.Message.ProtocolMessage.Type.MESSAGE_EDIT && { protocol: candidate }),
+        protected: protectedPayload, malformed: false }
+    }
+    if (!nested) break
+    if (depth === MAX_EDIT_WRAPPERS || !nested.message) return { protected: protectedPayload, malformed: true }
+    current = nested.message
+  }
+  return { protected: protectedPayload, malformed: false }
+}
 
 interface Original {
   readonly chat: string
@@ -84,13 +107,14 @@ export class WhatsAppLiveEdits {
     return true
   }
 
-  /** Returns undefined without touching editedMessage unless authenticated live-source proof passes. */
+  /** Outer wrappers expose protocol headers; replacement content requires authenticated live-source proof. */
   edit(raw: WAMessage, me: Contact, store: HistoryStore): { readonly message: ChatMessage; readonly quote: WAMessage } | undefined {
     if (this.closed) return
     const outer = envelopeIdentity(raw, me)
     if (!outer || (outer.chat !== raw.key.remoteJid && !outer.direct)) return
-    const pm = raw.message?.protocolMessage
-    if (!pm || pm.type !== proto.Message.ProtocolMessage.Type.MESSAGE_EDIT) return
+    const candidate = editProtocol(raw.message)
+    const pm = candidate.protocol
+    if (candidate.malformed || !pm) return
     const targetId = pm.key?.id
     if (typeof targetId !== "string" || !targetId.trim()) return
     const source = this.originals.get(this.key(outer.chat, targetId))
@@ -100,7 +124,7 @@ export class WhatsAppLiveEdits {
       editedAt < source.timestamp || editedAt <= source.version.latestEditStamp) return
 
     // Actor, scope and freshness authorize this container; protected subtrees remain unopened.
-    const editedMessage = raw.key.isViewOnce ? undefined : pm.editedMessage
+    const editedMessage = raw.key.isViewOnce || candidate.protected ? undefined : pm.editedMessage
     const protectedPayload = editedMessage && hasProtectedContent(editedMessage)
     const wrapped = {
       ...raw,
