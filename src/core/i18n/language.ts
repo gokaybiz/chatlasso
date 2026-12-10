@@ -26,7 +26,9 @@ function detectMessage(text: string): string | undefined {
 
 export function questionLanguage(question: string, fallback: string): string {
   // Common Turkish question words also work when a phone keyboard omitted diacritics.
-  if (/(?:^|\s)(?:neden|niye|niçin|nicin|nasıl|nasil|hangi|nerede|nerenin|kaç|kac|kim\s+iktidar(?:da)?)(?=\s|[?!.]|$)|^ne oldu\b/iu.test(question)) return "tr"
+  const trimmed = question.trim()
+  if (/^(?:hat[ıi]r[ıi]nda|haf[ıi]zanda|akl[ıi]nda)(?=\s|[?!.]|$)/iu.test(trimmed) ||
+      /(?:^|\s)(?:neden|niye|niçin|nicin|nasıl|nasil|hangi|nerede|nerenin|kaç|kac|kim\s+iktidar(?:da)?)(?=\s|[?!.]|$)|^ne oldu\b/iu.test(question)) return "tr"
   const folded = question.normalize("NFD").replace(/\p{M}/gu, "").toLocaleLowerCase("tr")
   const turkishSignals = folded.match(/\b(?:hatirla|kaydet|kayded|bunu|takim|sorarsa|sana|ogretti|ogret|mesaj|ozetle|hangi|misin|miyim|birisi|biri|bundan|sonra|tekrar|selam)\b/gu) ?? []
   if (new Set(turkishSignals).size >= 2) return "tr"

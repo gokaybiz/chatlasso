@@ -8,7 +8,7 @@ import { copyFor, mentionText, replyText } from "../i18n/catalog.js"
 import { countText, hasLetterOperands } from "./count-text.js"
 import { decideSummaryScope, needsScope, numericScopeLiteral, type SummarySlot, type SummaryDecision } from "../summary/scope.js"
 
-type Action = AskIntent | SummaryDecision | { readonly kind: "chat" } | { readonly kind: "reply"; readonly text: string }
+type Action = AskIntent | SummaryDecision | { readonly kind: "chat" } | { readonly kind: "reply"; readonly text: string } | { readonly kind: "memory-recall"; readonly text: string }
 const reply = (text: string): Action => ({ kind: "reply", text })
 const validKey = (s: unknown): s is string => typeof s === "string" && !!s.trim() && s.length <= 512 && !s.includes("\0")
 interface Services {
@@ -77,7 +77,9 @@ export const addressedAction = Effect.fn("ChatLasso.addressedAction")(function*(
       const selectedRows = selectedNotes(yield* planner.pickMemories(query, context), query.notes)
       if (!selectedRows) return reply(ui.failed)
       const provenance = copyFor(context.language).memoryProvenance
-      return reply(selectedRows.length ? selectedRows.map(note => `• ${note.text}${note.savedByLabel ? ` ${provenance.savedBy(note.savedByLabel)}` : ` ${provenance.unknown}`}${note.sourceLabel ? provenance.source(note.sourceLabel) : ""}`).join("\n") : ui.noNotes)
+      return selectedRows.length
+        ? { kind: "memory-recall", text: selectedRows.map(note => `• ${note.text}${note.savedByLabel ? ` ${provenance.savedBy(note.savedByLabel)}` : ` ${provenance.unknown}`}${note.sourceLabel ? provenance.source(note.sourceLabel) : ""}`).join("\n") }
+        : reply(ui.noNotes)
     }
   }
 })

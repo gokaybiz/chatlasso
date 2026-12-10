@@ -3,6 +3,7 @@ import type { ChatDriver, SummaryProvider, BotOptions } from "./ports/capabiliti
 import type { ChatMessage } from "./message.js"
 import { routeMessage, type Route } from "./routing.js"
 import { AskReplies, type ReplyTarget } from "./conversation/ask-replies.js"
+import { appendStandaloneTurn } from "./conversation/dialogue.js"
 import { MAX_MESSAGES, parseCalendarWindow, type QuotedNeighborhood } from "./conversation/windows.js"
 import { senderHashOf, redactSenderHashes } from "./evidence/sender-privacy.js"
 import { languageCode, questionLanguage } from "./i18n/language.js"
@@ -237,6 +238,11 @@ export const runBot = Effect.fn("ChatLasso.run")(function*(driver: ChatDriver, p
     if (action.kind === "reply") {
       const sender = senderHashOf(message)
       return yield* sendReply(message, sender ? redactSenderHashes(action.text, h => h === sender) : action.text)
+    }
+    if (action.kind === "memory-recall") {
+      const sender = senderHashOf(message)
+      const text = sender ? redactSenderHashes(action.text, h => h === sender) : action.text
+      return yield* sendReply(message, text, { kind: "standalone", language, turns: appendStandaloneTurn([], utterance, text) })
     }
     if (action.kind === "summary-needs-input" || action.kind === "summary") return yield* summaryStep(message, message, language, action)
     // Recheck after classification: an expired quote must not swallow an independently addressed request.
