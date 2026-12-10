@@ -89,7 +89,16 @@ for (const own of [false, true]) test(`SDK buffered wrapped ${own ? "owner" : "p
   assert.deepEqual(plans, ["naber", "tekrar selam ver"])
   assert.equal(sends.length, 1)
   assert.equal(edits.length, 1)
-  assert.deepEqual(updates, Array.from({ length: 4 }, () => ["editedMessage"]), "actual SDK also emitted normalized updates; none caused duplicate work")
+  await publish("removed-addressing", "tekrar selam ver", 300004)
+  await new Promise(resolve => setTimeout(resolve, 20))
+  assert.deepEqual(plans, ["naber", "tekrar selam ver"], "removing the mention triggers no new semantic work")
+  assert.equal(edits.length, 1, "the already delivered reply remains unchanged")
+  await publish("restored-addressing", "@gokai tekrar selam ver", 300005)
+  for (let i = 0; i < 50 && edits.length < 2; i++) await new Promise(resolve => setTimeout(resolve, 10))
+  assert.deepEqual(plans, ["naber", "tekrar selam ver", "tekrar selam ver"])
+  assert.equal(sends.length, 1, "re-addressing reuses the retained owned reply")
+  assert.equal(edits.length, 2)
+  assert.deepEqual(updates.slice(0, 4), Array.from({ length: 4 }, () => ["editedMessage"]), "SDK normalized updates; none caused duplicate work")
   assert.equal(sends[0].chat, room)
   assert.equal(sends[0].content.text, "🤖 İyiyim, sen nasılsın?")
   assert.equal(sends[0].options.quoted.key.id, key.id)
@@ -98,7 +107,7 @@ for (const own of [false, true]) test(`SDK buffered wrapped ${own ? "owner" : "p
   assert.equal(outgoing.editedMessage.extendedTextMessage.text, "🤖 Yeniden selam!")
   const revised = requests.filter(message => message.revision)
   assert.deepEqual(revised.map(message => [message.id, message.timestamp, message.revision.editedAt]), [
-    [key.id, 300000, 300001], [key.id, 300000, 300002]
+    [key.id, 300000, 300001], [key.id, 300000, 300002], [key.id, 300000, 300004], [key.id, 300000, 300005]
   ])
   assert.equal(revised[0].sequence, revised[1].sequence)
 })

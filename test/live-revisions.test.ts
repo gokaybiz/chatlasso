@@ -13,6 +13,11 @@ const message = (sequence: number, text: string): ChatMessage => ({ chatId: "fix
   sequence: 7, speaker: "Peer", speakerKey: "authenticated-peer", text, fromSelf: false, historical: false, isDirect: false, mentionsSelf: false,
   revision: { sequence, editedAt: 10_000 + sequence } })
 const unused = () => Effect.die("unexpected fixture capability")
+const deferred = () => {
+  let resolve!: () => void
+  const promise = new Promise<void>(done => { resolve = done })
+  return { promise, resolve }
+}
 
 test("adapters without native replacement ignore revisions before body access and retain ordinary replies", { timeout: 5000 }, async t => {
   const plans: string[] = [], sends: string[] = []
@@ -73,6 +78,112 @@ test("runBot handles a first edited trigger, replacing the same owned reply; dup
   assert.equal(edits.length, 1)
   assert.match(edits[0]!, /rain/)
   assert.equal(outgoing, "bot-out-1")
+})
+
+test("removing group addressing invalidates an owned response revision; re-adding edits the retained reply", { timeout: 5000 }, async t => {
+  let emit!: (message: ChatMessage) => void, finish!: () => void
+  const stopped = new Promise<void>(resolve => { finish = resolve })
+  const ready = deferred(), sent = deferred(), edited = deferred()
+  const plans: string[] = [], sends: string[] = [], edits: string[] = [], receipts = new WeakMap<object, string>()
+  const token = makeReplyReceipt()
+  const driver: ChatDriver = {
+    run: send => Effect.promise(async () => { emit = send; ready.resolve(); await stopped }), history: unused,
+    reply: (_request, text, _id, onReceipt) => Effect.sync(() => {
+      sends.push(text); onReceipt?.(token); receipts.set(token, "owned-native-id"); sent.resolve()
+    }),
+    editReply: (_request, text, receipt) => Effect.sync(() => {
+      assert.equal(receipts.get(receipt), "owned-native-id"); edits.push(text); edited.resolve()
+    })
+  }
+  const provider: SummaryProvider = { summarize: unused,
+    planIntent: text => Effect.sync(() => { plans.push(text); return { kind: "chat", window: null, text: null } }),
+    answerGeneral: text => Effect.succeed({ status: "answered" as const, answer: `Answer: ${text}` }) }
+  const running = Effect.runPromise(runBot(driver, provider, { botName: "Gokai" }), { signal: t.signal })
+  const settled = running.catch(() => {})
+  t.after(() => { finish(); return settled })
+  await ready.promise
+  const edit = (sequence: number, text: string) => emit(message(sequence, text))
+  edit(1, "@Gokai first addressed revision")
+  await sent.promise
+  edit(2, "unaddressed revision")
+  await new Promise(resolve => setTimeout(resolve, 20))
+  assert.deepEqual(plans, ["first addressed revision"], "removal performs no new semantic work")
+  assert.deepEqual(sends, ["Answer: first addressed revision"], "the delivered reply stays unchanged")
+  assert.deepEqual(edits, [])
+  edit(3, "@Gokai addressed again")
+  await edited.promise
+  assert.deepEqual(plans, ["first addressed revision", "addressed again"])
+  assert.deepEqual(sends, ["Answer: first addressed revision"])
+  assert.deepEqual(edits, ["Answer: addressed again"], "re-adding addressing replaces the retained owned reply")
+})
+
+test("removing addressing during planning cancels stale work and permits a later addressed edit", { timeout: 5000 }, async t => {
+  let emit!: (message: ChatMessage) => void, finish!: () => void, cancelled = 0
+  const stopped = new Promise<void>(resolve => { finish = resolve }), ready = deferred(), planning = deferred()
+  const plans: string[] = [], sends: string[] = []
+  const driver: ChatDriver = { run: send => Effect.promise(async () => { emit = send; ready.resolve(); await stopped }), history: unused,
+    reply: (_request, text) => Effect.sync(() => { sends.push(text) }), editReply: unused }
+  const provider: SummaryProvider = { summarize: unused,
+    planIntent: text => {
+      plans.push(text)
+      if (text === "blocked addressed request") return Effect.andThen(Effect.sync(planning.resolve), Effect.never).pipe(
+        Effect.onInterrupt(() => Effect.sync(() => { cancelled++ })))
+      return Effect.succeed({ kind: "chat", window: null, text: null })
+    },
+    answerGeneral: text => Effect.succeed({ status: "answered" as const, answer: `Answer: ${text}` }) }
+  const running = Effect.runPromise(runBot(driver, provider, { botName: "Gokai" }), { signal: t.signal })
+  const settled = running.catch(() => {})
+  t.after(() => { finish(); return settled })
+  await ready.promise
+  emit(message(1, "@Gokai blocked addressed request"))
+  await planning.promise
+  emit(message(2, "unaddressed while planning"))
+  for (let i = 0; i < 50 && cancelled === 0; i++) await new Promise(resolve => setTimeout(resolve, 10))
+  assert.equal(cancelled, 1, "route removal interrupts planning")
+  assert.deepEqual(plans, ["blocked addressed request"])
+  assert.deepEqual(sends, [])
+  emit(message(3, "@Gokai restored request"))
+  for (let i = 0; i < 50 && sends.length === 0; i++) await new Promise(resolve => setTimeout(resolve, 10))
+  assert.deepEqual(plans, ["blocked addressed request", "restored request"])
+  assert.deepEqual(sends, ["Answer: restored request"])
+})
+
+test("removal during dispatched native send preserves its receipt for a later addressed revision", { timeout: 5000 }, async t => {
+  let emit!: (message: ChatMessage) => void, finish!: () => void, release!: () => void
+  const stopped = new Promise<void>(resolve => { finish = resolve }), blocked = new Promise<void>(resolve => { release = resolve })
+  const ready = deferred(), dispatched = deferred(), sent = deferred()
+  const plans: string[] = [], sends: string[] = [], edits: string[] = [], receipts = new WeakMap<object, string>()
+  const token = makeReplyReceipt()
+  const driver: ChatDriver = {
+    run: send => Effect.promise(async () => { emit = send; ready.resolve(); await stopped }), history: unused,
+    reply: (_request, text, _id, onReceipt) => Effect.promise(async () => {
+      onReceipt?.(token); receipts.set(token, "issued-native-id"); dispatched.resolve(); await blocked; sends.push(text); sent.resolve()
+    }),
+    editReply: (_request, text, receipt) => Effect.sync(() => {
+      assert.equal(receipts.get(receipt), "issued-native-id"); edits.push(text)
+    })
+  }
+  const provider: SummaryProvider = { summarize: unused,
+    planIntent: text => Effect.sync(() => { plans.push(text); return { kind: "chat", window: null, text: null } }),
+    answerGeneral: text => Effect.succeed({ status: "answered" as const, answer: `Answer: ${text}` }) }
+  const running = Effect.runPromise(runBot(driver, provider, { botName: "Gokai" }), { signal: t.signal })
+  const settled = running.catch(() => {})
+  t.after(() => { release(); finish(); return settled })
+  await ready.promise
+  emit(message(1, "@Gokai first addressed revision"))
+  await dispatched.promise
+  emit(message(2, "unaddressed while native send is in flight"))
+  release()
+  await sent.promise
+  await new Promise(resolve => setTimeout(resolve, 20))
+  assert.deepEqual(plans, ["first addressed revision"])
+  assert.deepEqual(sends, ["Answer: first addressed revision"], "dispatched native I/O settles despite route removal")
+  assert.deepEqual(edits, [])
+  emit(message(3, "@Gokai addressed again"))
+  for (let i = 0; i < 50 && edits.length === 0; i++) await new Promise(resolve => setTimeout(resolve, 10))
+  assert.deepEqual(plans, ["first addressed revision", "addressed again"])
+  assert.deepEqual(sends, ["Answer: first addressed revision"])
+  assert.deepEqual(edits, ["Answer: addressed again"], "later edit reuses dispatched send receipt")
 })
 
 test("a revision arriving during native send retains the issued receipt and edits only after send completion", { timeout: 5000 }, async t => {
@@ -253,7 +364,7 @@ test("an explicitly addressed operator request can be revised without making man
     run: send => Effect.promise(async () => { emit = send; send(original); await done }),
     reply: (_request, text, _id, onReceipt) => Effect.sync(() => {
       sent.push(text); onReceipt?.(token)
-      emit({ ...original, revision: { sequence: 1, editedAt: original.timestamp + 1 }, text: "updated request" })
+      emit({ ...original, revision: { sequence: 1, editedAt: original.timestamp + 1 }, text: "@Gokai updated request" })
     }),
     editReply: (_request, text, receipt) => Effect.sync(() => { assert.equal(receipt, token); edited.push(text); finish() }) }
   const provider: SummaryProvider = { summarize: unused, planIntent: () => Effect.succeed({ kind: "chat", window: null, text: null }),

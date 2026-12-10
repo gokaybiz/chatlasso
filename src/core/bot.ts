@@ -69,15 +69,15 @@ export const runBot = Effect.fn("ChatLasso.run")(function*(driver: ChatDriver, p
   })
   yield* Effect.forkChild(Effect.forever(Effect.andThen(Effect.sleep("5 seconds"), maintain)))
   const replies = new AskReplies()
-  const revisions = new RequestRevisions<ReplyTarget>(() => Number(clock.monotonicTimeNanosUnsafe() / 1_000_000n), message => {
-    const route = routeMessage(message, botName, true, allowedDirectChats)
-    return route && route.kind !== "help" ? route : undefined
-  })
+  const revisions = new RequestRevisions<ReplyTarget>(() => Number(clock.monotonicTimeNanosUnsafe() / 1_000_000n))
   const feed = driver.run(message => {
     // Revision handling requires an actual adapter replacement capability, not metadata alone.
     if (message.revision !== undefined && typeof driver.editReply !== "function") return
     const accepted = revisions.accept(message, () => {
-      const target = message.replyToId ? replies.lookup(message.chatId, message.threadId, message.replyToId) : undefined
+      const liveParent = message.replyToId ? replies.lookup(message.chatId, message.threadId, message.replyToId) : undefined
+      const retainedParent = message.revision && message.replyToId ? revisions.parentFor(message) : undefined
+      const target = liveParent ?? (retainedParent?.key === JSON.stringify([message.chatId, message.threadId, message.replyToId]) &&
+        retainedParent.expires > Date.now() ? retainedParent : undefined)
       return routeMessage(message, botName, target, allowedDirectChats)
     })
     if (!accepted) return

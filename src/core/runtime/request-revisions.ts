@@ -6,7 +6,6 @@ const MAX_FRAMES = 128
 const RETENTION_MS = 30 * 60_000
 interface Frame<T> {
   readonly binding: string
-  readonly route: Route<T>
   readonly expires: number
   readonly changed: Set<() => void>
   readonly pending: Set<ChatMessage>
@@ -19,17 +18,16 @@ interface Frame<T> {
 /** Bounded normalized request context, never raw SDK payloads or account credentials. */
 export class RequestRevisions<T> {
   private readonly frames = new Map<string, Frame<T>>()
-  constructor(private readonly now: () => number,
-    private readonly continuation: (message: ChatMessage) => { readonly utterance: string } | undefined = () => undefined) {}
+  constructor(private readonly now: () => number) {}
 
   accept(message: ChatMessage, routeMessage: () => Route<T> | undefined): { readonly route: Route<T> | undefined; readonly current: () => boolean } | undefined {
     this.prune()
     const revision = message.revision, key = this.key(message), binding = this.binding(message)
-    let frame = this.frames.get(key), normalRoute: Route<T> | undefined
+    let frame = this.frames.get(key), route: Route<T> | undefined
     if (!revision) {
       if (frame) return
-      normalRoute = routeMessage()
-      if (!normalRoute) return
+      route = routeMessage()
+      if (!route) return
     } else {
       if (!Number.isSafeInteger(revision.sequence) || revision.sequence < 1 || !Number.isSafeInteger(revision.editedAt) ||
         revision.editedAt < message.timestamp || revision.editedAt > 8_640_000_000_000_000 ||
@@ -41,19 +39,16 @@ export class RequestRevisions<T> {
         frame.current = message
         frame.pending.add(message)
         this.notify(frame)
-        const candidate = routeMessage() ?? this.continuation(message)
-        if (!candidate) return { route: undefined, current: () => this.isCurrent(message) }
-        const route: Route<T> = !("utterance" in candidate) ? { kind: "help" } :
-          frame.route.kind === "help" ? { kind: "addressed", utterance: candidate.utterance } : { ...frame.route, utterance: candidate.utterance }
+        route = routeMessage()
         return { route, current: () => this.isCurrent(message) }
       }
-      normalRoute = routeMessage()
-      if (!normalRoute) return
+      route = routeMessage()
+      if (!route) return
     }
-    frame = { binding, route: normalRoute!, expires: this.now() + RETENTION_MS, sequence: revision?.sequence ?? 0, current: message,
+    frame = { binding, expires: this.now() + RETENTION_MS, sequence: revision?.sequence ?? 0, current: message,
       changed: new Set(), pending: new Set([message]), retained: false }
     this.frames.set(key, frame)
-    return { route: frame.route, current: () => this.isCurrent(message) }
+    return { route, current: () => this.isCurrent(message) }
   }
 
   isCurrent(message: ChatMessage) {
@@ -81,8 +76,11 @@ export class RequestRevisions<T> {
     const frame = this.frames.get(this.key(message))
     if (frame?.current === message) frame.parent = parent
   }
+  parentFor(message: ChatMessage): T | undefined {
+    return this.isCurrent(message) ? this.frames.get(this.key(message))?.parent : undefined
+  }
   authorizedParent(message: ChatMessage, parent: T) {
-    return this.isCurrent(message) && this.frames.get(this.key(message))?.parent === parent
+    return this.parentFor(message) === parent
   }
 
   /** Cancellation is limited to generation. Native delivery must settle and retain its receipt. */

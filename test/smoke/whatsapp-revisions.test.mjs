@@ -305,7 +305,7 @@ for (const direct of [false, true]) for (const editedTrigger of [false, true]) {
     }
     const original = source("source", editedTrigger ? (direct ? "old pending request" : "ordinary speech") : "Gokai four")
     const initialEdit = editedTrigger ? await userEdit(400001, "Gokai four") : undefined
-    const nextEdit = await userEdit(400002, "five"), lastEdit = await userEdit(400003, "six")
+    const nextEdit = await userEdit(400002, direct ? "five" : "@Gokai five"), lastEdit = await userEdit(400003, direct ? "six" : "@Gokai six")
     const socket = { user: me, ev,
       groupFetchAllParticipating: async () => ({}), requestPairingCode: async () => { throw Error("No account activation") },
       fetchMessageHistory: async () => { throw Error("Standalone replies must not read history") },
@@ -367,7 +367,7 @@ for (const direct of [false, true]) for (const editedTrigger of [false, true]) {
       assert.deepEqual({ ...pm.key }, { remoteJid: chat, fromMe: true, id: plain[0].options.messageId })
       assert.notEqual(edit.options.messageId, pm.key.id)
       assert.equal(context.stanzaId, "source")
-      assert.equal(context.quotedMessage.extendedTextMessage.text, index === 0 ? "five" : "six")
+      assert.equal(context.quotedMessage.extendedTextMessage.text, direct ? (index === 0 ? "five" : "six") : (index === 0 ? "@Gokai five" : "@Gokai six"))
     }
     const quoted = id => ({ extendedTextMessage: { text: "what now?", contextInfo: { stanzaId: id } } })
     const manual = direct ? { key: { remoteJid: peerLid, fromMe: true, id: "manual-copy" }, messageTimestamp: 402, message: { conversation: "🤖 Six." } }
