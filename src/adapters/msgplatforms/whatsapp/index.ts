@@ -15,9 +15,9 @@ import { HistoryStore, readHistory } from "./history.js"
 import { WhatsAppLiveEdits } from "./live-edits.js"
 import { makeWhatsAppParser } from "./messages.js"
 export { makeWhatsAppParser } from "./messages.js"
-import { connect, type Socket } from "./transport.js"
+import { connect, type Socket, type SocketPurpose } from "./transport.js"
 import { directJid, groupJid, isServiceJid, lidJid, pairingPhone, whatsAppGrants, type WhatsAppOptions } from "./config.js"
-import { directPeer, envelopeIdentity, isOwnPhone, nativeUsers, verifiedContactLid } from "./identity.js"
+import { directPeer, envelopeIdentity, verifiedContactLid } from "./identity.js"
 import { makeWhatsAppReply } from "./delivery.js"
 import { lookupContactLid } from "./contact-lookup.js"
 
@@ -27,11 +27,10 @@ interface Runtime {
   readonly auth: typeof useMultiFileAuthState
   readonly display: (kind: "qr" | "code", value: string) => void
   readonly historyWaitMs: number
-  readonly discoveryWaitMs: number
   readonly retryMs: number
 }
 const defaults: Runtime = {
-  connect, auth: useMultiFileAuthState, historyWaitMs: 5000, discoveryWaitMs: 1000, retryMs: 1000,
+  connect, auth: useMultiFileAuthState, historyWaitMs: 5000, retryMs: 1000,
   display(kind, value) {
     if (!process.stdout.isTTY) throw new Error("Pair in a private interactive terminal")
     if (kind === "qr") qrcode.generate(value, { small: true })
@@ -111,12 +110,14 @@ export function makeWhatsAppDriver(options: WhatsAppOptions = {}, overrides: Par
         if (input === ownLid) throw new Error("Cannot select the linked WhatsApp account as a private peer.")
         return { kind: "direct" as const, id: input, name: "Exact peer" }
       }
-      const phone = input.replace(/^\+/u, "")
+      if (!/^\+?[1-9]\d*(?:[ -]\d+|[ -]?\(\d+\)\d*)*$/u.test(input))
+        throw new Error("Enter an exact WhatsApp LID or international phone number.")
+      const phone = input.replace(/[ ()-]/gu, "").replace(/^\+/u, "")
       if (!/^[1-9]\d{6,14}$/u.test(phone)) throw new Error("Enter an exact WhatsApp LID or international phone number.")
       if (!ownLid) throw new Error(accountChanged)
       const deadline = AbortSignal.timeout(15_000)
       const operation = signal ? AbortSignal.any([signal, deadline]) : deadline
-      // Reuse the same account verification, credential-save gating and session finalization as discovery/listening.
+      // Reuse the same account verification, credential-save gating and session finalization as listing.
       const result = await listen("lookup", () => {}, operation, undefined, undefined, undefined, { phone, account: ownLid })
       operation.throwIfAborted()
       const peer = result.chats.find(chat => chat.kind === "direct")
@@ -131,7 +132,8 @@ export function makeWhatsAppDriver(options: WhatsAppOptions = {}, overrides: Par
     let attempts = 0, credsDirty = false
     try {
       while (!signal.aborted) {
-        const socket = runtime.connect(state, mode !== "start" && mode !== "setup")
+        const purpose: SocketPurpose = mode === "start" || mode === "setup" ? "live" : "passive"
+        const socket = runtime.connect(state, purpose)
         directs.clear()
         const lifetime = new AbortController()
         let live: Live | undefined
@@ -243,24 +245,7 @@ export function makeWhatsAppDriver(options: WhatsAppOptions = {}, overrides: Par
           } catch { end({ kind: "fatal", reason: "Could not process WhatsApp history" }) }
         }
         const upsert = (e: BaileysEventMap["messages.upsert"]) => ingest(e.messages, e.type !== "notify" || e.requestId !== undefined)
-        const directory = (items: readonly { id?: string | null; lid?: string | null; phoneNumber?: string | null; lidJid?: string | null; pnJid?: string | null; name?: string | null; notify?: string | null; verifiedName?: string | null }[]) => {
-          const user = verifiedUser()
-          if (!opened || settled || !user) return
-          const own = verifiedContactLid(user)
-          for (const item of items) {
-            const phone = typeof item.phoneNumber === "string" && /^[1-9]\d{6,14}$/u.test(item.phoneNumber) ? `${item.phoneNumber}@s.whatsapp.net` : item.phoneNumber
-            const users = nativeUsers(item.id, item.lid, item.lidJid, item.pnJid, phone)
-            const candidate = users?.lid
-            if (candidate && candidate !== own && !isOwnPhone(user, users.pn, item.id, item.pnJid, item.phoneNumber) && (directs.size < 4096 || directs.has(candidate))) {
-              const name = [item.name, item.notify, item.verifiedName].find(value => typeof value === "string" && value.trim())
-              directs.set(candidate, name?.trim().slice(0, 100) || candidate)
-            }
-          }
-        }
-        const sync = (e: BaileysEventMap["messaging-history.set"]) => {
-          if (mode === "list") directory(e.chats)
-          else ingest(e.messages, true)
-        }
+        const sync = (e: BaileysEventMap["messaging-history.set"]) => ingest(e.messages, true)
         const update = (e: BaileysEventMap["connection.update"]) => {
           if (settled) return
           if (e.connection === "close") {
@@ -296,10 +281,7 @@ export function makeWhatsAppDriver(options: WhatsAppOptions = {}, overrides: Par
                 if (settled) return
                 if (!verifiedUser()) { end({ kind: "fatal", reason: accountChanged }); return }
                 chats = Object.values(groups).filter(g => groupJid(g.id)).map(({ id, subject }) => ({ id, name: subject }))
-                delay(runtime.discoveryWaitMs, undefined, { signal: lifetime.signal }).then(() => {
-                  if (!settled && verifiedUser()) end({ kind: "stop" })
-                  else if (!settled) end({ kind: "fatal", reason: accountChanged })
-                }).catch(() => {})
+                end({ kind: "stop" })
               }).catch(() => end({ kind: "fatal", reason: "Could not list WhatsApp groups" }))
             } else if (mode === "listen-only") onConnected?.()
             else {
@@ -323,13 +305,7 @@ export function makeWhatsAppDriver(options: WhatsAppOptions = {}, overrides: Par
         socket.ev.on("creds.update", credsUpdated)
         socket.ev.on("connection.update", update)
         if (mode === "start") socket.ev.on("messages.upsert", upsert)
-        if (mode === "start" || mode === "list") socket.ev.on("messaging-history.set", sync)
-        if (mode === "list") {
-          socket.ev.on("chats.upsert", directory)
-          socket.ev.on("chats.update", directory)
-          socket.ev.on("contacts.upsert", directory)
-          socket.ev.on("contacts.update", directory)
-        }
+        if (mode === "start") socket.ev.on("messaging-history.set", sync)
         signal.addEventListener("abort", abort, { once: true })
         if (signal.aborted) abort()
         let outcome: End
@@ -341,12 +317,6 @@ export function makeWhatsAppDriver(options: WhatsAppOptions = {}, overrides: Par
           socket.ev.off("connection.update", update)
           socket.ev.off("messages.upsert", upsert)
           socket.ev.off("messaging-history.set", sync)
-          if (mode === "list") {
-            socket.ev.off("chats.upsert", directory)
-            socket.ev.off("chats.update", directory)
-            socket.ev.off("contacts.upsert", directory)
-            socket.ev.off("contacts.update", directory)
-          }
           try { await socket.end(undefined) } finally { await saves }
         }
         if (saveFailed) throw new Error("Could not save WhatsApp credentials")

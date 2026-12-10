@@ -50,7 +50,7 @@ npm start -- --list-chats
 Use **↑/↓**, **Space** and **Enter** to choose drivers and conversations. Check native IDs as well as titles. A group selection does not authorize its members' private chats.
 
 - Telegram group selections also ask for permitted senders' numeric user IDs.
-- WhatsApp's DM directory may be incomplete. **Add a direct conversation** accepts an exact verified user LID (`digits@lid`) or looks up an international phone number through a fresh authenticated WhatsApp metadata query. Phone numbers are lookup input only; review the returned canonical LID and confirm the final selection to save. Discovery and lookup do not read message bodies or send messages, and the directory is bounded rather than guaranteed complete.
+- WhatsApp does not discover private conversations from chats, contacts, message history, or local archives. **Add a direct conversation** accepts an exact verified user LID (`digits@lid`) or looks up an international phone number through a fresh authenticated WhatsApp metadata query. Formatted numbers such as `+46 70 123 45 67` are accepted as lookup input only; the verified canonical LID, never the number, is saved. Add peers one at a time by repeating this action. An optional printable display label can be saved for each selected direct conversation. Confirm the final selection to save; the same account's explicitly saved direct choices and labels appear in later runs without re-discovery. Manual lookup uses metadata only and does not fetch message history or send messages.
 - To authorize all current **and future** eligible conversations and senders on one verified account, select **\* All eligible conversations** by itself and type `ALL`. Broadcasts, known service endpoints and protected messages are excluded. This is a broad account policy, not a literal destination.
 
 Confirm the final screen to save. Esc or Ctrl+C before confirmation leaves previous selections unchanged. To disable every listener, clear the selections and confirm `NONE`.
@@ -158,7 +158,7 @@ Each listener has its own queue and rate counter. A verified sender's allowance 
 
 ## History, identity and privacy
 
-Both native drivers keep separate account-scoped SQLite archives. WhatsApp follows correlated native history pages; Telegram fetches bounded pages only within the original peer, topic and authorized sender scope. Controls and reply markers do not count as conversation evidence. Neither platform guarantees complete history: missing evidence is not proof that something did not happen.
+Both native drivers keep separate account-scoped SQLite archives. WhatsApp follows correlated native history pages only for selected runtime conversations; its selection flow does not inspect archives to discover direct conversations. Telegram fetches bounded pages only within the original peer, topic and authorized sender scope. Controls and reply markers do not count as conversation evidence. Neither platform guarantees complete history: missing evidence is not proof that something did not happen.
 
 Ownership follows the verified **WhatsApp LID** or **Telegram numeric user ID**, never a phone number, username, display name or session bytes. The same native identity retains its grants, archive and notes after a phone-number change. A different identity reusing the number inherits none. A WhatsApp group author without verified LID evidence cannot own a note.
 

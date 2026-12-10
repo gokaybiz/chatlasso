@@ -29,11 +29,14 @@ import { appendFileSync } from 'node:fs'
 const log = (kind, data={}) => appendFileSync(process.env.WA_TRACE, JSON.stringify({kind,...data})+'\\n')
 const pn='15551234567@s.whatsapp.net', lid='881@lid', own='55500000000@lid'
 const raw=(id, remote, remoteAlt, text) => ({key:{remoteJid:remote,remoteJidAlt:remoteAlt,id,fromMe:false},pushName:'Fixture sender',messageTimestamp:1700000000,message:{conversation:text}})
-export function connect(auth, metadataOnly) {
+let connectCount=0
+export function connect(auth, purpose) {
   const ev=new EventEmitter(), user=auth.creds.me
   const mode=process.env.WA_MODE
-  log('connect',{metadataOnly})
-  if(metadataOnly !== (mode!=='start')) throw Error('incorrect metadata-only socket configuration')
+  log('connect',{purpose})
+  connectCount++
+  const expectedPurpose=mode==='start' ? 'live' : 'passive'
+  if(purpose !== expectedPurpose) throw Error('incorrect socket purpose')
   const socket={get user(){return user},ev,
     async groupFetchAllParticipating(){log('groups');return {}},
     async onWhatsApp(phone){log('phone-query',{phone});return [{exists:true,jid:pn}]},
@@ -122,17 +125,26 @@ test("compiled private WhatsApp CLI resolves a phone to an explicit canonical-LI
   const auth=await useMultiFileAuthState(authDir(f.state))
   auth.state.creds.me={id:"15550000000@s.whatsapp.net",lid:"55500000000@lid",phoneNumber:"15550000000@s.whatsapp.net"}
   await auth.saveCreds()
-  const output=await terminal(f,[["Select listening drivers"," \r"],["WhatsApp: allow only these conversations"," \r"],["Enter an exact LID", "+15551234567\r"],["881@lid", "\r"],["Save 1 permission choice", "\r"]])
+  const output=await terminal(f,[["Select listening drivers"," \r"],["WhatsApp: allow only these conversations"," \r"],["Enter an exact LID", "+1 (555) 123-4567\r"],["Optional display label", "Example friend\r"],["881@lid", "\r"],["Save 1 permission choice", "\r"]])
   assert.match(output,/Listener selections saved privately/)
   const settings=readFileSync(directSettings(f.state),"utf8")
   const saved=JSON.parse(settings)
-  assert.deepEqual(saved.listeners.map(({driver,account,chats})=>({driver,account,chats})),[{driver:"whatsapp",account:`whatsapp:${(await import("node:crypto")).createHash("sha256").update("namespace\0"+"55500000000@lid").digest("hex")}`,chats:[{kind:"direct",id:"881@lid"}]}])
+  assert.deepEqual(saved.listeners.map(({driver,account,chats})=>({driver,account,chats})),[{driver:"whatsapp",account:`whatsapp:${(await import("node:crypto")).createHash("sha256").update("namespace\0"+"55500000000@lid").digest("hex")}`,chats:[{kind:"direct",id:"881@lid",label:"Example friend"}]}])
   assert.doesNotMatch(settings,/15551234567|Fixture sender|ALL/)
   const lookupTrace=readFileSync(f.trace,"utf8").trim().split("\n").map(line=>JSON.parse(line))
   assert.deepEqual(lookupTrace.filter(x=>["phone-query","lid-query"].includes(x.kind)).map(x=>x.kind),["phone-query","lid-query"])
   assert.equal(lookupTrace.filter(x=>x.kind==="socket-end").length,2,"list and lookup sockets are finalized")
-  assert.deepEqual(lookupTrace.filter(x=>x.kind==="connect").map(x=>x.metadataOnly),[true,true])
+  assert.deepEqual(lookupTrace.filter(x=>x.kind==="connect").map(x=>x.purpose),["passive","passive"])
   assert.deepEqual(lookupTrace.filter(x=>["history","blocked-io","provider-import","plan","model","history-model","unexpected-model","send","unexpected-send"].includes(x.kind)),[])
+  assert.deepEqual(lookupTrace.filter(x=>x.kind==="phone-query").map(x=>x.phone),["15551234567"])
+  assert.doesNotMatch(settings,/15551234567/)
+
+  writeFileSync(f.trace,"")
+  const later=await terminal(f,[["Select listening drivers","\r"],["[DM] Example friend  (881@lid)","\r"],["Save 1 permission choice","\r"]])
+  assert.match(later,/Listener selections saved privately/)
+  assert.deepEqual(JSON.parse(readFileSync(directSettings(f.state),"utf8")).listeners[0].chats,[{kind:"direct",id:"881@lid",label:"Example friend"}])
+  const laterTrace=readFileSync(f.trace,"utf8")
+  assert.doesNotMatch(laterTrace,/phone-query|lid-query|history|contacts|chats-upsert/)
 
   writeFileSync(f.trace,"")
   const active=await new Promise((resolve,reject)=>{
@@ -147,7 +159,7 @@ test("compiled private WhatsApp CLI resolves a phone to an explicit canonical-LI
   assert.notEqual(traceText,"","native adapter produced no fixture trace")
   const records=traceText.split("\n").map(line=>JSON.parse(line))
   assert.deepEqual(records.filter(x=>x.kind==="plan").map(x=>x.text),["hello there"],JSON.stringify(records))
-  assert.deepEqual(records.filter(x=>x.kind==="connect").map(x=>x.metadataOnly),[false])
+  assert.deepEqual(records.filter(x=>x.kind==="connect").map(x=>x.purpose),["live"])
   assert.deepEqual(records.filter(x=>x.kind==="model").map(x=>x.text),["hello there"])
   assert.deepEqual(records.filter(x=>["blocked-io","history","history-model","unexpected-model","unexpected-send"].includes(x.kind)),[])
   assert.equal(records.filter(x=>x.kind==="foreign-body-read").length,0)
@@ -159,7 +171,7 @@ test("compiled private WhatsApp CLI resolves a phone to an explicit canonical-LI
     const cmd=[process.execPath,"--import",f.preload,entry,"--list-chats"].map(quote).join(" ")
     const child=spawn("script",["-qfec",cmd,"/dev/null"],{cwd:f.dir,env:{...f.env,WA_MODE:"cancel"},stdio:["pipe","pipe","pipe"]})
     let output="",cursor=0,index=0
-    const steps=[["Select listening drivers","\r"],["Previously selected exact peer",down+" \r"],["Enter an exact LID","+15551234567\r"]]
+    const steps=[["Select listening drivers","\r"],["[DM] Example friend  (881@lid)",down+" \r"],["Enter an exact LID","+1 (555) 123-4567\r"]]
     const timer=setTimeout(()=>{child.kill("SIGKILL");reject(new Error(`cancel lookup timeout ${index}: ${output.slice(-500)}`))},15000)
     child.stdout.on("data",chunk=>{output+=chunk.toString();while(index<steps.length){const [screen,keys]=steps[index],pos=output.indexOf(screen,cursor);if(pos<0)break;cursor=output.length;index++;child.stdin.write(keys)}})
     child.stderr.resume();child.on("error",reject)

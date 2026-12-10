@@ -4,6 +4,12 @@ import makeWASocket, {
 } from "@whiskeysockets/baileys"
 
 /** Only the Baileys operations the adapter actually needs (also its offline test seam). */
+export type SocketPurpose = "live" | "passive"
+
+export function socketHistoryOptions(purpose: SocketPurpose) {
+  return purpose === "passive" ? { syncFullHistory: false, shouldSyncHistoryMessage: () => false } : {}
+}
+
 export interface Socket {
   readonly ev: Pick<BaileysEventEmitter, "on" | "off">
   readonly user?: Contact
@@ -35,11 +41,10 @@ export function checkedEditSender(relay: WASocket["relayMessage"]): NonNullable<
     if (acknowledged !== options.messageId) throw new Error("WhatsApp did not confirm the edit protocol message.")
   }
 }
-export function connect(auth: AuthenticationState, listenOnly = false): Socket {
+export function connect(auth: AuthenticationState, purpose: SocketPurpose = "live"): Socket {
   const logger = DEFAULT_CONNECTION_CONFIG.logger.child({})
   logger.level = "silent"
-  const socket = makeWASocket({ auth, logger, markOnlineOnConnect: false,
-    ...(listenOnly ? { syncFullHistory: false, shouldSyncHistoryMessage: () => false } : {}) })
+  const socket = makeWASocket({ auth, logger, markOnlineOnConnect: false, ...socketHistoryOptions(purpose) })
   return { get user() { return socket.user }, ev: socket.ev, end: socket.end,
     groupFetchAllParticipating: socket.groupFetchAllParticipating, onWhatsApp: socket.onWhatsApp,
     executeUSyncQuery: socket.executeUSyncQuery, fetchMessageHistory: socket.fetchMessageHistory,

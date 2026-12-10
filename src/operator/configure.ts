@@ -22,6 +22,7 @@ async function editChats(entry: SelectableDriver, old: ChatSelection | undefined
   }
   const known = account === old?.account ? old?.chats ?? [] : []
   const selected = new Set<string>(), prior = new Map(known.map(g => [g.id, g]))
+  const labels = new Map(known.filter(g => g.kind === "direct" && typeof g.label === "string").map(g => [g.id, g.label!]))
   for (const grant of known) {
     if (!choices.has(grant.id) && grant.kind === "direct" && manualDirect?.accepts(grant.id))
       choices.set(grant.id, { kind: "direct", id: grant.id, name: "Previously selected exact peer" })
@@ -29,7 +30,7 @@ async function editChats(entry: SelectableDriver, old: ChatSelection | undefined
   }
   for (;;) {
     const list = [...choices.values()]
-    const rows: Row[] = list.map(c => ({ label: `[${c.kind === "group" ? "Group" : "DM"}] ${display(c.name).slice(0, 100)}  (${c.id})`, detail: c.id, checked: selected.has(c.id) }))
+    const rows: Row[] = list.map(c => ({ label: `[${c.kind === "group" ? "Group" : "DM"}] ${display(labels.get(c.id) ?? c.name).slice(0, 100)}  (${c.id})`, detail: c.id, checked: selected.has(c.id) }))
     if (manualDirect) rows.push({ label: "+ Add an exact direct conversation…" })
     const wildcard = rows.length
     if (allChats === true && account !== undefined) rows.push({ label: "* All eligible conversations and human senders, including future ones", checked: allConversations(known) })
@@ -56,6 +57,11 @@ async function editChats(entry: SelectableDriver, old: ChatSelection | undefined
         throw new Error("Invalid direct conversation ID. Nothing saved.")
       choice = choices.get(id) ?? { kind: "direct", id, name: "Exact peer" }
     }
+    const label = await t.input("Optional display label for this direct conversation (blank for none).", labels.get(choice.id) ?? "")
+    if (label && (label !== label.trim() || label.length > 100 || /[\p{C}\p{Zl}\p{Zp}]/u.test(label)))
+      throw new Error("Display labels must be printable text of at most 100 characters. Nothing saved.")
+    if (label) labels.set(choice.id, label)
+    else labels.delete(choice.id)
     choices.set(choice.id, choice)
     selected.add(choice.id)
   }
@@ -72,7 +78,7 @@ async function editChats(entry: SelectableDriver, old: ChatSelection | undefined
     } else {
       // If the driver no longer supports expressing a previous author restriction, never drop it silently.
       if (c.kind === "group" && prior.get(id)?.authors) throw new Error("The driver no longer supports the saved sender restrictions. Nothing saved.")
-      grants.push({ kind: c.kind, id })
+      grants.push({ kind: c.kind, id, ...(c.kind === "direct" && labels.has(id) ? { label: labels.get(id)! } : {}) })
     }
   }
   return { ...(account === undefined ? {} : { account }), chats: grants }

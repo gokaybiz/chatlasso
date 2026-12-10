@@ -121,7 +121,7 @@ test("driver registries reject duplicate, invalid and noncallable entries before
 test("checkboxes save exact choices and separate sender grants; changed account cannot inherit an old grant", async t => {
   const dir = await temp(t), tg = entry("telegram", { account: "test-A", chats: [direct, group], groupAuthor })
   const wa = entry("whatsapp", { account: "test-B", chats: [group], manualDirect })
-  const settings = await configureListeners([tg, wa], undefined, keyboard([[0, 1], [1], [0, 1], [0, 1]], ["12,21", "99@lid", ""], (rows, title) => {
+  const settings = await configureListeners([tg, wa], undefined, keyboard([[0, 1], [1], [0, 1], [0, 1]], ["12,21", "99@lid", "", ""], (rows, title) => {
     if (title.startsWith("telegram:")) assert.deepEqual(rows.map(r => [r.checked, r.label]), [[false, "[DM] Same  (unit)"], [false, "[Group] Same  (room)"]])
   }))
   assert.deepEqual(settings.listeners.map(l => l.chats), [[{ kind: "group", id: "room", authors: ["12", "21"] }],
@@ -157,7 +157,7 @@ test("manual resolvers add only validated canonical direct grants and honor canc
     hint: "Phone or LID", accepts: value => /^[1-9]\d*@lid$/u.test(value),
     resolve: async (value, signal) => { signal?.throwIfAborted(); queries++; assert.equal(value, "+15551234567"); return resolved }
   } })
-  const saved = await configureListeners([lookup], undefined, keyboard([[0], [0], [0]], ["+15551234567", "" ]))
+  const saved = await configureListeners([lookup], undefined, keyboard([[0], [0], [0]], ["+15551234567", "", "" ]))
   assert.deepEqual(saved.listeners[0]?.chats, [{ kind: "direct", id: "881@lid" }])
   assert.equal(queries, 1)
   const invalid = entry("whatsapp", { account, chats: [], manualDirect: { hint: "Phone", accepts: () => true,
@@ -172,6 +172,48 @@ test("manual resolvers add only validated canonical direct grants and honor canc
     resolve: async () => { setTimeout(() => late.abort(), 1); await new Promise(resolve => setTimeout(resolve, 10)); return resolved } } })
   await assert.rejects(configureListeners([lateLookup], undefined, keyboard([[0], [0]], ["123", ""]), late.signal), /abort/i,
     "a resolver that completes after cancellation must not reach final save")
+})
+
+test("manual direct labels repeat, save only canonical peers, and reload only on the same account", async t => {
+  const dir = await temp(t), account = "verified-account"
+  let resolved = 0
+  const manual = { hint: "Phone or LID", accepts: (value: string) => /^[1-9]\d*@lid$/u.test(value),
+    resolve: async () => ({ kind: "direct" as const, id: ++resolved === 1 ? "101@lid" : "102@lid", name: "Canonical peer" }) }
+  const resolver = entry("whatsapp", { account, chats: [], manualDirect: manual })
+  const saved = await configureListeners([resolver], undefined, keyboard([[0], [0], [0, 1], [0, 1]],
+    ["+46 70 123 45 67", "First friend", "+46 70 765 43 21", "Second friend", ""]))
+  assert.deepEqual(saved.listeners[0]?.chats, [
+    { kind: "direct", id: "101@lid", label: "First friend" },
+    { kind: "direct", id: "102@lid", label: "Second friend" }
+  ])
+  await savePreferences(dir, saved, undefined)
+  const disk = await readFile(join(dir, "operator", "listeners.json"), "utf8")
+  assert.doesNotMatch(disk, /46 70|123 45|765 43/)
+  const previous = await readPreferences(dir)
+  const reloaded = await configureListeners([entry("whatsapp", { account, chats: [], manualDirect: manual })], previous,
+    keyboard([[0], [0, 1]], [""], (rows, title) => {
+      if (!title.startsWith("whatsapp:")) return
+      assert.deepEqual(rows.slice(0, 2).map(row => row.label), ["[DM] First friend  (101@lid)", "[DM] Second friend  (102@lid)"])
+      assert.equal(rows[0]?.checked, true); assert.equal(rows[1]?.checked, true)
+    }))
+  assert.deepEqual(reloaded.listeners[0]?.chats, saved.listeners[0]?.chats)
+  const duplicate = entry("whatsapp", { account, chats: [], manualDirect: { ...manual,
+    resolve: async () => ({ kind: "direct" as const, id: "101@lid", name: "Canonical peer" }) } })
+  const readded = await configureListeners([duplicate], previous, keyboard([[0], [0, 1, 2], [0, 1]],
+    ["+46 70 123 45 67", "First friend", "" ]))
+  assert.deepEqual(readded.listeners[0]?.chats, saved.listeners[0]?.chats, "re-adding the same resolved LID updates one grant rather than duplicating it")
+  const changedAccount = await configureListeners([entry("whatsapp", { account: "different-account", chats: [], manualDirect: manual })], previous,
+    keyboard([[0], []], ["NONE"], (rows, title) => { if (title.startsWith("whatsapp:")) assert.deepEqual(rows.map(row => row.label), ["+ Add an exact direct conversation…"]) }))
+  assert.deepEqual(changedAccount.listeners[0]?.chats, [], "a different account inherits neither peers nor their labels")
+  for (const grant of [
+    { kind: "group", id: "room", label: "Group" },
+    { kind: "all", id: "*", label: "Everyone" },
+    { kind: "direct", id: "101@lid", label: " " },
+    { kind: "direct", id: "101@lid", label: " padded " },
+    { kind: "direct", id: "101@lid", label: "bad\nlabel" },
+    { kind: "direct", id: "101@lid", label: "x".repeat(101) },
+    { kind: "direct", id: "101@lid", label: "x\u007f" }
+  ]) assert.throws(() => preferences({ version: 1, listeners: [{ driver: "whatsapp", account, chats: [grant] }] }))
 })
 
 test("account-wide wildcard is one explicit verified choice; narrowing and account changes never inherit it", async () => {

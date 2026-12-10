@@ -6,7 +6,7 @@ import { stateRoot } from "../adapters/storage/state-paths.js"
 import { Schema } from "effect"
 import { allConversations } from "../core/ports/chat-selection.js"
 
-const Grant = Schema.Struct({ kind: Schema.Literals(["group", "direct", "all"]), id: Schema.String, authors: Schema.optionalKey(Schema.Array(Schema.String)) })
+const Grant = Schema.Struct({ kind: Schema.Literals(["group", "direct", "all"]), id: Schema.String, authors: Schema.optionalKey(Schema.Array(Schema.String)), label: Schema.optionalKey(Schema.String) })
 const Listener = Schema.Struct({ driver: Schema.String, binding: Schema.optionalKey(Schema.String), account: Schema.optionalKey(Schema.String), chats: Schema.Array(Grant) })
 const Settings = Schema.Struct({ version: Schema.Literal(1), listeners: Schema.Array(Listener) })
 export type Preferences = typeof Settings.Type
@@ -30,8 +30,10 @@ export function preferences(value: unknown): Preferences {
       if (!driverKey(driver) ||
           (binding !== undefined && (!driver.startsWith("plugin:") || !/^[a-f0-9]{64}$/u.test(binding))) || (account !== undefined && !isExactId(account)) || chats.length > 4096 || !unique(chats.map(c => c.id))) throw error()
       if (allConversations(chats) && account !== undefined) continue
-      for (const { kind, id, authors } of chats) {
-        if (kind === "all" || !isExactId(id) || (authors !== undefined &&
+      for (const { kind, id, authors, label } of chats) {
+        if (kind === "all" || !isExactId(id) || (label !== undefined &&
+            (kind !== "direct" || label !== label.trim() || !label.length || label.length > 100 || /[\p{C}\p{Zl}\p{Zp}]/u.test(label))) ||
+            (authors !== undefined &&
             (kind !== "group" || !authors.length || authors.length > 4096 || !unique(authors) || !authors.every(isExactId)))) throw error()
       }
     }

@@ -119,7 +119,6 @@ test("native lookup lifecycle rejects close, abort and account replacement durin
     const pending = deferred<void>(), started = deferred<void>(), controller = new AbortController()
     let connections = 0, ended = 0, saved = 0, active: MutableSocket | undefined
     const driver = makeWhatsAppDriver({ stateDir: root }, {
-      discoveryWaitMs: 1,
       auth: async () => {
         const creds = initAuthCreds(); creds.me = { ...me }
         return { state: { creds, keys: { get: async () => ({}), set: async () => {} } }, saveCreds: async () => { saved++ } }

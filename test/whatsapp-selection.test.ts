@@ -107,10 +107,10 @@ test("one saved account-wide WhatsApp grant admits eligible new peers, never a s
   let feed: EventEmitter | undefined
   const base = makeWhatsAppDriver({stateDir:root},{
     async auth(dir) { const state=await useMultiFileAuthState(dir); state.state.creds.me=me; return state },
-    connect(_auth, directory) {
+    connect(_auth, purpose) {
       const ev = new EventEmitter()
-      if (!directory) feed = ev
-      setImmediate(()=>{ev.emit("connection.update",{connection:"open"}); if (!directory) connected()})
+      if (purpose === "live") feed = ev
+      setImmediate(()=>{ev.emit("connection.update",{connection:"open"}); if (purpose === "live") connected()})
       return { user:me, ev, end:async()=>{}, groupFetchAllParticipating:async()=>({}), requestPairingCode:async()=>{throw Error("unexpected setup")},
         fetchMessageHistory:async()=>{throw Error("no older pages")}, sendMessage:async (chat,body,{quoted,messageId})=>{
           if (chat === direct) {

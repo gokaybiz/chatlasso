@@ -10,6 +10,8 @@ export interface ChatGrant {
   readonly kind: "group" | "direct" | "all"
   readonly id: string
   readonly authors?: readonly string[]
+  /** Optional operator-supplied display label; never part of identity or authorization. */
+  readonly label?: string
 }
 
 /** Optional private operator inputs. The driver must also enforce the resulting grants at runtime. */
@@ -20,7 +22,7 @@ export interface ChatInput {
 }
 
 /** A wildcard is an account-level policy, never a native peer or sender ID. */
-export const allConversations = (chats: readonly ChatGrant[]) => chats.length === 1 && chats[0]?.kind === "all" && chats[0].id === "*" && chats[0].authors === undefined
+export const allConversations = (chats: readonly ChatGrant[]) => chats.length === 1 && chats[0]?.kind === "all" && chats[0].id === "*" && chats[0].authors === undefined && chats[0].label === undefined
 
 export interface ChatInventory {
   /** Offer the explicit account-wide choice only if this adapter enforces it at ingestion. */
