@@ -307,17 +307,14 @@ export function makeWhatsAppDriver(options: WhatsAppOptions = {}, overrides: Par
           this: BaileysEventEmitter, event: T, arg: BaileysEventMap[T]
         ) {
           if (event === "messages.upsert") {
-            const upsert = arg as BaileysEventMap["messages.upsert"]
-            if (upsert.type === "notify" && upsert.requestId === undefined) {
-              try { ingest(upsert.messages, false) } catch { /* Always preserve native SDK forwarding. */ }
-            }
+            // Evaluate live/history/request correlation before the SDK buffer can discard it.
+            try { upsert(arg as BaileysEventMap["messages.upsert"]) } catch { /* Always preserve native SDK forwarding. */ }
           }
           return originalEmit.call(this, event, arg)
         } : undefined
         if (interceptEmit) socket.ev.emit = interceptEmit
         socket.ev.on("creds.update", credsUpdated)
         socket.ev.on("connection.update", update)
-        if (mode === "start") socket.ev.on("messages.upsert", upsert)
         if (mode === "start") socket.ev.on("messaging-history.set", sync)
         signal.addEventListener("abort", abort, { once: true })
         if (signal.aborted) abort()
@@ -329,7 +326,6 @@ export function makeWhatsAppDriver(options: WhatsAppOptions = {}, overrides: Par
           if (interceptEmit && socket.ev.emit === interceptEmit) socket.ev.emit = originalEmit
           socket.ev.off("creds.update", credsUpdated)
           socket.ev.off("connection.update", update)
-          socket.ev.off("messages.upsert", upsert)
           socket.ev.off("messaging-history.set", sync)
           try { await socket.end(undefined) } finally { await saves }
         }

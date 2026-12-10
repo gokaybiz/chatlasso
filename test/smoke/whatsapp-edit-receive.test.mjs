@@ -36,11 +36,14 @@ for (const own of [false, true]) for (const sameId of [false, true]) test(`SDK b
   auth.state.creds.me = me
   await auth.saveCreds()
   const stop = new AbortController(), ready = Promise.withResolvers(), sent = Promise.withResolvers(), changed = Promise.withResolvers()
-  const ev = makeEventBuffer(logger), originalEmit = ev.emit, updates = [], upserts = [], plans = [], sends = [], edits = [], requests = []
+  const ev = makeEventBuffer(logger), originalEmit = ev.emit, updates = [], upserts = [], upsertFlags = [], plans = [], sends = [], edits = [], requests = []
   // messages-recv.js cleanMessage(msg) then awaits chats.js upsertMessage(msg, type).
   // Execute that installed chats.js initializer; no positive raw upsert is emitted by this fixture.
   const sdkUpsert = makeInstalledBaileysUpsertProducer({ ev, creds: auth.state.creds, logger, processMessage })
-  ev.on("messages.upsert", batch => upserts.push(...batch.messages))
+  ev.on("messages.upsert", batch => {
+    upserts.push(...batch.messages)
+    upsertFlags.push({ type: batch.type, requestId: batch.requestId })
+  })
   ev.on("messages.update", rows => updates.push(...rows.map(row => Object.keys(row.update.message ?? {}))))
   const key = { remoteJid: room, id: "test-original", fromMe: own,
     ...(own ? {} : { participant: "2222@s.whatsapp.net", participantAlt: peer }) }
@@ -144,13 +147,22 @@ for (const own of [false, true]) for (const sameId of [false, true]) test(`SDK b
   assert.equal(sends.length, 1, "re-addressing reuses the retained owned reply")
   assert.equal(edits.length, 2)
   assert.deepEqual(updates.slice(0, 4), sameId ? [] : Array.from({ length: 4 }, () => ["editedMessage"]), "buffer updates are not treated as fresh edits")
-  const correlated = { key: { ...key }, messageTimestamp: 303,
-    message: { editedMessage: { message: { conversation: "@gokai correlated must not run" } } } }
-  ev.buffer()
-  try { ev.emit("messages.upsert", { type: "notify", requestId: "fixture-request", messages: [correlated] }) }
-  finally { ev.flush() }
-  await new Promise(resolve => setImmediate(resolve))
-  assert.deepEqual(plans, ["naber", "tekrar selam ver", "tekrar selam ver"], "correlated normalized upsert is inert")
+  for (const [id, message] of [
+    [key.id, { editedMessage: { message: { conversation: "@gokai correlated must not run" } } }],
+    [key.id, codec(wrap({ protocolMessage: { type: proto.Message.ProtocolMessage.Type.MESSAGE_EDIT,
+      key, timestampMs: 303123, editedMessage: { conversation: "@gokai correlated protocol must not run" } } }))],
+    ["correlated-new", codec({ conversation: "@gokai correlated new request must not run" })]
+  ]) {
+    const correlated = { key: { ...key, id }, messageTimestamp: 303, message }
+    ev.buffer()
+    try { ev.emit("messages.upsert", { type: "notify", requestId: "fixture-request", messages: [correlated] }) }
+    finally { ev.flush() }
+    assert.deepEqual(upsertFlags.at(-1), { type: "notify", requestId: undefined }, "SDK buffer discards request correlation")
+    await new Promise(resolve => setImmediate(resolve))
+    assert.deepEqual(plans, ["naber", "tekrar selam ver", "tekrar selam ver"], "correlated upserts never become fresh instructions after SDK flag loss")
+    assert.equal(sends.length, 1)
+    assert.equal(edits.length, 2)
+  }
   ev.emit("messages.update", [{ key, update: { message: { editedMessage: { message: { conversation: "@gokai update event must not run" } } } } }])
   await new Promise(resolve => setImmediate(resolve))
   assert.deepEqual(plans, ["naber", "tekrar selam ver", "tekrar selam ver"], "correlated and standalone update events are inert")
