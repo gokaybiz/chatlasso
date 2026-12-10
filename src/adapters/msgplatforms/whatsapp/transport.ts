@@ -11,7 +11,7 @@ export function socketHistoryOptions(purpose: SocketPurpose) {
 }
 
 export interface Socket {
-  readonly ev: Pick<BaileysEventEmitter, "on" | "off">
+  readonly ev: Pick<BaileysEventEmitter, "on" | "off" | "emit">
   readonly user?: Contact
   groupFetchAllParticipating(): Promise<Record<string, { id: string; subject: string }>>
   onWhatsApp?(phone: string): ReturnType<WASocket["onWhatsApp"]>

@@ -7,6 +7,7 @@ import { join } from "node:path"
 import { createRequire } from "node:module"
 import { pathToFileURL } from "node:url"
 import { Effect } from "effect"
+import { makeInstalledBaileysUpsertProducer } from "./baileys-upsert-producer.mjs"
 import { DEFAULT_CONNECTION_CONFIG, makeEventBuffer, proto, useMultiFileAuthState } from "@whiskeysockets/baileys"
 
 const require = createRequire(import.meta.url)
@@ -29,13 +30,17 @@ const wrap = (message, depth = 1) => {
   return message
 }
 
-for (const own of [false, true]) test(`SDK buffered wrapped ${own ? "owner" : "peer"} edit newly addresses the bot once and then replaces its owned reply`, { timeout: 10000 }, async t => {
+for (const own of [false, true]) for (const sameId of [false, true]) test(`SDK buffered wrapped ${own ? "owner" : "peer"} edit ${sameId ? "coalesced on source ID" : "with a distinct ID"} newly addresses the bot once and then replaces its owned reply`, { timeout: 10000 }, async t => {
   const root = await mkdtemp(join(tmpdir(), "wa-sdk-edit-receive-"))
   const auth = await useMultiFileAuthState(join(root, "whatsapp-account-default", "auth"))
   auth.state.creds.me = me
   await auth.saveCreds()
   const stop = new AbortController(), ready = Promise.withResolvers(), sent = Promise.withResolvers(), changed = Promise.withResolvers()
-  const ev = makeEventBuffer(logger), updates = [], plans = [], sends = [], edits = [], requests = []
+  const ev = makeEventBuffer(logger), originalEmit = ev.emit, updates = [], upserts = [], plans = [], sends = [], edits = [], requests = []
+  // messages-recv.js cleanMessage(msg) then awaits chats.js upsertMessage(msg, type).
+  // Execute that installed chats.js initializer; no positive raw upsert is emitted by this fixture.
+  const sdkUpsert = makeInstalledBaileysUpsertProducer({ ev, creds: auth.state.creds, logger, processMessage })
+  ev.on("messages.upsert", batch => upserts.push(...batch.messages))
   ev.on("messages.update", rows => updates.push(...rows.map(row => Object.keys(row.update.message ?? {}))))
   const key = { remoteJid: room, id: "test-original", fromMe: own,
     ...(own ? {} : { participant: "2222@s.whatsapp.net", participantAlt: peer }) }
@@ -68,37 +73,84 @@ for (const own of [false, true]) test(`SDK buffered wrapped ${own ? "owner" : "p
   await ready.promise
   assert.deepEqual(plans, [], "the original plain test is not a request")
   const publish = async (id, text, editedAt, type = "notify") => {
-    const raw = { key: { ...key, id }, messageTimestamp: 300,
+    const raw = { key: { ...key, id: sameId ? key.id : id }, messageTimestamp: 300,
       message: codec(wrap({ protocolMessage: { type: proto.Message.ProtocolMessage.Type.MESSAGE_EDIT,
         key, timestampMs: editedAt, editedMessage: { conversation: text } } })) }
     ev.buffer()
     try {
-      ev.emit("messages.upsert", { type, messages: [raw] })
-      await processMessage(raw, { ev, creds: auth.state.creds, logger })
+      await sdkUpsert(raw, type)
     } finally { ev.flush() }
   }
-  await publish("native-edit-1", "@gokai naber", 300001)
+  const editTimes = sameId ? [301123, 301234, 301456, 301567] : [300001, 300002, 300004, 300005]
+  const hostileCoalesce = async text => {
+    const attackerKey = { remoteJid: room, id: `foreign-${upserts.length}`, fromMe: false,
+      participant: "3333@s.whatsapp.net", participantAlt: "3333@lid" }
+    const attacker = { key: attackerKey, messageTimestamp: 301,
+      message: codec({ protocolMessage: { type: proto.Message.ProtocolMessage.Type.MESSAGE_EDIT,
+        key, timestampMs: 301222, editedMessage: { conversation: text } } }) }
+    ev.buffer()
+    try {
+      ev.emit("messages.upsert", { type: "notify", messages: [original, attacker] })
+      await processMessage(attacker, { ev, creds: auth.state.creds, logger })
+    } finally { ev.flush() }
+    const absorbed = upserts.find(raw => raw.key.id === key.id && raw.message?.editedMessage?.message?.conversation === text)
+    assert.equal(absorbed?.message.editedMessage.message.conversation, text,
+      "SDK buffer reproduces participant-blind update absorption")
+    await new Promise(resolve => setImmediate(resolve))
+  }
+  if (sameId && !own) {
+    await hostileCoalesce("@gokai ATTACKER MUST NOT ROUTE BEFORE")
+    assert.deepEqual(plans, [], "the unauthenticated absorbed text never triggers semantic work")
+    assert.equal(sends.length, 0)
+    assert.equal(edits.length, 0)
+  }
+  await publish("native-edit-1", "@gokai naber", editTimes[0])
+  if (sameId) {
+    const coalesced = upserts.find(raw => raw.key.id === key.id && raw.message?.editedMessage?.message?.conversation === "@gokai naber")
+    assert.ok(coalesced, "installed SDK emitted the normalized same-ID upsert")
+    assert.equal(coalesced.messageTimestamp, 301)
+    assert.deepEqual(Object.keys(coalesced.message), ["editedMessage"])
+    assert.deepEqual(coalesced.message.editedMessage.message.conversation, "@gokai naber")
+    await new Promise(resolve => setImmediate(resolve))
+    assert.deepEqual(plans, ["naber"], "the SDK's same-ID normalized carrier is a live addressed revision")
+    if (!own) {
+      await hostileCoalesce("@gokai ATTACKER MUST NOT ROUTE AFTER")
+      assert.deepEqual(plans, ["naber"], "a later hostile coalesced body cannot replace the authenticated raw revision")
+      assert.equal(sends.length, 1)
+      assert.equal(edits.length, 0)
+    }
+  }
   await sent.promise
   await new Promise(resolve => setImmediate(resolve))
-  await publish("native-edit-2", "@gokai tekrar selam ver", 300002)
+  await publish("native-edit-2", "@gokai tekrar selam ver", editTimes[1])
   await changed.promise
   await new Promise(resolve => setImmediate(resolve))
-  await publish("duplicate-edit", "@gokai tekrar selam ver", 300002)
-  await publish("historical-edit", "@gokai historical must not run", 300003, "append")
+  await publish("duplicate-edit", "@gokai tekrar selam ver", editTimes[1])
+  await publish("historical-edit", "@gokai historical must not run", sameId ? 301345 : 300003, "append")
   await new Promise(resolve => setImmediate(resolve))
   assert.deepEqual(plans, ["naber", "tekrar selam ver"])
   assert.equal(sends.length, 1)
   assert.equal(edits.length, 1)
-  await publish("removed-addressing", "tekrar selam ver", 300004)
+  await publish("removed-addressing", "tekrar selam ver", editTimes[2])
   await new Promise(resolve => setTimeout(resolve, 20))
   assert.deepEqual(plans, ["naber", "tekrar selam ver"], "removing the mention triggers no new semantic work")
   assert.equal(edits.length, 1, "the already delivered reply remains unchanged")
-  await publish("restored-addressing", "@gokai tekrar selam ver", 300005)
+  await publish("restored-addressing", "@gokai tekrar selam ver", editTimes[3])
   for (let i = 0; i < 50 && edits.length < 2; i++) await new Promise(resolve => setTimeout(resolve, 10))
   assert.deepEqual(plans, ["naber", "tekrar selam ver", "tekrar selam ver"])
   assert.equal(sends.length, 1, "re-addressing reuses the retained owned reply")
   assert.equal(edits.length, 2)
-  assert.deepEqual(updates.slice(0, 4), Array.from({ length: 4 }, () => ["editedMessage"]), "SDK normalized updates; none caused duplicate work")
+  assert.deepEqual(updates.slice(0, 4), sameId ? [] : Array.from({ length: 4 }, () => ["editedMessage"]), "buffer updates are not treated as fresh edits")
+  const correlated = { key: { ...key }, messageTimestamp: 303,
+    message: { editedMessage: { message: { conversation: "@gokai correlated must not run" } } } }
+  ev.buffer()
+  try { ev.emit("messages.upsert", { type: "notify", requestId: "fixture-request", messages: [correlated] }) }
+  finally { ev.flush() }
+  await new Promise(resolve => setImmediate(resolve))
+  assert.deepEqual(plans, ["naber", "tekrar selam ver", "tekrar selam ver"], "correlated normalized upsert is inert")
+  ev.emit("messages.update", [{ key, update: { message: { editedMessage: { message: { conversation: "@gokai update event must not run" } } } } }])
+  await new Promise(resolve => setImmediate(resolve))
+  assert.deepEqual(plans, ["naber", "tekrar selam ver", "tekrar selam ver"], "correlated and standalone update events are inert")
   assert.equal(sends[0].chat, room)
   assert.equal(sends[0].content.text, "🤖 İyiyim, sen nasılsın?")
   assert.equal(sends[0].options.quoted.key.id, key.id)
@@ -107,9 +159,13 @@ for (const own of [false, true]) test(`SDK buffered wrapped ${own ? "owner" : "p
   assert.equal(outgoing.editedMessage.extendedTextMessage.text, "🤖 Yeniden selam!")
   const revised = requests.filter(message => message.revision)
   assert.deepEqual(revised.map(message => [message.id, message.timestamp, message.revision.editedAt]), [
-    [key.id, 300000, 300001], [key.id, 300000, 300002], [key.id, 300000, 300004], [key.id, 300000, 300005]
+    [key.id, 300000, editTimes[0]], [key.id, 300000, editTimes[1]],
+    [key.id, 300000, editTimes[2]], [key.id, 300000, editTimes[3]]
   ])
   assert.equal(revised[0].sequence, revised[1].sequence)
+  stop.abort()
+  await settled
+  assert.equal(ev.emit, originalEmit, "session teardown restores the original SDK emitter method")
 })
 
 test("wrapped edit metadata rejects excessive depth, ambiguity, unknown actors and stale sources before replacement body access", async t => {

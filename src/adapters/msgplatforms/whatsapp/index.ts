@@ -1,6 +1,6 @@
 import { Effect } from "effect"
 import { createHash } from "node:crypto"
-import { DisconnectReason, useMultiFileAuthState, type BaileysEventMap, type WAMessage } from "@whiskeysockets/baileys"
+import { DisconnectReason, useMultiFileAuthState, type BaileysEventEmitter, type BaileysEventMap, type WAMessage } from "@whiskeysockets/baileys"
 import qrcode from "qrcode-terminal"
 import { prepareWhatsAppProfile } from "./profile.js"
 import { setTimeout as delay } from "node:timers/promises"
@@ -302,6 +302,19 @@ export function makeWhatsAppDriver(options: WhatsAppOptions = {}, overrides: Par
             }
           }
         }
+        const originalEmit = socket.ev.emit
+        const interceptEmit = mode === "start" ? function<T extends keyof BaileysEventMap>(
+          this: BaileysEventEmitter, event: T, arg: BaileysEventMap[T]
+        ) {
+          if (event === "messages.upsert") {
+            const upsert = arg as BaileysEventMap["messages.upsert"]
+            if (upsert.type === "notify" && upsert.requestId === undefined) {
+              try { ingest(upsert.messages, false) } catch { /* Always preserve native SDK forwarding. */ }
+            }
+          }
+          return originalEmit.call(this, event, arg)
+        } : undefined
+        if (interceptEmit) socket.ev.emit = interceptEmit
         socket.ev.on("creds.update", credsUpdated)
         socket.ev.on("connection.update", update)
         if (mode === "start") socket.ev.on("messages.upsert", upsert)
@@ -313,6 +326,7 @@ export function makeWhatsAppDriver(options: WhatsAppOptions = {}, overrides: Par
           active = undefined
           liveEdits.clear()
           signal.removeEventListener("abort", abort)
+          if (interceptEmit && socket.ev.emit === interceptEmit) socket.ev.emit = originalEmit
           socket.ev.off("creds.update", credsUpdated)
           socket.ev.off("connection.update", update)
           socket.ev.off("messages.upsert", upsert)
