@@ -53,9 +53,12 @@ for (const own of [false, true]) for (const sameId of [false, true]) test(`SDK b
     editMessage: async (chat, message, options) => { edits.push({ chat, message, options }); changed.resolve() } }
   const account = "whatsapp:" + createHash("sha256").update("namespace\0" + me.lid).digest("hex")
   const driver = makeWhatsAppDriver({ stateDir: root }, { connect: () => {
-    setImmediate(() => {
-      ev.emit("connection.update", { connection: "open" })
-      ev.emit("messages.upsert", { type: "notify", messages: [original, marker] })
+    setImmediate(async () => {
+      try {
+        ev.emit("connection.update", { connection: "open" })
+        await sdkUpsert(original, "notify")
+        await sdkUpsert(marker, "notify")
+      } catch (error) { ready.reject(error) }
     })
     return socket
   } }, { account, chats: [{ kind: "group", id: room }] })
