@@ -44,11 +44,11 @@ test("metadata-only cache has a fixed insertion-based expiry and bounded inserti
   assert.equal(edits.remember(first, "711", 1), true)
   assert.equal(edits.sources.size, 1)
   let newest
-  for (let id = 2; id <= 20_001; id++) {
+  for (let id = 2; id <= 4_097; id++) {
     newest = source(id)
     assert.equal(edits.remember(newest, "711", id), true)
   }
-  assert.equal(edits.sources.size, 20_000)
+  assert.equal(edits.sources.size, 4_096)
   assert.equal(edits.sources.has(edits.key(first.chatId, first.id)), false)
   assert.equal(edits.isCurrent(first), false)
   const metadata = [...edits.sources.values()]
@@ -56,7 +56,9 @@ test("metadata-only cache has a fixed insertion-based expiry and bounded inserti
   assert.equal(JSON.stringify(metadata).includes("body-"), false)
   now = 59 * 60_000 + 1
   assert.equal(edits.isCurrent(newest), false)
-  assert.equal(edits.edit({ ...update, message: { ...update.message, id: 20_001 } }, "711", () => {
+  assert.equal(edits.edit({ ...update, message: { ...update.message, id: 4_097 } }, "711", () => {
     assert.fail("expired cached source must not open the edit body")
   }), undefined)
+  edits.close()
+  assert.equal(edits.sources.size, 0, "teardown releases cached source metadata")
 })

@@ -105,9 +105,15 @@ for (const direct of [false, true]) for (const firstEdited of [false, true]) tes
   await f.push(50, firstEdited ? (direct ? "pending request" : "ordinary source") : "Gokai four")
   if (firstEdited) { if (direct) await pending.promise; await f.push(50, "Gokai four", { edited: true, pts: 11 }) }
   await initial.promise
-  await f.push(50, "five", { edited: true, pts: 12 })
+  await f.push(50, direct ? "five" : "Gokai five", { edited: true, pts: 12 })
   release.resolve(); await completions[0].promise
-  await f.push(50, "six", { edited: true, pts: 13 }); await completions[1].promise
+  if (!direct) {
+    await f.push(50, "six", { edited: true, pts: 13 })
+    await new Promise(resolve => setImmediate(resolve))
+    assert.deepEqual(plans, ["four", "five"], "removing addressing starts no new plan")
+    assert.equal(f.edits.length, 1, "removing addressing leaves the delivered reply unchanged")
+  }
+  await f.push(50, direct ? "six" : "Gokai six", { edited: true, pts: 14 }); await completions[1].promise
   assert.equal(f.sends.length, 1)
   assert.deepEqual(f.edits.map(request => request.id), [f.sends[0].id, f.sends[0].id])
   assert.deepEqual(f.edits.map(request => request.message), ["🤖 Five.", "🤖 Six."])

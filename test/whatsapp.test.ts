@@ -127,7 +127,7 @@ test("live edit originals keep fixed expiry and only new insertions evict at the
   const rawEdit: WAMessage = { key: { remoteJid: room, participant: "2222@lid", id: "expired-edit", fromMe: false }, messageTimestamp: 300, message: { protocolMessage: pm } }
   assert.equal(edits.edit(rawEdit, me, {} as HistoryStore), undefined)
   assert.equal(bodyReads, 0, "duplicates do not extend the fixed source expiry")
-  for (let i = 0; i < 19_999; i++) {
+  for (let i = 0; i < 4_095; i++) {
     const message = { ...source, id: `cache-${i}` }
     edits.remember(message, "2222@lid", { ...nativeKey, id: message.id })
   }
@@ -137,6 +137,7 @@ test("live edit originals keep fixed expiry and only new insertions evict at the
   edits.remember(newest, "2222@lid", { ...nativeKey, id: newest.id })
   assert.equal(edits.hasOriginal(room, "fixed-expiry"), false, "only a genuinely new insertion crosses the bounded capacity")
   edits.clear()
+  assert.equal(edits.hasOriginal(room, newest.id), false, "connection teardown releases cached source metadata")
   assert.equal(edits.isCurrent(source), false, "connection teardown revokes retained issued proofs too")
 })
 

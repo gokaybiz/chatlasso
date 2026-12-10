@@ -2,7 +2,7 @@ import type { ChatMessage } from "../../../core/message.js"
 import type { RawUpdate } from "./native.js"
 import { directThreadOf, groupId, threadOf, userPeerId } from "./messages.js"
 
-const MAX_SOURCES = 20_000, RETENTION_MS = 30 * 60_000
+const MAX_SOURCES = 4_096, RETENTION_MS = 30 * 60_000
 interface Version { readonly expires: number; latestPts: number; latestEditDate: number; replyStarted: boolean }
 type SourceMetadata = Omit<ChatMessage, "text" | "textWithoutSelfMention" | "mentionsSelf">
 interface Source { readonly metadata: SourceMetadata; readonly author: string; readonly pts: number; readonly version: Version }

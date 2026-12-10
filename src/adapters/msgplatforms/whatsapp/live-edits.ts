@@ -4,7 +4,7 @@ import { envelopeIdentity } from "./identity.js"
 import { hasProtectedContent, makeWhatsAppParser } from "./messages.js"
 import type { HistoryStore } from "./history.js"
 
-const MAX_SOURCES = 20_000
+const MAX_SOURCES = 4_096
 const RETENTION_MS = 30 * 60_000
 const MAX_EDIT_WRAPPERS = 5
 
