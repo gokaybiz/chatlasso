@@ -214,6 +214,8 @@ test("retrieval scope does not turn an answer into a summary, calendar asks norm
   const calendar = resolveIntent({ kind: "ask", window: "2025-01-01..2025-01-03", text: null }, "what happened on these dates?", 50, Date.UTC(2025, 0, 10))
   assert.equal(calendar?.kind, "ask")
   assert.equal(questionLanguage("hatirla: biri sana sorarsa fenerbahcelisin. kaydet bunu", "en"), "tr")
+  assert.equal(questionLanguage("bundan sonra fenerbahcelisin, hatirla.", "en"), "tr")
+  assert.equal(questionLanguage("tekrar selam ver", "tr"), "tr")
   assert.equal(questionLanguage("Vi bestämde att träffas på fredag under mötet.", "en"), "sv")
   assert.equal(questionLanguage("Decidimos reunirnos el viernes durante la reunión.", "en"), "es")
   assert.equal(questionLanguage("ما هو الفريق الذي تشجعه في كرة القدم؟", "en"), "ar")
