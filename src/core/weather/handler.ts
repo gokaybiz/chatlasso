@@ -4,7 +4,7 @@ import type { SummaryProvider } from "../ports/capabilities.js"
 import type { WeatherData, WeatherService, WeatherPlace } from "../ports/weather.js"
 import type { ReplyTarget, WeatherContext } from "../conversation/ask-replies.js"
 import { mentionText } from "../i18n/catalog.js"
-import { resolveWeatherPlan, resolveWeatherRequest, type WeatherPlan } from "./plan.js"
+import { foldWeatherLexeme, resolveWeatherPlan, resolveWeatherRequest, weatherPlaceStem, type WeatherPlan } from "./plan.js"
 import { formatWeatherFooter } from "./format.js"
 import { decodeWeatherAnswer, decodeWeatherAnswerPacket, weatherAnswerPacket } from "./answer.js"
 
@@ -70,7 +70,7 @@ export function makeWeatherHandler({ provider, weather, botName, generate, send,
       .pipe(Effect.catch(() => Effect.succeed(null))))
     if (Option.isNone(raw) || !current()) return
     if (!raw.value) { yield* send(message, ui.weatherFailed); return }
-    const proposedPlan = resolveWeatherPlan(raw.value, utterance, priorInput ?? undefined)
+    const proposedPlan = resolveWeatherPlan(raw.value, utterance, priorInput ?? undefined, language)
     if (!proposedPlan) { yield* send(message, ui.weatherClarify, prior); return }
     if (proposedPlan.kind === "ordinary") return yield* ordinary(message, utterance, language, undefined, current)
     let plan = proposedPlan
@@ -120,25 +120,38 @@ export function makeWeatherHandler({ provider, weather, botName, generate, send,
         { ...origin, query: prior.query, countryCode: prior.countryCode }, current)
       return
     }
-    const candidates = yield* generate(message, weather.search(plan.place ?? prior!.query, countryCode, language)
+    const requestedPlace = plan.place ?? prior!.query
+    let selectedQuery = requestedPlace
+    let candidates = yield* generate(message, weather.search(selectedQuery, countryCode, language)
       .pipe(Effect.mapError(() => new Error("weather")), Effect.catch(() => Effect.succeed(null))))
     if (Option.isNone(candidates) || !current()) return
     if (!candidates.value) { yield* send(message, ui.weatherFailed); return }
-    const found = candidates.value
-    const requestedPlace = plan.place ?? prior!.query
-    const exact = found.filter(p => p.name.normalize("NFKD").toLocaleLowerCase() === requestedPlace.normalize("NFKD").toLocaleLowerCase())
+    let found = candidates.value
+    let exact = found.filter(p => foldWeatherLexeme(p.name) === foldWeatherLexeme(requestedPlace))
+    if (!exact.length) {
+      const stem = weatherPlaceStem(utterance, requestedPlace, language)
+      if (stem && foldWeatherLexeme(stem) !== foldWeatherLexeme(requestedPlace)) {
+        candidates = yield* generate(message, weather.search(stem, countryCode, language)
+          .pipe(Effect.mapError(() => new Error("weather")), Effect.catch(() => Effect.succeed(null))))
+        if (Option.isNone(candidates) || !current()) return
+        if (!candidates.value) { yield* send(message, ui.weatherFailed); return }
+        selectedQuery = stem
+        found = candidates.value
+        exact = found.filter(p => foldWeatherLexeme(p.name) === foldWeatherLexeme(stem))
+      }
+    }
     const cities = exact.filter(p => p.kind === "populated")
     const country = exact.find(p => p.kind === "country")
     if (country) { yield* send(message, ui.weatherCityCountry(country.name), { ...origin, query: country.name, candidates: [], countryCode: country.countryCode }); return }
     if (cities.length > 1) {
       const choices = cities.slice(0, 5)
       yield* send(message, ui.weatherChoices(choices.map(p => `${p.name}${p.admin1 ? `, ${p.admin1}` : ""}, ${p.country}`)),
-        { ...origin, query: requestedPlace, candidates: choices, countryCode })
+        { ...origin, query: selectedQuery, candidates: choices, countryCode })
       return
     }
     const place = cities[0]
-    if (!place) { yield* send(message, ui.weatherCity, { ...origin, query: requestedPlace, candidates: [], countryCode }); return }
-    yield* forecastAndAnswer(message, utterance, language, goal, plan, place, origin, current)
+    if (!place) { yield* send(message, ui.weatherCity, { ...origin, query: selectedQuery, candidates: [], countryCode }); return }
+    yield* forecastAndAnswer(message, utterance, language, goal, plan, place, { ...origin, query: selectedQuery }, current)
   })
 
   return handleWeather

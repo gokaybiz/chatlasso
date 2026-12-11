@@ -3,11 +3,39 @@ import { test } from "node:test"
 import assert from "node:assert/strict"
 import { Effect } from "effect"
 import { type ChatMessage } from "../src/core/bot.js"
-import { makeModelProvider, type ModelRequest } from "../src/core/model.js"
+import { makeModelProvider, type GenerateIntentText, type ModelRequest } from "../src/core/model.js"
 
 const fx = intentFixture()
 
 const summary = { participants: [], events: [], discussions: [] }
+test("source-free intent policy keeps clear prior-statement explanations conversational without forcing operations to chat", async () => {
+  const requests: ModelRequest<"planIntent" | "pickMemories">[] = []
+  const generateIntentText: GenerateIntentText = request => {
+    requests.push(request)
+    return Effect.succeed(JSON.stringify({ kind: "chat", window: null, text: null, needle: null }))
+  }
+  const provider = makeModelProvider(() => Effect.die("unexpected"), { generateIntentText })
+  assert.deepEqual(await Effect.runPromise(provider.planIntent!("Niye")),
+    { kind: "chat", window: null, text: null, needle: null })
+  const instructions = requests[0]!.instructions
+  assert.match(instructions, /clear conversational requests to explain the meaning, reason, or source of a prior assistant statement/)
+  assert.match(instructions, /answerer receives bounded confirmed conversation context/)
+  assert.match(instructions, /readLink only for a request to read one supplied URL/)
+  assert.match(instructions, /summary for an explicit recap/)
+  assert.doesNotMatch(instructions, /Niye|\\bwhy\\b/iu)
+})
+
+test("general-answer policy does not invent a runtime failure to explain uncertainty", async () => {
+  const requests: ModelRequest<"answerGeneral">[] = []
+  const provider = makeModelProvider(() => Effect.die("unexpected"), {
+    generateGeneralText: request => { requests.push(request); return Effect.succeed(JSON.stringify({ status: "answered", answer: "I could not verify that here." })) }
+  })
+  await Effect.runPromise(provider.answerGeneral!("Why did you say you were unsure?", { language: "en" }))
+  assert.match(requests[0]!.instructions, /distinguish lack of verified evidence there from actual runtime capabilities/)
+  assert.match(requests[0]!.instructions, /do not invent tool, network, outage, or failure causes/)
+  assert.match(requests[0]!.instructions, /not proof of missing application capabilities/)
+})
+
 test("one neutral text hook serves all operations with separated inputs and strict structured validation", async () => {
   const requests: ModelRequest[] = []
   const provider = makeModelProvider(request => {

@@ -201,8 +201,8 @@ export const runBot = Effect.fn("ChatLasso.run")(function*(driver: ChatDriver, p
   })
 
   // Both ordinary addressing and a new task attached to a scope prompt use the same dispatcher.
-  const handleAddressed: (message: ChatMessage, utterance: string, language: string, parent: Exclude<ReplyTarget, { readonly kind: "summary-scope" | "conversation" | "weather" }> | undefined, current: () => boolean) => Effect.Effect<void, Error> = Effect.fnUntraced(function*(message: ChatMessage, utterance: string, language: string,
-    parent: Exclude<ReplyTarget, { readonly kind: "summary-scope" | "conversation" | "weather" }> | undefined, current: () => boolean): Effect.fn.Return<void, Error> {
+  const handleAddressed: (message: ChatMessage, utterance: string, language: string, parent: Exclude<ReplyTarget, { readonly kind: "summary-scope" | "conversation" | "weather" }> | undefined, current: () => boolean, contextParent?: ReplyTarget) => Effect.Effect<void, Error> = Effect.fnUntraced(function*(message: ChatMessage, utterance: string, language: string,
+    parent: Exclude<ReplyTarget, { readonly kind: "summary-scope" | "conversation" | "weather" }> | undefined, current: () => boolean, contextParent?: ReplyTarget): Effect.fn.Return<void, Error> {
     const planned = yield* revisions.generate(message, addressedAction({ planner: provider, memory: options.memory, identity: driver.memoryIdentity && (r => driver.memoryIdentity!(r)) },
       message, utterance, { language, botName }, max, maxChars, current).pipe(
       Effect.catch(() => Effect.succeed({ kind: "reply" as const, text: mentionText(language).failed }))))
@@ -217,14 +217,24 @@ export const runBot = Effect.fn("ChatLasso.run")(function*(driver: ChatDriver, p
     }
     if (action.kind === "summary-needs-input" || action.kind === "summary") return yield* summaryStep(message, message, language, action)
     // Recheck after classification: an expired quote must not swallow an independently addressed request.
-    const target = parent && parentConfirmed(parent, message) ? parent : undefined
+    const confirmedTarget = parent && parentConfirmed(parent, message) ? parent : undefined
+    const confirmedContextParent = contextParent && parentConfirmed(contextParent, message) ? contextParent : undefined
+    const target = confirmedTarget
     if (target) revisions.authorizeParent(message, target)
+    const conversationalParent = confirmedContextParent ?? confirmedTarget
+    const ambientParent = conversationalParent?.kind === "conversation" || conversationalParent?.kind === "standalone"
+      ? () => current() && parentConfirmed(conversationalParent, message) ? replies.ownedParent(conversationalParent, message) : undefined
+      : undefined
+    if (action.kind === "clarify") {
+      if (!ambientParent) return yield* sendReply(message, mentionText(language).clarify)
+      return yield* handleTask({ message, task: { kind: "general", question: utterance }, ambientParent })
+    }
     if (action.kind === "chat") {
       if (message.isDirect && !message.revision && driver.recordDirectOriginal) yield* driver.recordDirectOriginal(message)
       if (target?.kind === "grounded" && provider.planFollowUp && provider.verifyFollowUp) {
         return yield* handleTask({ message, task: { kind: "ask", question: utterance, window: target.window }, followup: target, inheritWindow: true, dialogueOnly: true })
       }
-      return yield* handleTask({ message, task: { kind: "general", question: utterance }, followup: target?.kind === "standalone" ? target : undefined })
+      return yield* handleTask({ message, task: { kind: "general", question: utterance }, followup: target?.kind === "standalone" ? target : undefined, ambientParent })
     }
     const inherit = !action.explicitWindow && target?.kind === "grounded" ? target : undefined
     return yield* handleTask({ message, task: { kind: "ask", window: inherit?.window ?? action.window, question: utterance }, followup: target, inheritWindow: !!inherit })
@@ -258,7 +268,7 @@ export const runBot = Effect.fn("ChatLasso.run")(function*(driver: ChatDriver, p
       if (!prior || !parentConfirmed(prior, message)) return
       revisions.authorizeParent(message, prior)
       if (prior.kind === "weather") return yield* handleWeather(message, utterance, prior.language, prior, current)
-      if (prior.kind === "conversation") return yield* handleAddressed(message, utterance, questionLanguage(utterance, defaultLanguage), undefined, current)
+      if (prior.kind === "conversation") return yield* handleAddressed(message, utterance, questionLanguage(utterance, defaultLanguage), undefined, current, prior)
       if (prior.kind === "standalone") return yield* handleAddressed(message, utterance, prior.language, prior, current)
       const inheritedSubject = prior.quoted?.subject
       return yield* handleTask({ message, followup: prior, inheritWindow: true,
@@ -277,7 +287,8 @@ export const runBot = Effect.fn("ChatLasso.run")(function*(driver: ChatDriver, p
       if ((yield* handleQuoted(message, utterance, language, current)) || !current()) return
     }
     return yield* handleAddressed(message, utterance, language,
-      confirmedParent && confirmedParent.kind !== "conversation" && confirmedParent.kind !== "weather" ? confirmedParent : undefined, current)
+      confirmedParent && confirmedParent.kind !== "weather" && confirmedParent.kind !== "conversation" ? confirmedParent : undefined,
+      current, confirmedParent)
   })
   const workers = yield* jobs.runWorkers(queued => handle(queued).pipe(
     Effect.catchCause(cause => Cause.hasInterrupts(cause) ? Effect.interrupt : Effect.logWarning("Could not deliver a chat reply")),

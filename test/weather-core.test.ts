@@ -1,9 +1,11 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
-import { Effect } from "effect"
+import { Effect, Option } from "effect"
 import { runBot, type ChatDriver, type ChatMessage, type SummaryProvider } from "../src/core/bot.js"
+import { questionLanguage } from "../src/core/i18n/language.js"
 import { resolveIntent } from "../src/core/interaction/intent.js"
-import { resolveLocalWeatherDate, resolveWeatherPlan, resolveWeatherRequest, weatherQuery } from "../src/core/weather/plan.js"
+import { resolveLocalWeatherDate, resolveWeatherPlan, resolveWeatherRequest, weatherQuery, weatherPlaceStem } from "../src/core/weather/plan.js"
+import { makeWeatherHandler } from "../src/core/weather/handler.js"
 import { formatWeatherFooter } from "../src/core/weather/format.js"
 import { weatherAnswerPacket, type WeatherAnswerPacket } from "../src/core/weather/answer.js"
 import { WeatherError, type WeatherData, type WeatherPlace, type WeatherService } from "../src/core/ports/weather.js"
@@ -15,6 +17,12 @@ const data: WeatherData = { place, mode:"current", units:"metric", timezone:plac
 const intent = { kind:"weather", window:null, text:null, needle:null } as const
 const plan = { kind:"weather", place:"Stockholm", countryCode:"SE", mode:"current", units:"metric", hours:null, days:null, metrics:["temperature","condition","precipitation"], date:null } as const
 const unused = () => Effect.die("unexpected")
+
+test("inflected query stems remove only the grammatical apostrophe and never enable another language", () => {
+  assert.equal(weatherPlaceStem("Huddinge\u0027de hava nasil?", "Huddinge\u0027de", "tr"), "Huddinge")
+  assert.equal(weatherPlaceStem("Huddinge\u2019de hava nasil?", "Huddinge\u2019de", "tr"), "Huddinge")
+  assert.equal(weatherPlaceStem("weather Huddingede", "Huddingede", "en"), undefined)
+})
 
 test("weather intent is a closed semantic operation; measurements, scope and extra fields are rejected", () => {
   assert.deepEqual(resolveIntent(intent, "weather in Stockholm", 100, now), { kind:"weather" })
@@ -44,15 +52,41 @@ test("weather periods have one canonical API and answer request, including daily
   assert.equal(span.request.date, "2025-04-02")
 })
 
+test("Turkish unaccented dates and explicit locative place spellings retain source provenance", () => {
+  const turkish = { ...plan, place: "Huddinge", mode: "daily", date: "yarın" }
+  const source = "hava nasil olacak yarin Huddingede"
+  const accepted = resolveWeatherPlan(turkish, source, undefined, "tr")
+  assert.equal(accepted?.place, "Huddinge")
+  assert.equal(accepted?.date, "yarın")
+  assert.equal(source, "hava nasil olacak yarin Huddingede")
+  assert.equal(resolveWeatherPlan({ ...turkish, date: "yarin" }, source, undefined, "tr")?.date, "yarın")
+  assert.deepEqual(resolveLocalWeatherDate("yarin", "Europe/Stockholm", "2025-03-29T23:30:00.000Z"), { date: "2025-03-31", offset: 1 })
+  assert.ok(resolveWeatherPlan({ ...turkish, place: "Huddinge", date: null }, "hava Huddinge'de", undefined, "tr"))
+  assert.ok(resolveWeatherPlan({ ...turkish, place: "Ankara", date: null }, "hava Ankarada", undefined, "tr"))
+  assert.equal(resolveWeatherPlan({ ...turkish, place: "Rome", date: null }, "hava Romeoda", undefined, "tr"), undefined)
+  assert.equal(resolveWeatherPlan({ ...turkish, place: "Huddinge", date: null }, "hava Huddingex", undefined, "tr"), undefined)
+  assert.equal(resolveWeatherPlan({ ...turkish, place: "Huddinge", date: null }, "hava Stockholmen", undefined, "tr"), undefined)
+  assert.equal(resolveWeatherPlan({ ...turkish, place: "Huddinge", date: null }, "weather Huddingede", undefined, "en"), undefined)
+})
+
 test("date proposals require complete date tokens and preserve valid day forms", () => {
   const dated = { ...plan, mode: "daily", date: "--04-01" }
   assert.equal(resolveWeatherPlan(dated, "weather in Stockholm on April 15"), undefined)
   assert.equal(resolveWeatherPlan(dated, "weather in Stockholm on April 21"), undefined)
   assert.equal(resolveWeatherPlan(dated, "weather in Stockholm on April 1st")?.date, "--04-01")
   assert.equal(resolveWeatherPlan(dated, "weather in Stockholm on April 01")?.date, "--04-01")
+  assert.equal(resolveWeatherPlan({ ...dated, date: "--04-01" }, "hava Stockholmde 15 april"), undefined)
+  assert.equal(resolveWeatherPlan({ ...dated, date: "--04-01" }, "hava Stockholm 1 nisan")?.date, "--04-01")
+  assert.equal(resolveWeatherPlan({ ...plan, mode: "daily", date: "mandag" }, "vädret Stockholm på mandag")?.date, "måndag")
   assert.equal(resolveWeatherPlan({ ...dated, date: "--04-15" }, "weather in Stockholm on April 15")?.date, "--04-15")
   assert.equal(resolveWeatherPlan({ ...dated, date: "--05-15" }, "Stockholm 15 Mayıs hava durumu")?.date, "--05-15")
   assert.equal(resolveWeatherPlan({ ...dated, date: "--05-15" }, "vädret i Stockholm den 15 maj")?.date, "--05-15")
+  assert.equal(resolveWeatherPlan({ ...dated, date: "next:mandag" }, "vädret Stockholm nästa mandag")?.date, "next:måndag")
+  assert.equal(resolveWeatherPlan({ ...dated, date: "next:mandag" }, "weather Stockholm nasta mandag")?.date, "next:måndag")
+  assert.equal(resolveWeatherPlan({ ...dated, date: "next:lunes" }, "tiempo en Stockholm próximo lunes")?.date, "next:lunes")
+  assert.equal(resolveWeatherPlan({ ...dated, date: "next:lunes" }, "tiempo en Stockholm proximo lunes")?.date, "next:lunes")
+  assert.equal(resolveWeatherPlan({ ...dated, date: "--02-10" }, "hava Stockholm 10 Şubat")?.date, "--02-10")
+  assert.equal(resolveWeatherPlan({ ...dated, date: "--12-10" }, "hava Stockholm 10 Aralık")?.date, "--12-10")
   assert.equal(resolveWeatherPlan({ ...dated, date: "2025-04-15" }, "weather in Stockholm on 2025-04-150"), undefined)
   const long = `weather in Stockholm ${"x".repeat(1260)}`
   assert.ok(resolveWeatherPlan(plan, long))
@@ -205,6 +239,71 @@ test("a country-level match asks for a city instead of selecting country centroi
   const weather:WeatherService={search:query=>Effect.sync(()=>{queried=query;return[country,village]}),forecast:()=>Effect.sync(()=>{forecasts++;return data})}
   await Effect.runPromise(runBot(driver,provider,{botName:"Gokai",weather}))
   assert.equal(queried,"Sweden"); assert.equal(forecasts,0); assert.match(sent[0]!,/Which city in Sweden/)
+})
+
+test("one provenance-checked Turkish place stem is a bounded geocoder retry without stripping exact names", { timeout: 5000 }, async () => {
+  const searches: string[] = [], forecasts: string[] = [], sent: string[] = []
+  const utterance = "hava nasil olacak yarin Huddingede"
+  assert.equal(questionLanguage(utterance, "en"), "tr")
+  const event = row("inflected", `@Gokai ${utterance}`)
+  const driver: ChatDriver = { run: emit => Effect.sync(() => emit(event)), history: unused,
+    reply: (_request, text) => Effect.sync(() => { sent.push(text) }) }
+  const provider: SummaryProvider = { summarize: unused, planIntent: () => Effect.succeed(intent),
+    planWeather: () => Effect.succeed({ ...plan, place: "Huddingede", countryCode: "SE", date: null }),
+    answerWeather: input => Effect.succeed({ answer: `Forecast for ${input.data.place.name}` }), verifyWeatherAnswer: () => Effect.succeed(true) }
+  const huddinge = { ...place, id: "huddinge", name: "Huddinge", country: "Sweden", countryCode: "SE" }
+  const weather: WeatherService = {
+    search: query => Effect.sync(() => { searches.push(query); return query === "Huddingede" ? [] : [huddinge] }),
+    forecast: chosen => Effect.sync(() => { forecasts.push(chosen.name); return { ...data, place: chosen } })
+  }
+  await Effect.runPromise(runBot(driver, provider, { botName: "Gokai", weather }), { signal: AbortSignal.timeout(4000) })
+  assert.deepEqual(searches, ["Huddingede", "Huddinge"])
+  assert.deepEqual(forecasts, ["Huddinge"])
+  assert.match(sent[0]!, /Forecast for Huddinge/)
+
+  const exactSearches: string[] = []
+  const exactPlace = { ...huddinge, id: "nigde", name: "Niğde", country: "Turkey", countryCode: "TR" }
+  const exactDriver: ChatDriver = { run: emit => Effect.sync(() => emit(row("exact", "@Gokai hava Niğde"))), history: unused,
+    reply: () => Effect.void }
+  const exactProvider: SummaryProvider = { ...provider, planWeather: () => Effect.succeed({ ...plan, place: "Niğde", countryCode: "TR" }) }
+  const exactWeather: WeatherService = { search: query => Effect.sync(() => { exactSearches.push(query); return [exactPlace] }),
+    forecast: chosen => Effect.succeed({ ...data, place: chosen }) }
+  await Effect.runPromise(runBot(exactDriver, exactProvider, { botName: "Gokai", weather: exactWeather }), { signal: AbortSignal.timeout(4000) })
+  assert.deepEqual(exactSearches, ["Niğde"])
+
+  const suffixSearches: string[] = [], suffixReplies: string[] = []
+  const suffixDriver: ChatDriver = { run: emit => Effect.sync(() => emit(row("suffix", "@Gokai weather in Huddinge"))), history: unused,
+    reply: (_request, text) => Effect.sync(() => { suffixReplies.push(text) }) }
+  const suffixWeather: WeatherService = { search: query => Effect.sync(() => { suffixSearches.push(query); return [{ ...huddinge, name: "Hüddingen" }] }),
+    forecast: () => Effect.die("A prefix/near match is not exact") }
+  await Effect.runPromise(runBot(suffixDriver, { ...provider, planWeather: () => Effect.succeed({ ...plan, place: "Huddinge" }) },
+    { botName: "Gokai", weather: suffixWeather }), { signal: AbortSignal.timeout(4000) })
+  assert.deepEqual(suffixSearches, ["Huddinge"])
+  assert.match(suffixReplies[0]!, /Which city/)
+
+  const region = { ...huddinge, id: "huddinge-region", name: "Huddingede", kind: "region" as const }
+  const regionSearches: string[] = []
+  const regionProvider: SummaryProvider = { ...provider, planWeather: () => Effect.succeed({ ...plan, place: "Huddingede" }) }
+  const regionWeather: WeatherService = { search: query => Effect.sync(() => { regionSearches.push(query); return [region] }), forecast: () => Effect.die("region is not a forecast city") }
+  await Effect.runPromise(runBot(driver, regionProvider, { botName: "Gokai", weather: regionWeather }), { signal: AbortSignal.timeout(4000) })
+  assert.deepEqual(regionSearches, ["Huddingede"])
+})
+
+test("cancellation after the original geocoder lookup prevents the bounded stem retry", async () => {
+  const event = row("cancel", "hava nasil olacak yarin Huddingede")
+  const searches: string[] = []
+  let canceled = false
+  const provider: SummaryProvider = { summarize: unused, planIntent: () => Effect.succeed(intent),
+    planWeather: () => Effect.succeed({ ...plan, place: "Huddingede" }) }
+  const weather: WeatherService = {
+    search: query => Effect.sync(() => { searches.push(query); canceled = true; return [] }),
+    forecast: () => Effect.die("No forecast after cancellation")
+  }
+  const handle = makeWeatherHandler({ provider, weather, botName: "Gokai",
+    generate: (_message, effect) => Effect.suspend(() => canceled ? Effect.succeed(Option.none()) : Effect.map(effect, Option.some)),
+    send: () => Effect.void, ordinary: () => Effect.void })
+  await Effect.runPromise(handle(event, event.text, "tr", undefined, () => !canceled))
+  assert.deepEqual(searches, ["Huddingede"])
 })
 
 test("service failure is honest and does not trap a subsequent unrelated task", async () => {

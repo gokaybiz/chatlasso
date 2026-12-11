@@ -82,6 +82,14 @@ export class AskReplies {
     return this.confirmed(target) || (target.kind === "summary-scope" && target.state === "consumed" && target.expires > Date.now() &&
       this.targets.get(target.key) === target && target.consumedBySource === sourceOf(message))
   }
+  /** Return only the owned conversational turn proven by this current native parent ID. */
+  ownedParent(target: ReplyTarget, message: ChatMessage): OwnedReplyContext | undefined {
+    if ((target.kind !== "conversation" && target.kind !== "standalone") || !message.replyToId ||
+        !this.confirmed(target) || target.key !== keyOf(message.chatId, message.threadId, message.replyToId)) return
+    const owned = this.responses.get(target.source)?.owned
+    return owned?.id === message.replyToId && owned.chatId === message.chatId && owned.threadId === message.threadId && owned.expires > Date.now()
+      ? owned : undefined
+  }
   supersedeSource(message: ChatMessage) {
     const response = this.responses.get(sourceOf(message))
     if (response?.target) response.target.state = "consumed"

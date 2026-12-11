@@ -35,6 +35,8 @@ interface Job {
   generate?: <A, E, R>(effect: Effect.Effect<A, E, R>) => Effect.Effect<Option.Option<A>, E, R>
   quotedCurrent?: () => Effect.Effect<boolean, Error>
   quoted?: QuotedContext
+  /** A just-confirmed native conversational parent, admitted only for this exact general-answer task. */
+  ambientParent?: () => OwnedReplyContext | undefined
 }
 
 function referenceFor(job: Job): AskOrigin | undefined {
@@ -60,7 +62,7 @@ interface TaskContext {
 }
 
 const report = Effect.fn("ChatLasso.report")(function*(
-  { driver, provider, memory, ambientReplies, max, monthMax, maxChars, persona }: TaskContext, { message, task, dialogueOnly, quotedCurrent }: Job,
+  { driver, provider, memory, ambientReplies, max, monthMax, maxChars, persona }: TaskContext, { message, task, dialogueOnly, quotedCurrent, ambientParent }: Job,
   followup: AskOrigin | undefined, fallback: string, privateTags: Set<string>
 ): Effect.fn.Return<ReportReply, Error> {
   const anchorMessage = task.kind === "summary" ? task.root : followup?.kind === "grounded" ? followup.root : message
@@ -96,16 +98,31 @@ const report = Effect.fn("ChatLasso.report")(function*(
         }
       }
     }
-    const owned = ambientReplies(message.chatId, message.threadId).filter(row => row.timestamp < message.timestamp && row.initiator.timestamp < message.timestamp)
+    const causalParent = ambientParent?.()
+    const owned = ambientReplies(message.chatId, message.threadId).filter(row =>
+      row.timestamp < message.timestamp && row.initiator.timestamp < message.timestamp ||
+      row.id === causalParent?.id && row.replyToId === causalParent.replyToId)
     const knownHumans = new Set((scoped?.messages ?? []).map(row => row.id))
-    const initiatingTurns = owned.map(row => row.initiator).filter(row => row.id !== message.id && !knownHumans.has(row.id))
-    const humans = [...(scoped?.messages ?? []).filter(row => row.id !== message.id), ...initiatingTurns, message]
+    const initiatingTurns = owned.map(row => row.initiator).filter(row => row.id !== message.id &&
+      (!knownHumans.has(row.id) || row.id === causalParent?.initiator.id))
+    const humans = [...(scoped?.messages ?? []).filter(row => row.id !== message.id && row.id !== causalParent?.initiator.id), ...initiatingTurns, message]
       .map(row => ({ id: row.id, replyToId: "replyToId" in row && typeof row.replyToId === "string" ? row.replyToId : undefined, timestamp: row.timestamp,
         speaker: row.speaker, role: "human" as const, text: row.text }))
     const bots = owned.map(row => ({ id: row.id, replyToId: row.replyToId, timestamp: row.timestamp,
       speaker: persona.botName, role: "assistant" as const, text: row.text }))
     const allRecent = [...humans, ...bots].sort((a, b) => a.timestamp - b.timestamp)
     let boundedRecent = allRecent.slice(-50)
+    if (causalParent) {
+      const causalIds = new Set([causalParent.id, causalParent.initiator.id])
+      const present = new Set(boundedRecent.map(row => row.id))
+      boundedRecent = [...boundedRecent, ...allRecent.filter(row => causalIds.has(row.id) && !present.has(row.id))]
+        .sort((a, b) => a.timestamp - b.timestamp)
+      while (boundedRecent.length > 50) {
+        const index = boundedRecent.findIndex(row => !causalIds.has(row.id))
+        if (index < 0) break
+        boundedRecent.splice(index, 1)
+      }
+    }
     let boundedNotes = notes
     let trimmed = allRecent.length > 50
     const budget = Math.min(8_000, Math.max(256, Math.floor(maxChars / 3)))
