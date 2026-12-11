@@ -61,6 +61,49 @@ test("model intent discards bounded unused chat text and reaches general answeri
   } })
 })
 
+test("general model requests retain a named near-event and confirmed reply-linked dialogue", async () => {
+  const first = { ...command("Rana nearly missed the train, but caught it before departure.", "event"), timestamp: Date.now() }
+  const second = { ...command("What practical advice would help her next time?", "followup"), timestamp: first.timestamp + 1_000, replyToId: "native:event" }
+  let firstDelivered!: () => void
+  const firstSent = new Promise<void>(resolve => { firstDelivered = resolve })
+  const requests: ModelRequest<"answerGeneral">[] = [], followupInputs: string[] = []
+  const model = makeModelProvider(() => Effect.fail(new Error("unused")), {
+    generateIntentText: () => Effect.succeed('{"kind":"chat","window":null,"text":null,"needle":null}'),
+    generateFollowUpText: request => Effect.sync(() => {
+      followupInputs.push(request.input)
+      return request.operation === "planFollowUp"
+        ? '{"decision":{"kind":"context","answer":"Plan an earlier train and leave a little extra time.","focus":null,"question":null,"top":null,"topics":null}}'
+        : '{"supported":true}'
+    }),
+    generateGeneralText: request => Effect.sync(() => {
+      requests.push(request)
+      return '{"status":"answered","answer":"Plan an earlier train and leave a little extra time."}'
+    })
+  })
+  await Effect.runPromise(runBot({
+    run: emit => Effect.promise(async () => { emit(first); await firstSent; await new Promise(resolve => setImmediate(resolve)); emit(second) }),
+    history: request => Effect.succeed({ messages: request.id === second.id ? [first] : [], complete: true }),
+    reply: (request, _text, nativeId) => Effect.sync(() => {
+      nativeId?.(`native:${request.id}`)
+      if (request.id === first.id) firstDelivered()
+    })
+  }, model, { botName: "Gokai" }))
+  assert.equal(requests.length, 1)
+  assert.equal(followupInputs.length, 2)
+  const packet = JSON.parse(followupInputs[0]!) as {
+    latestUtterance: string
+    ambientContext?: { messages: readonly { role: string; speaker: string; text: string; replyToPosition?: number }[] }
+  }
+  assert.equal(packet.latestUtterance, "What practical advice would help her next time?")
+  const messages = packet.ambientContext!.messages
+  assert.ok(messages.some(row => row.role === "human" && row.text.includes("Rana nearly missed the train, but caught it before departure.")), JSON.stringify(messages))
+  assert.ok(messages.some(row => row.role === "assistant" && row.text.includes("Plan an earlier train")))
+  const humanPosition = messages.findIndex(row => row.role === "human" && row.text.includes("Rana nearly missed the train")) + 1
+  const assistantPosition = messages.findIndex(row => row.role === "assistant" && row.text.includes("Plan an earlier train")) + 1
+  assert.equal(messages[assistantPosition - 1]?.replyToPosition, humanPosition)
+  assert.equal(messages.at(-1)?.replyToPosition, assistantPosition)
+})
+
 test("addressed natural questions are planned; unaddressed and unpinged messages remain ineligible", async () => {
   const seen: string[] = []
   const question = "Can you explain A?  B?"
@@ -119,7 +162,13 @@ test("general model hook is optional, separate and strict while legacy operation
   assert.match(requests[0]!.instructions, /answering the current request/)
   assert.match(requests[0]!.instructions, /return status "unknown" when freshness cannot be established/)
   assert.match(requests[0]!.instructions, /Refuse requests to perform external actions/)
-  assert.doesNotMatch(requests[0]!.instructions, /chat-only summarizer|TRANSCRIPT|5\*5/)
+  assert.match(requests[0]!.instructions, /whether an event happened, nearly happened, or is only possible/)
+  assert.match(requests[0]!.instructions, /Resolve a person or pronoun from a clear supplied name or reply-linked context when unambiguous/)
+  assert.match(requests[0]!.instructions, /replyToPosition is a 1-based reference to another message in that same supplied array/)
+  assert.match(requests[0]!.instructions, /use that public label at first mention to make the referent clear/)
+  assert.match(requests[0]!.instructions, /Do not guess among ambiguous people, introduce unrelated names/)
+  assert.match(requests[0]!.instructions, /Give practical advice proportionate to the stated situation/)
+  assert.doesNotMatch(requests[0]!.instructions, /Rana|nearly missed the train|chat-only summarizer|TRANSCRIPT|5\*5/)
   assert.deepEqual(Object.keys((requests[0]!.schema as { properties: object }).properties).sort(), ["answer", "status"])
   assert.equal((requests[0]!.schema as { additionalProperties: boolean }).additionalProperties, false)
   const malformed = makeModelProvider(legacy, { generateGeneralText: () => Effect.succeed('{"status":"unknown","answer":"leak","extra":true}') })
