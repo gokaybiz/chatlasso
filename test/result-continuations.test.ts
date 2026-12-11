@@ -34,7 +34,8 @@ async function exchange(mode: Mode, quotes: readonly ChatMessage[], options: { f
     })
   }
   const provider: SummaryProvider = {
-    planIntent: () => Effect.succeed(mode === "count" ? { kind: "countWords", text: "one two", window: null } : mode === "recall"
+    planIntent: q => Effect.succeed(q === "Make this shorter" ? { kind: "chat", window: null, text: null }
+      : mode === "count" ? { kind: "countWords", text: "one two", window: null } : mode === "recall"
       ? { kind: "recall", text: null, window: null } : mode === "ack" ? { kind: "help", text: null, window: null } : { kind: "summary", text: null, window: "10" }),
     pickMemories: () => Effect.succeed([1]),
     summarize: input => mode === "error" ? Effect.fail(new Error("synthetic model failure")) : Effect.sync(() => {
@@ -75,10 +76,11 @@ for (const mode of ["count", "recall"] as const) test(`successful ${mode} result
   assert.equal(result.replies[1]!.text, "A shorter version.")
   assert.equal(result.replies[0]!.text, mode === "count" ? "2" : "• A shared word note. (saved by Ada)")
 })
-for (const mode of ["empty", "error", "no-content", "ack"] as const) test(`${mode} result grants no native continuation`, { timeout: 5_000 }, async () => {
+for (const mode of ["empty", "error", "no-content", "ack"] as const) test(`${mode} result is addressable without inheriting historical evidence`, { timeout: 5_000 }, async () => {
   const result = await exchange(mode, [quote()])
-  assert.equal(result.replies.length, 1)
+  assert.equal(result.replies.length, 2)
   assert.deepEqual(result.questions, [])
+  assert.ok(result.reads.every(read => read.anchor.id === "root"))
 })
 for (const [name, options, current] of [
   ["failed delivery", { fail: true }, quote()], ["no native ID", { noId: true }, quote()],

@@ -194,7 +194,7 @@ export const runBot = Effect.fn("ChatLasso.run")(function*(driver: ChatDriver, p
 
   // Both ordinary addressing and a new task attached to a scope prompt use the same dispatcher.
   const handleAddressed = Effect.fnUntraced(function*(message: ChatMessage, utterance: string, language: string,
-    parent: Exclude<ReplyTarget, { readonly kind: "summary-scope" }> | undefined, current: () => boolean) {
+    parent: Exclude<ReplyTarget, { readonly kind: "summary-scope" | "conversation" }> | undefined, current: () => boolean) {
     const planned = yield* revisions.generate(message, addressedAction({ planner: provider, memory: options.memory, identity: driver.memoryIdentity && (r => driver.memoryIdentity!(r)) },
       message, utterance, { language, botName }, max, maxChars, current).pipe(
       Effect.catch(() => Effect.succeed({ kind: "reply" as const, text: mentionText(language).failed }))))
@@ -227,7 +227,7 @@ export const runBot = Effect.fn("ChatLasso.run")(function*(driver: ChatDriver, p
     const { utterance, target: parent } = route
     if (retryAt !== undefined) {
       if (parent && (route.kind === "continue" || parent.kind === "summary-scope") && !parentConfirmed(parent, message)) return
-      const language = parent && parentConfirmed(parent, message) ? parent.language : questionLanguage(utterance, defaultLanguage)
+      const language = parent && parentConfirmed(parent, message) && "language" in parent ? parent.language : questionLanguage(utterance, defaultLanguage)
       const notice = quotaNotice(language, quota.retrySeconds(retryAt))
       if (notice && current()) yield* sendReply(message, notice)
       return
@@ -248,22 +248,24 @@ export const runBot = Effect.fn("ChatLasso.run")(function*(driver: ChatDriver, p
       const prior = parent
       if (!prior || !parentConfirmed(prior, message)) return
       revisions.authorizeParent(message, prior)
+      if (prior.kind === "conversation") return yield* handleAddressed(message, utterance, questionLanguage(utterance, defaultLanguage), undefined, current)
+      if (prior.kind === "standalone") return yield* handleAddressed(message, utterance, prior.language, prior, current)
       const inheritedSubject = prior.quoted?.subject
       return yield* handleTask({ message, followup: prior, inheritWindow: true,
         ...(prior.quoted && { quoted: prior.quoted }),
         ...(prior.quoted && { quotedCurrent: () => driver.quotedOriginal
           ? driver.quotedOriginal(prior.quoted!.request).pipe(Effect.map(value => sameQuotedSnapshot(prior.quoted!.source, value, prior.quoted!.subject)), Effect.catch(() => Effect.succeed(false)))
           : Effect.succeed(false) }),
-        task: prior.kind === "standalone"
-          ? { kind: "general", question: utterance, ...(inheritedSubject && { subject: inheritedSubject }) }
-          : { kind: "ask", question: utterance, window: prior.window, ...(prior.neighborhood && { neighborhood: prior.neighborhood }), ...(inheritedSubject && { subject: inheritedSubject }) } })
+        task: { kind: "ask", question: utterance, window: prior.window, ...(prior.neighborhood && { neighborhood: prior.neighborhood }), ...(inheritedSubject && { subject: inheritedSubject }) } })
     }
-    const language = parent && parentConfirmed(parent, message) ? parent.language : questionLanguage(utterance, defaultLanguage)
-    if (route.kind === "addressed" && message.replyToId && !(parent && parentConfirmed(parent, message))) {
+    const confirmedParent = parent && parentConfirmed(parent, message) ? parent : undefined
+    const language = confirmedParent && "language" in confirmedParent ? confirmedParent.language : questionLanguage(utterance, defaultLanguage)
+    if (route.kind === "addressed" && message.replyToId && !confirmedParent) {
       // Only planning/lookup is cancellable. A dispatched native send must retain its settled identity.
       if ((yield* handleQuoted(message, utterance, language, current)) || !current()) return
     }
-    return yield* handleAddressed(message, utterance, language, parent, current)
+    return yield* handleAddressed(message, utterance, language,
+      confirmedParent && confirmedParent.kind !== "conversation" ? confirmedParent : undefined, current)
   })
   const workers = yield* jobs.runWorkers(queued => handle(queued).pipe(
     Effect.catchCause(cause => Cause.hasInterrupts(cause) ? Effect.interrupt : Effect.logWarning("Could not deliver a chat reply")),

@@ -115,11 +115,11 @@ test("only a reply to the delivered scope prompt fills it, once, for the exact o
   assert.deepEqual(result.inputs, [["Earlier.", "Before the request."]])
 })
 
-test("a natural partial date, invalid date and explicitly addressed new task cannot widen the pending summary", async () => {
-  const last = reply("last", "unrelated", "2025-03-03"), known = "2025-03-01"
+test("invalid scope replies do not widen the pending summary, and a later addressed task remains independent", async () => {
+  const known = "2025-03-01"
   const result = await exchange({ root, first: null, stopAfter: "invalid", after: {
     root: [reply("from", "root", "From March first, 2025.")], from: [reply("invalid", "from", "2025-02-30")],
-    invalid: [reply("unrelated", "invalid", "@Gokai remember BLUE")], unrelated: [last] },
+    invalid: [reply("unrelated", "invalid", "@Gokai remember BLUE")] },
     plan: (q, slot) => { if (slot === "scope") return summary(known + "..")
       assert.equal(q, "remember BLUE"); return { kind: "remember", window: null, text: "BLUE" } },
     rows: [message("before", "Too early.", { timestamp: day(1) - 1 }), message("first", "First.", { timestamp: day(1) }),

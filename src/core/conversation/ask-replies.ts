@@ -38,7 +38,7 @@ interface Response {
   lastId?: string
   owned?: OwnedReplyContext
 }
-export type ReplyTarget = (AskOrigin | SummaryPrompt) & Receipt
+export type ReplyTarget = (AskOrigin | SummaryPrompt | { readonly kind: "conversation" }) & Receipt
 const keyOf = (chat: string, thread: string, id: string) => JSON.stringify([chat, thread, id])
 const sourceOf = (m: ChatMessage) => JSON.stringify([m.chatId, m.threadId, m.id, m.isDirect, m.speakerKey ?? null])
 const RETENTION_MS = 30 * 60_000
@@ -115,10 +115,9 @@ export class AskReplies {
         const key = keyOf(message.chatId, message.threadId, id), existing = this.targets.get(key)
         if (existing && existing.source !== source) return
         response.lastId = id
-        if (!origin) return
         if (target?.key === key) return
         if (target) target.state = "consumed"
-        target = { ...origin, source, key, expires: response.expires, state: "reserved" }
+        target = { ...(origin ?? { kind: "conversation" as const }), source, key, expires: response.expires, state: "reserved" }
         response.target = target
         this.targets.set(key, target)
         this.trimTargets()
@@ -145,7 +144,6 @@ export class AskReplies {
           target.state = Exit.isSuccess(exit) && isCurrent() ? "delivered" : "consumed"
           if (this.targets.get(target.key) === target) { this.targets.delete(target.key); this.targets.set(target.key, target) }
         }
-        if (!origin && response.target) response.target.state = "consumed"
         this.trimTargets()
       })))
     })

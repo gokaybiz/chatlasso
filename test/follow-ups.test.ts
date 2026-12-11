@@ -104,34 +104,46 @@ test("bounded semantic hook handles an arbitrary native reaction and rejects uns
   }
 })
 
-test("quoting bot notices, non-grounded replies or another member never starts another job", {timeout: 5000}, async t => {
-  const base: SummaryProvider = {summarize:()=>Effect.succeed({participants:[],events:[],discussions:[]})}
-  const miss = {found:false, language:"en", answer:"", evidence:[]}, row = {...ask, id:"a-peer-message", timestamp:500, text:"Friday was chosen."}
-  const cases: {name:string; command?:string; service?:Partial<SummaryProvider>; messages?:ChatMessage[]; budget?:number}[] = [
-    {name:"unsupported"}, {name:"provider error",service:{answer:()=>Effect.fail(new Error("fixture"))}},
-    {name:"refusal",service:{answer:()=>Effect.succeed({...miss,refused:true})}},
-    {name:"unconfirmed",service:{answer:()=>Effect.succeed({...miss,found:true,answer:"a guess"})}},
-    {name:"not found with a suggested new command",service:{answer:()=>Effect.succeed(miss)}},
-    {name:"smaller window required",service:{answer:()=>Effect.die("oversized record")},budget:20},
-    {name:"empty ranking",command:fx.ask("2", "Who sent the most messages?"),messages:[]},
-    {name:"help",command:"@Gokai"}, {name:"usage",command:fx.ask("0", "why?")}, {name:"summary",command:fx.summary("2")},
-    {name:"standalone answer",command:fx.chat("5*5=?"),service:{answerGeneral:()=>Effect.succeed({status:"answered",answer:"25"})}}
+test("delivered notices accept a current task without old evidence or operation authority; member replies stay inert", { timeout: 5000 }, async t => {
+  const miss = { found: false, language: "en", answer: "", evidence: [] }
+  const row = { ...ask, id: "ordinary-member", timestamp: 500, text: "Friday was chosen." }
+  const greeting = "Hi"
+  fx.chat(greeting) // Register the new unaddressed utterance's ordinary semantic plan.
+  const cases: { name: string; command?: string; service?: Partial<SummaryProvider>; messages?: ChatMessage[]; budget?: number }[] = [
+    { name: "unsupported" }, { name: "provider error", service: { answer: () => Effect.fail(new Error("synthetic")) } },
+    { name: "refusal", service: { answer: () => Effect.succeed({ ...miss, refused: true }) } },
+    { name: "unconfirmed", service: { answer: () => Effect.succeed({ ...miss, found: true, answer: "a guess" }) } },
+    { name: "not found", service: { answer: () => Effect.succeed(miss) } },
+    { name: "smaller window", service: { answer: () => Effect.die("oversized record") }, budget: 20 },
+    { name: "empty ranking", command: fx.ask("2", "Who sent the most messages?"), messages: [] },
+    { name: "help", command: "@Gokai" }, { name: "usage", command: fx.ask("0", "why?") },
+    { name: "empty summary", command: fx.summary("2") }
   ]
-  for (const {name,command,service,messages,budget} of cases) {
-    const root = {...ask, text:command ?? fx.ask("2", "What happened?")}, done = latch(), sent:string[]=[]
-    let push:(m:ChatMessage)=>void = ()=>{}, tracked:((chat:string,thread:string,id:string)=>boolean)|undefined, extraReads=0
-    const driver:ChatDriver = {
-      run:(emit,lookup)=>Effect.promise(async()=>{push=emit;tracked=lookup;emit(root);await done.promise}),
-      history:()=>Effect.sync(()=>{if(sent.length) extraReads++;return {complete:true,messages:messages ?? [row]}}),
-      reply:(m,_text,register)=>Effect.sync(()=>{
-        sent.push(m.id)
-        if(m !== root) return
-        assert.equal(typeof register,"function",name);register!("outbound");assert.equal(tracked!(root.chatId,root.threadId,"outbound"),false,name)
-        push(quote("native-reply-to-notice"));push(quote("native-reply-to-member",{replyToId:row.id}));done.resolve()
+  for (const { name, command, service, messages, budget } of cases) {
+    const root = { ...ask, text: command ?? fx.ask("2", "What happened?") }, done = latch()
+    const sent: string[] = [], freshQuestions: string[] = [], history: string[] = []
+    let push: (m: ChatMessage) => void = () => {}
+    const driver: ChatDriver = {
+      run: emit => Effect.promise(async () => { push = emit; emit(root); await done.promise }),
+      history: request => Effect.sync(() => { history.push(request.id); return { complete: true, messages: messages ?? [row] } }),
+      reply: (request, _text, register) => Effect.sync(() => {
+        sent.push(request.id); register?.(request === root ? "outbound" : "fresh-output")
+        if (request === root) setImmediate(() => {
+          push(quote("member-quote", { replyToId: row.id, text: greeting }))
+          push(quote("current-task", { text: greeting }))
+        })
+        else done.resolve()
       })
     }
-    await Effect.runPromise(fx.run(driver,{...base,...service},{maxTranscriptChars:budget}),{signal:t.signal})
-    assert.deepEqual(sent,[root.id],name);assert.equal(extraReads,0,name)
+    const provider: SummaryProvider = {
+      summarize: () => Effect.succeed({ participants: [], events: [], discussions: [] }), ...service,
+      planFollowUp: () => Effect.die("A notice must not become an evidence/draft branch"),
+      answerGeneral: question => Effect.sync(() => { freshQuestions.push(question); return { status: "answered", answer: "A fresh conversational response." } })
+    }
+    await Effect.runPromise(fx.run(driver, provider, { maxTranscriptChars: budget }), { signal: t.signal })
+    assert.deepEqual(sent, [root.id, "current-task"], name)
+    assert.deepEqual(freshQuestions, [greeting], name)
+    assert.ok(history.slice(history.indexOf("current-task")).every(id => id === "current-task"), name)
   }
 })
 

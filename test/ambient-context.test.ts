@@ -75,7 +75,7 @@ test("a delivered nonempty recall list admits an unaddressed native quote with a
   assert.ok(context.ambientContext?.notes.some(note => note.text === legacyText && note.savedByLabel === undefined && note.sourceLabel === undefined))
 })
 
-test("an empty recall remains a generic acknowledgement, not a quoted continuation target", async () => {
+test("an empty recall reply is addressable, but its new utterance does not reuse recall intent", async () => {
   const recall: ChatMessage = { ...turn("empty-recall", "hatırında ne var", Date.now()) }
   const followup: ChatMessage = { ...turn("empty-quoted", "why?", recall.timestamp + 1_000, "native:empty-recall"),
     mentionsSelf: false, text: "why?" }
@@ -93,13 +93,15 @@ test("an empty recall remains a generic acknowledgement, not a quoted continuati
     })
   }, {
     summarize: () => Effect.die("unused"),
-    planIntent: utterance => Effect.sync(() => { plans.push(utterance); return { kind: "recall", window: null, text: null } }),
+    planIntent: utterance => Effect.sync(() => { plans.push(utterance); return utterance === "hatırında ne var"
+      ? { kind: "recall", window: null, text: null } : { kind: "chat", window: null, text: null } }),
+    answerGeneral: () => Effect.succeed({ status: "unknown", answer: "" }),
     pickMemories: () => Effect.succeed([])
   }, { botName: "Gokai", memory: {
     list: () => Effect.succeed([]), add: () => Effect.succeed("added"), forget: () => Effect.succeed(false)
   } }))
-  assert.equal(deliveries.length, 1)
-  assert.equal(plans.length, 1)
+  assert.equal(deliveries.length, 2)
+  assert.deepEqual(plans, ["hatırında ne var", "why?"])
 })
 
 test("admitted ordinary answers receive shared notes, bounded originals and delivered native bot turns with local links", async t => {

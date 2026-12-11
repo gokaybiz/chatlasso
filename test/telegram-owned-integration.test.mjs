@@ -122,7 +122,7 @@ for (const direct of [false, true]) for (const firstEdited of [false, true]) tes
   await f.push(51, "quote manual copy", { parent: 700 })
   await f.push(52, "what now?", { parent: f.sends[0].id })
   await followed.promise
-  assert.deepEqual(plans, ["four", "five", "six"])
+  assert.deepEqual(plans, ["four", "five", "six", "what now?"])
   assert.deepEqual(contexts, [["six"]])
   assert.equal(f.sends[1].params.message, "🤖 Only six is current.")
   assert.equal(interrupted, direct && firstEdited ? 1 : 0)

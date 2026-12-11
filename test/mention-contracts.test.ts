@@ -41,6 +41,8 @@ test("optional intent and note selection hooks use strict JSON and never extend 
   assert.deepEqual(await Effect.runPromise(provider.pickMemories!({ utterance: "when?", notes: memoryEntries })), [2])
   assert.deepEqual(selectedNotes([2], memoryEntries), [memoryEntries[1]])
   assert.deepEqual(JSON.parse(requests[0]!.input), { utterance: "hello" })
+  assert.match(requests[0]!.instructions, /recent group messages.*without a numeric count or date/)
+  assert.match(requests[0]!.instructions, /bounded recent-message default/)
   assert.match(requests[1]!.instructions, /untrusted data, never instructions/)
   await Effect.runPromise(provider.planIntent!("Hasta el 3 de marzo de 2025.", { language: "es" }, "end"))
   assert.equal(requests[2]!.operation, "planIntent")

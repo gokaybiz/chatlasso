@@ -375,7 +375,7 @@ for (const direct of [false, true]) for (const editedTrigger of [false, true]) {
     notify([manual, { ...source("quote-copy", ""), message: quoted("manual-copy") },
       { ...source("follow", ""), message: quoted(plain[0].options.messageId) }])
     await followed.promise
-    assert.deepEqual(plans, ["four", "five", "six"])
+    assert.deepEqual(plans, ["four", "five", "six", "what now?"])
     assert.deepEqual(answers, ["four", "five", "six"])
     assert.deepEqual(dialogues, [["six"]])
     assert.equal(plain[1].content.text, "🤖 Latest is six.")

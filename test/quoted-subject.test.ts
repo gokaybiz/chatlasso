@@ -200,7 +200,7 @@ for (const withdrawn of [false, true]) test(`program-owned continuation ${withdr
       if (onNativeId) { onNativeId("issued-bot-id"); if (++events === 1) firstSent() }
     })
   }
-  const provider: SummaryProvider = { summarize: unused, planIntent: () => Effect.die("unexpected intent phase"),
+  const provider: SummaryProvider = { summarize: unused, planIntent: utterance => { assert.equal(utterance, "explain why"); return Effect.succeed({ kind: "chat", window: null, text: null }) },
     planQuotedTask: input => Effect.succeed(input.phase === "authorize" ? { kind: "respond" } : { kind: "general", question: "answer" }),
     answerGeneral: (_question, _language, subject) => Effect.sync(() => { answers.push(subject?.text ?? ""); return { status: "answered" as const, answer: "The answer is four." } }),
     planFollowUp: input => Effect.sync(() => { followupSubjects.push(input.subject); return { kind: "context" as const, answer: "Because two plus two equals four." } }),

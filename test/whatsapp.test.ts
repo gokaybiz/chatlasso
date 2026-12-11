@@ -1483,7 +1483,7 @@ test("an addressed history question posts one quoted fallback or grounded answer
   }
 })
 
-test("native quotes of another member, the account owner's command, or a delivered bot error are silent", { timeout: 5000 }, async t => {
+test("native quotes of another member or the account owner's command are inert; a bot error quote is a fresh task", { timeout: 5000 }, async t => {
   const { root } = await profile(t, true), { sock, ev } = fakeSocket(me), stop = new AbortController()
   const command: WAMessage = { ...raw("operator-ask", 200, "@Gokai What happened?"), key: { remoteJid: room, id: "operator-ask", fromMe: true } }
   const quoted = (id: string, parent: string): WAMessage => ({ ...raw(id, 300, ""), message: { extendedTextMessage: {
@@ -1504,7 +1504,7 @@ test("native quotes of another member, the account owner's command, or a deliver
   const observed = { ...driver, history: (...args: Parameters<typeof driver.history>) => { historyReads.push(args[0].id); return driver.history(...args) } }
   await assert.rejects(Effect.runPromise(runBot(observed, { planIntent:()=>Effect.succeed({kind:"ask",window:"1",text:null}), summarize: () => Effect.die("unused"), answer: () => { answers++; return Effect.fail(new Error("fixture")) } }, {botName:"Gokai"}),
     { signal: AbortSignal.any([stop.signal, t.signal]) }))
-  assert.deepEqual(sentTo, ["operator-ask", "end-help"]); assert.deepEqual(historyReads, ["operator-ask", "operator-ask"]); assert.equal(answers, 1)
+  assert.deepEqual(sentTo, ["operator-ask", "q-error", "end-help"]); assert.deepEqual(historyReads, ["operator-ask", "operator-ask", "q-error", "q-error"]); assert.equal(answers, 2)
 })
 
 test("a linked owner can quote a delivered grounded answer and continue the original ask", { timeout:5000 }, async t => {
