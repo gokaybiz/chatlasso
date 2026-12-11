@@ -18,12 +18,13 @@ const help = `ChatLasso — messaging assistant for selected conversations
   npm start -- --list-chats              select individual conversations and save privately
   npm start                              run all selected listeners (.env is loaded by npm start)
   CHAT_LISTEN_ONLY=1 npm start           connect without archiving, summarizing, or posting messages
+  CHAT_WEATHER=0 npm start                disable the free non-commercial weather service
   npm run demo                           exercise a sample feed without credentials
 
 Built-in drivers: ${builtinDrivers.map(entry => entry.key).join(", ")}; trusted local plugins use CHAT_DRIVER_PLUGINS='{"alias":"./driver.mjs"}'.
 Only the private selection starts listeners. Choose individual conversations or type ALL where the selected account supports it. AI_BOT_NAME sets the public handle and is required for active operation.
 State: ~/.chat-summarizer/<adapter-namespace>-account-default/; override the parent with CHAT_SUMMARIZER_STATE_DIR. Notes are private and scoped to account/conversation/thread; only their author can remove them.
-Active listeners require explicit CHAT_MODEL_TRANSPORT (${builtinProviders.map(entry => entry.key).join(" or ")}) and CHAT_MODEL, or a trusted CHAT_PROVIDER_MODULE, but not both. Optional CHAT_MODEL_EFFORT is validated by the selected provider adapter; unsupported values fail without downgrade. Custom modules own effort configuration and reject this setting. Provider adapters may require their own credentials. Listen-only, setup, help, session-info and no-selection paths do not initialize a model provider.
+Active listeners require explicit CHAT_MODEL_TRANSPORT (${builtinProviders.map(entry => entry.key).join(" or ")}) and CHAT_MODEL, or a trusted CHAT_PROVIDER_MODULE, but not both. Optional CHAT_MODEL_EFFORT is validated by the selected provider adapter; unsupported values fail without downgrade. Custom modules own effort configuration and reject this setting. Provider adapters may require their own credentials. Listen-only, setup, help, session-info and no-selection paths do not initialize a model provider or weather service. Active routing enables Open-Meteo weather by default; CHAT_WEATHER=0 disables it.
 Provider data handling and usage policies apply when active routing sends selected chat data to the chosen provider. Use the handle for help or ask in ordinary language; summaries need a count, duration or inclusive UTC dates. For example, with AI_BOT_NAME=Gokai, use @Gokai catch me up on the last week. Counts 1-${MAX_MESSAGES}; UTC units include seconds, minutes, hours, days, weeks, months and years. Time ranges search up to ${MAX_MESSAGES} eligible messages by default; CHAT_MAX_TIME_MESSAGES may lower this cap.`
 
 function rateLimitOptions(): RateLimitOptions {
@@ -98,7 +99,10 @@ export async function main(args = process.argv.slice(2)): Promise<void> {
     }
     const rateLimit = rateLimitOptions()
     if (!provider) throw new Error("Active routing requires a model provider.")
-    const activeRun = activeListeners(listeners, provider, { ...persona, rateLimit, defaultLanguage: env.CHAT_DEFAULT_LANGUAGE, maxMonthMessages },
+    const weatherFlag = env.CHAT_WEATHER ?? "1"
+    if (weatherFlag !== "0" && weatherFlag !== "1") throw new Error("CHAT_WEATHER must be 0 or 1.")
+    const weather = weatherFlag === "1" ? (await import("./adapters/weather/open-meteo.js")).makeOpenMeteoWeather() : undefined
+    const activeRun = activeListeners(listeners, provider, { ...persona, rateLimit, defaultLanguage: env.CHAT_DEFAULT_LANGUAGE, maxMonthMessages, weather },
       join(stateRoot(stateDir), "memory"))
     const run = activeRun.pipe(Effect.provide((await import("./operator/sqlite-note-store-layer.js")).liveNoteStores))
     await Effect.runPromise(run, { signal: stop.signal })

@@ -212,6 +212,10 @@ test("all full-provider operation hooks emit strict Responses schemas offline", 
   } })
   const frame = { question: "x", scope: { window: { kind: "count" as const, count: 1 }, end: "", available: 0, complete: true } }
   const dialogue = { standalone: true as const, turns: [], latestUtterance: "x", currentRequester: "requester" }
+  const weatherPacket = { utterance:"weather?", goal:"weather in Stockholm", request:{mode:"current" as const,units:"metric" as const,metrics:["temperature" as const],hours:null,days:null,date:null},
+    data:{place:{name:"Stockholm",country:"Sweden",timezone:"Europe/Stockholm"},mode:"current" as const,units:"metric" as const,
+      values:[{time:"2025-01-01T00:00:00.000Z",localTime:"1 Jan 2025, 01:00 GMT+1",readings:[{metric:"temperature" as const,value:0,unit:"°C",localTime:null}]}],source:"Open-Meteo",sourceUrl:"https://open-meteo.com/",
+      fetchedAt:"2025-01-01T00:00:00.000Z",validFrom:"2025-01-01T00:00:00.000Z",validTo:"2025-01-01T00:00:00.000Z",timezone:"Europe/Stockholm",conditionDescriptions:[]}}
   const effects: Array<readonly [string, () => Promise<unknown>]> = [
     ["summarize", () => Effect.runPromise(provider.summarize("x"))], ["merge", () => Effect.runPromise(provider.merge!([], undefined))],
     ["selectEvidence", () => Effect.runPromise(provider.selectEvidence!({ question: "x", messages: [] }))], ["answer", () => Effect.runPromise(provider.answer!({ question: "x", messages: [] }))],
@@ -223,6 +227,9 @@ test("all full-provider operation hooks emit strict Responses schemas offline", 
     ["quotedAuthorize", () => Effect.runPromise(provider.planQuotedTask!({ phase: "authorize", utterance: "answer her question" }))],
     ["quotedResolve", () => Effect.runPromise(provider.planQuotedTask!({ phase: "resolve", utterance: "answer her question",
       subject: { speaker: "Mira", time: "2023-11-14T22:13:20.000Z", text: "What is 2+2?", provenance: "authorized-archive" }, permission: "respond" }))],
+    ["planWeather", () => Effect.runPromise(provider.planWeather!({utterance:"weather?",referenceTime:"2025-01-01T00:00:00.000Z",prior:null}))],
+    ["answerWeather", () => Effect.runPromise(provider.answerWeather!(weatherPacket))],
+    ["verifyWeatherAnswer", () => Effect.runPromise(provider.verifyWeatherAnswer!({packet:weatherPacket,answer:"Mild."}))],
     ["typedQuotedAnswer", () => Effect.runPromise(provider.answerGeneral!("What is the answer?", undefined,
       { speaker: "Mira", time: "2023-11-14T22:13:20.000Z", text: "What is 2+2?", provenance: "authorized-archive" }))],
     ["windowPlan", () => Effect.runPromise(provider.windowReasoner!.plan(frame))], ["groupReportPlan", () => Effect.runPromise(provider.windowReasoner!.plan({ ...frame, groupReport: { topics: true, top: 1 } }))],

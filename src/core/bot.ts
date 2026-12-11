@@ -19,6 +19,7 @@ import { MAX_NOTE_CHARS, publicMemoryLabel } from "./ports/memory.js"
 import { parseWindow } from "./conversation/windows.js"
 import { isEligibleQuotedOriginal, QuotedAuthorizeResultSchema, QuotedResolveResultSchema, quotedSubject, sameQuotedSnapshot } from "./interaction/quoted-task.js"
 import type { SummaryDecision } from "./summary/scope.js"
+import { makeWeatherHandler } from "./weather/handler.js"
 
 export type { TopicInput, TopicReport } from "./evidence/activity-topics.js"
 export { SummarySchema, type Summary } from "./summary/content.js"
@@ -38,6 +39,7 @@ export { AnswerReviewSchema, AnswerSchema, GeneralAnswerSchema, type AnswerRevie
 export { MAX_MESSAGES } from "./conversation/windows.js"
 export { makeReplyReceipt } from "./ports/capabilities.js"
 export type { ChatDriver, HistoryPage, HistoryQuery, ReplyReceipt, SummaryProvider, BotOptions } from "./ports/capabilities.js"
+export type { WeatherData, WeatherMetric, WeatherMode, WeatherPlace, WeatherQuery, WeatherService, WeatherUnits } from "./ports/weather.js"
 export type { ChatChoice, ChatGrant, ChatInventory, ChatSelection } from "./ports/chat-selection.js"
 
 interface Incoming { readonly message: ChatMessage; readonly route: Route<ReplyTarget>; readonly retryAt?: number; readonly current: () => boolean }
@@ -114,6 +116,12 @@ export const runBot = Effect.fn("ChatLasso.run")(function*(driver: ChatDriver, p
 
   const sendReply = (message: ChatMessage, text: string, origin?: Parameters<AskReplies["send"]>[3]) =>
     replies.send(driver, message, text, origin, () => revisions.isCurrent(message))
+
+  const weatherHandler = makeWeatherHandler({ provider, weather: options.weather, botName,
+    generate: (message, effect) => revisions.generate(message, effect), send: sendReply,
+    ordinary: (message, utterance, language, _parent, current) => handleAddressed(message, utterance, language, undefined, current) })
+  const handleWeather = (message: ChatMessage, utterance: string, language: string, parent: ReplyTarget | undefined, current: () => boolean) =>
+    weatherHandler(message, utterance, language, parent, () => current() && (!parent || parentConfirmed(parent, message)))
 
   const summaryStep = (message: ChatMessage, root: ChatMessage, language: string, step: SummaryDecision) =>
     step.kind === "summary" ? handleTask({ message, task: { ...step, root, language } }) :
@@ -193,13 +201,14 @@ export const runBot = Effect.fn("ChatLasso.run")(function*(driver: ChatDriver, p
   })
 
   // Both ordinary addressing and a new task attached to a scope prompt use the same dispatcher.
-  const handleAddressed = Effect.fnUntraced(function*(message: ChatMessage, utterance: string, language: string,
-    parent: Exclude<ReplyTarget, { readonly kind: "summary-scope" | "conversation" }> | undefined, current: () => boolean) {
+  const handleAddressed: (message: ChatMessage, utterance: string, language: string, parent: Exclude<ReplyTarget, { readonly kind: "summary-scope" | "conversation" | "weather" }> | undefined, current: () => boolean) => Effect.Effect<void, Error> = Effect.fnUntraced(function*(message: ChatMessage, utterance: string, language: string,
+    parent: Exclude<ReplyTarget, { readonly kind: "summary-scope" | "conversation" | "weather" }> | undefined, current: () => boolean): Effect.fn.Return<void, Error> {
     const planned = yield* revisions.generate(message, addressedAction({ planner: provider, memory: options.memory, identity: driver.memoryIdentity && (r => driver.memoryIdentity!(r)) },
       message, utterance, { language, botName }, max, maxChars, current).pipe(
       Effect.catch(() => Effect.succeed({ kind: "reply" as const, text: mentionText(language).failed }))))
     if (Option.isNone(planned) || !current()) return
     const action = planned.value
+    if (action.kind === "weather") return yield* handleWeather(message, utterance, language, parent, current)
     if (action.kind === "reply") {
       const sender = senderHashOf(message)
       const text = sender ? redactSenderHashes(action.text, h => h === sender) : action.text
@@ -248,6 +257,7 @@ export const runBot = Effect.fn("ChatLasso.run")(function*(driver: ChatDriver, p
       const prior = parent
       if (!prior || !parentConfirmed(prior, message)) return
       revisions.authorizeParent(message, prior)
+      if (prior.kind === "weather") return yield* handleWeather(message, utterance, prior.language, prior, current)
       if (prior.kind === "conversation") return yield* handleAddressed(message, utterance, questionLanguage(utterance, defaultLanguage), undefined, current)
       if (prior.kind === "standalone") return yield* handleAddressed(message, utterance, prior.language, prior, current)
       const inheritedSubject = prior.quoted?.subject
@@ -260,12 +270,14 @@ export const runBot = Effect.fn("ChatLasso.run")(function*(driver: ChatDriver, p
     }
     const confirmedParent = parent && parentConfirmed(parent, message) ? parent : undefined
     const language = confirmedParent && "language" in confirmedParent ? confirmedParent.language : questionLanguage(utterance, defaultLanguage)
+    if (route.kind === "addressed" && confirmedParent?.kind === "weather")
+      return yield* handleWeather(message, utterance, confirmedParent.language, confirmedParent, current)
     if (route.kind === "addressed" && message.replyToId && !confirmedParent) {
       // Only planning/lookup is cancellable. A dispatched native send must retain its settled identity.
       if ((yield* handleQuoted(message, utterance, language, current)) || !current()) return
     }
     return yield* handleAddressed(message, utterance, language,
-      confirmedParent && confirmedParent.kind !== "conversation" ? confirmedParent : undefined, current)
+      confirmedParent && confirmedParent.kind !== "conversation" && confirmedParent.kind !== "weather" ? confirmedParent : undefined, current)
   })
   const workers = yield* jobs.runWorkers(queued => handle(queued).pipe(
     Effect.catchCause(cause => Cause.hasInterrupts(cause) ? Effect.interrupt : Effect.logWarning("Could not deliver a chat reply")),

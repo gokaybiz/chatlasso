@@ -3,9 +3,11 @@ import type { LocaleCopy } from "./types.js"
 
 export const en = {
   memoryProvenance: { savedBy: name => `(saved by ${name})`, source: name => `; source: ${name}`, unknown: "(provenance unknown)" },
+  weatherFooter: { valid: "Forecast valid", retrieved: "retrieved", source: "Source", place: "Place" },
   interaction: {
     help: name => `Address @${name} in this group. Try “@${name} catch me up on the last week” or ask what the group decided. You can chat without reading history, or ask me to remember, recall or forget a short note. Saved notes are shared in this conversation; to remove your note, repeat its exact text.`,
     clarify:"What would you like me to do? If you mean a particular set of messages or a saved note, please say which.",
+    weatherUnavailable:"Weather service or weather planning is unavailable.", weatherFailed:"The weather answer is temporarily unavailable; please try again later.", weatherClarify:"Which city or weather forecast do you mean?", weatherCity:"Which city should I check?", weatherCityCountry: country => `Which city in ${country}?`, weatherChoices: places => `Which place? Reply with a number:\n${places.map((p,i) => `${i+1}. ${p}`).join("\n")}`, weatherLimit:"I can't provide that weather period or set of measurements.",
     summaryScope: (slot, name, replyIdsGuaranteed) => (slot.missing === "end" ? `Starting on ${slot.start}, through which UTC date (YYYY-MM-DD)?` :
       slot.missing === "start" ? `Ending on ${slot.end}, what is the first UTC date (YYYY-MM-DD)?` :
       "How many recent messages should I summarize, or which UTC days? A duration like “1 week” also works.") +

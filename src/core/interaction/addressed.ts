@@ -8,7 +8,7 @@ import { copyFor, mentionText, replyText } from "../i18n/catalog.js"
 import { countText, hasLetterOperands } from "./count-text.js"
 import { decideSummaryScope, needsScope, numericScopeLiteral, type SummarySlot, type SummaryDecision } from "../summary/scope.js"
 
-type Action = AskIntent | SummaryDecision | { readonly kind: "chat" } | { readonly kind: "reply"; readonly text: string; readonly followUp?: "answer" }
+type Action = AskIntent | SummaryDecision | { readonly kind: "chat" } | { readonly kind: "weather" } | { readonly kind: "reply"; readonly text: string; readonly followUp?: "answer" }
 const reply = (text: string, followUp?: "answer"): Action => ({ kind: "reply", text, ...(followUp && { followUp }) })
 const validKey = (s: unknown): s is string => typeof s === "string" && !!s.trim() && s.length <= 512 && !s.includes("\0")
 interface Services {
@@ -49,6 +49,7 @@ export const addressedAction = Effect.fn("ChatLasso.addressedAction")(function*(
     }
     case "readLink": return reply(ui.clarify)
     case "chat": return { kind: "chat" }
+    case "weather": return { kind: "weather" }
     case "ask": case "summary": case "summary-needs-input": return intent
     case "help": return reply(ui.help(context.botName!))
     case "clarify": return reply(ui.clarify)

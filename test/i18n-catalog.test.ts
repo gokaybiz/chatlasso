@@ -12,6 +12,18 @@ test("complete UI locales are type-checked and preserve exact summary, activity 
   assert.equal(quotaNotice("tr", 0), undefined)
 })
 
+test("weather footer labels live in every typed locale and use established English fallback", () => {
+  const labels = ["valid", "retrieved", "source", "place"] as const
+  for (const language of ["en", "tr", "sv", "es"]) {
+    const footer = copyFor(language).weatherFooter
+    for (const key of labels) assert.ok(footer[key].length > 0)
+  }
+  assert.equal(copyFor("unknown").weatherFooter, copyFor("en").weatherFooter)
+  assert.equal(copyFor("tr").weatherFooter.place, "Yer")
+  assert.equal(copyFor("sv").weatherFooter.place, "Plats")
+  assert.equal(copyFor("es").weatherFooter.place, "Lugar")
+})
+
 test("recognized UI codes and unknown neutral/English fallback policies remain distinct", () => {
   for (const code of ["en", "tr", "sv", "es"]) assert.equal(uiLanguage(code), code)
   assert.equal(uiLanguage("de"), undefined)

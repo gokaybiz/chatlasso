@@ -4,6 +4,9 @@ import type { ChatMessage } from "../message.js"
 import type { MemoryIdentity, MemoryQuery, MemoryStore } from "./memory.js"
 import type { BotPersona } from "../interaction/persona.js"
 import type { LanguageContext } from "../i18n/language.js"
+import type { WeatherService } from "./weather.js"
+import type { WeatherPlanInput, WeatherPlan } from "../weather/plan.js"
+import type { WeatherAnswerPacket, WeatherAnswer, WeatherAnswerCheck } from "../weather/answer.js"
 import type { Summary } from "../summary/content.js"
 import type { SummaryReport } from "../summary/render.js"
 import type { TopicInput, TopicReport } from "../evidence/activity-topics.js"
@@ -94,6 +97,11 @@ export interface SummaryProvider {
   answerGeneral?(question: string, language?: LanguageContext, subject?: QuotedSubject, ambientContext?: AmbientContext): Effect.Effect<GeneralAnswer, Error>
   /** Optional two-phase interpretation of an explicitly addressed human quote. Authorization receives no quote or history. */
   planQuotedTask?(input: QuotedAuthorizeInput | QuotedResolveInput, language?: LanguageContext): Effect.Effect<QuotedAuthorizeResult | QuotedResolveResult, Error>
+  /** Optional tool-free weather request planner. Inputs contain only current text and bounded weather context. */
+  planWeather?(input: WeatherPlanInput, language?: LanguageContext): Effect.Effect<WeatherPlan, Error>
+  /** Optional weather-specific writer and independent support-checker over one normalized API packet. */
+  answerWeather?(input: WeatherAnswerPacket, language?: LanguageContext): Effect.Effect<WeatherAnswer, Error>
+  verifyWeatherAnswer?(input: WeatherAnswerCheck, language?: LanguageContext): Effect.Effect<boolean, Error>
   /** A fresh request carries only the utterance. A native scope reply may also name the missing summary argument. */
   planIntent?(utterance: string, language?: LanguageContext, missingSummaryArgument?: SummarySlot["missing"]): Effect.Effect<IntentPlan, Error>
   /** Propose 1-based slots. The host resolves them only against the exact presented notes. */
@@ -107,6 +115,8 @@ export interface BotOptions extends BotPersona {
   /** Optional explicit-URL reader. Never made available as a model tool. */
   readonly linkReader?: LinkReader
   readonly memory?: MemoryStore
+  /** Optional explicit weather capability; omitted means no weather network access. */
+  readonly weather?: WeatherService
   /** Used when no history language is known, including for help. Defaults to English. */
   readonly defaultLanguage?: string
   readonly maxMessages?: number

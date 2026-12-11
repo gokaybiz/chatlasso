@@ -15,7 +15,7 @@ export const localeCopy = (language: string): LocaleCopy | undefined => isUiLang
 
 // Unknown languages use symbols for reports and replies, but English for interaction and cooldown notices.
 // A language with only grounded-outcome translations is handled by groundedNotice.
-const fallback = { ...neutralCopy, interaction: en.interaction, quota: en.quota }
+const fallback = { ...neutralCopy, interaction: en.interaction, quota: en.quota, weatherFooter: en.weatherFooter }
 export const copyFor = (language: string) => localeCopy(language) ?? fallback
 export const mentionText = (language: string) => copyFor(language).interaction
 export const replyText = (language: string): ReplyCopy => copyFor(language).reply

@@ -2,10 +2,12 @@ import { choices, sameNames } from "../format.js"
 import type { LocaleCopy } from "./types.js"
 
 export const es = {
+  weatherFooter: { valid: "Pronóstico válido", retrieved: "obtenidos", source: "Fuente", place: "Lugar" },
   memoryProvenance: { savedBy: name => `(guardado por ${name})`, source: name => `; fuente: ${name}`, unknown: "(procedencia desconocida)" },
   interaction: {
     help: name => `Escribe @${name} en este grupo. Prueba «@${name} resume la última semana». Puedes preguntar por el chat, conversar sin consultar el historial o pedirme que guarde, recuerde u olvide una nota. Las notas se comparten aquí; para borrar una tuya, repite el texto exacto.`,
     clarify:"¿Qué quieres que haga? Si te refieres a ciertos mensajes o a una nota, dime cuáles.",
+    weatherUnavailable:"El servicio o planificador del tiempo no está disponible.", weatherFailed:"La respuesta meteorológica no está disponible temporalmente; inténtalo más tarde.", weatherClarify:"¿A qué ciudad o pronóstico te refieres?", weatherCity:"¿Qué ciudad consulto?", weatherCityCountry: country => `¿Qué ciudad de ${country}?`, weatherChoices: places => `¿Qué lugar? Responde con un número:\n${places.map((p,i) => `${i+1}. ${p}`).join("\n")}`, weatherLimit:"Ese periodo o esas mediciones meteorológicas no están disponibles.",
     summaryScope: (slot, name, replyIdsGuaranteed) => (slot.missing === "end" ? `Desde el ${slot.start}, ¿hasta qué fecha en UTC (YYYY-MM-DD)?` :
       slot.missing === "start" ? `Para terminar el ${slot.end}, ¿en qué fecha empiezo (UTC, YYYY-MM-DD)?` :
       "¿Cuántos mensajes recientes o qué fechas en UTC quieres que resuma? También puedes indicar «la última semana», por ejemplo.") +

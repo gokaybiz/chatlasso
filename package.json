@@ -16,7 +16,8 @@
     "./adapters/llms/codex": "./dist/adapters/llms/codex.js",
     "./adapters/llms/openai": "./dist/adapters/llms/openai.js",
     "./adapters/msgplatforms/whatsapp": "./dist/adapters/msgplatforms/whatsapp/index.js",
-    "./adapters/storage/sqlite-memory": "./dist/adapters/storage/sqlite-note-store.js"
+    "./adapters/storage/sqlite-memory": "./dist/adapters/storage/sqlite-note-store.js",
+    "./adapters/weather/open-meteo": "./dist/adapters/weather/open-meteo.js"
   },
   "scripts": {
     "dev": "node --env-file-if-exists=.env --watch --import tsx src/index.ts",

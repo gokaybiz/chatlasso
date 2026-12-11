@@ -17,8 +17,20 @@ import type { ActivitySnapshot } from "../evidence/activity-reference.js"
 import type { StoredTurn } from "./dialogue.js"
 import type { SummarySlot } from "../summary/scope.js"
 import type { QuotedSubject } from "../interaction/quoted-task.js"
+import type { WeatherPlace } from "../ports/weather.js"
+import type { WeatherPlan } from "../weather/plan.js"
 
 export interface QuotedContext { readonly request: ChatMessage; readonly source: ChatMessage; readonly subject: QuotedSubject }
+export interface WeatherContext {
+  readonly kind: "weather"
+  readonly query: string
+  readonly goal: string
+  readonly requestPlan: WeatherPlan
+  readonly language: string
+  readonly place?: WeatherPlace
+  readonly candidates?: readonly WeatherPlace[]
+  readonly countryCode?: string
+}
 export type AskOrigin =
   | { readonly kind: "grounded"; readonly root: ChatMessage; readonly question: string; readonly window: HistoryWindow; readonly language: string; readonly turns: readonly StoredTurn[]; readonly activity?: ActivitySnapshot; readonly neighborhood?: QuotedNeighborhood; readonly quoted?: QuotedContext }
   | { readonly kind: "standalone"; readonly language: string; readonly turns: readonly StoredTurn[]; readonly quoted?: QuotedContext }
@@ -38,7 +50,7 @@ interface Response {
   lastId?: string
   owned?: OwnedReplyContext
 }
-export type ReplyTarget = (AskOrigin | SummaryPrompt | { readonly kind: "conversation" }) & Receipt
+export type ReplyTarget = (AskOrigin | WeatherContext | SummaryPrompt | { readonly kind: "conversation" }) & Receipt
 const keyOf = (chat: string, thread: string, id: string) => JSON.stringify([chat, thread, id])
 const sourceOf = (m: ChatMessage) => JSON.stringify([m.chatId, m.threadId, m.id, m.isDirect, m.speakerKey ?? null])
 const RETENTION_MS = 30 * 60_000
@@ -98,7 +110,7 @@ export class AskReplies {
       if (!response.busy) { this.responses.delete(source); completed-- }
     }
   }
-  send(driver: ChatDriver, message: ChatMessage, text: string, origin?: AskOrigin | SummaryPrompt, isCurrent: () => boolean = () => true) {
+  send(driver: ChatDriver, message: ChatMessage, text: string, origin?: AskOrigin | WeatherContext | SummaryPrompt, isCurrent: () => boolean = () => true) {
     return Effect.suspend(() => {
       if (!isCurrent()) return Effect.void
       const source = sourceOf(message), prior = this.responses.get(source)

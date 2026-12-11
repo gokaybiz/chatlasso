@@ -17,6 +17,9 @@ export function isProvider(value: unknown): value is SummaryProvider {
     (value.answerGeneral === undefined || Predicate.isFunction(value.answerGeneral)) &&
     (value.describeTopics === undefined || Predicate.isFunction(value.describeTopics)) &&
     (value.planIntent === undefined || Predicate.isFunction(value.planIntent)) &&
+    (value.planWeather === undefined || Predicate.isFunction(value.planWeather)) &&
+    (value.answerWeather === undefined || Predicate.isFunction(value.answerWeather)) &&
+    (value.verifyWeatherAnswer === undefined || Predicate.isFunction(value.verifyWeatherAnswer)) &&
     (value.pickMemories === undefined || Predicate.isFunction(value.pickMemories)) &&
     (value.windowReasoner === undefined || (Predicate.isObject(value.windowReasoner) &&
       Predicate.isFunction(value.windowReasoner.plan) && Predicate.isFunction(value.windowReasoner.write) && Predicate.isFunction(value.windowReasoner.check)))
@@ -54,6 +57,6 @@ export async function loadProvider(env: NodeJS.ProcessEnv, registrations: readon
   let value: unknown
   try { value = (await import(pathToFileURL(resolve(selection.modulePath)).href)).default }
   catch { throw new Error("Could not load CHAT_PROVIDER_MODULE. Check its path and dependencies.") }
-  if (!isProvider(value)) throw new Error("CHAT_PROVIDER_MODULE must export a default SummaryProvider: summarize is required; pickMemories, merge, selectEvidence, answer, answerExamples, verifyAnswer, reviewAnswer, answerGeneral, describeTopics, planFollowUp and verifyFollowUp must be methods when provided. Optional windowReasoner requires plan, write and check methods.")
+  if (!isProvider(value)) throw new Error("CHAT_PROVIDER_MODULE must export a default SummaryProvider: summarize is required; pickMemories, merge, selectEvidence, answer, answerExamples, verifyAnswer, reviewAnswer, answerGeneral, describeTopics, planFollowUp, verifyFollowUp, planWeather, answerWeather and verifyWeatherAnswer must be methods when provided. Optional windowReasoner requires plan, write and check methods.")
   return requireActiveProvider(value)
 }
