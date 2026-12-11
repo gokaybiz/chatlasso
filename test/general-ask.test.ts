@@ -127,6 +127,29 @@ test("general model hook is optional, separate and strict while legacy operation
   assert.equal(makeModelProvider(legacy).answerGeneral, undefined)
 })
 
+test("standalone Turkish nbr greeting routes to Turkish without misclassifying English NBR questions", async () => {
+  for (const question of ["nbr", "nbr?", "  NBR!  "]) assert.equal(questionLanguage(question, "en"), "tr")
+  assert.equal(questionLanguage("What does nbr mean?", "en"), "en")
+  assert.equal(questionLanguage("What is NBR rubber?", "en"), "en")
+  assert.equal(questionLanguage("nbr ne demek?", "en"), "tr")
+  assert.equal(questionLanguage("hey, what is up?", "en"), "en")
+
+  let captured: ModelRequest<"answerGeneral"> | undefined
+  const provider = makeModelProvider(() => Effect.fail(new Error("unused")), {
+    generateGeneralText: request => Effect.sync(() => {
+      captured = request
+      return '{"status":"answered","answer":"Merhaba!"}'
+    })
+  })
+  const question = "nbr?"
+  const { replies } = await run([question], provider, { [question]: { kind: "chat", window: null, text: null } })
+  assert.deepEqual(replies, ["Merhaba!"])
+  assert.equal((JSON.parse(captured!.input) as { question: string }).question, question)
+  assert.match(captured!.instructions, /selected reply language identified by this trusted ISO language tag: tr/)
+  assert.match(captured!.instructions, /do not expand, translate or define them unless the user explicitly asks for their meaning or translation/)
+  assert.match(captured!.instructions, /or the context is technical/)
+})
+
 test("ASCII Turkish phrase routes to Turkish without treating the name Kim alone as Turkish", () => {
   assert.equal(questionLanguage("isvec'te kim iktidar?", "en"), "tr")
   assert.equal(questionLanguage("Fransa’da kim iktidarda?", "en"), "tr")
