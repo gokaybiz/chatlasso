@@ -8,8 +8,8 @@ import { copyFor, mentionText, replyText } from "../i18n/catalog.js"
 import { countText, hasLetterOperands } from "./count-text.js"
 import { decideSummaryScope, needsScope, numericScopeLiteral, type SummarySlot, type SummaryDecision } from "../summary/scope.js"
 
-type Action = AskIntent | SummaryDecision | { readonly kind: "chat" } | { readonly kind: "reply"; readonly text: string } | { readonly kind: "memory-recall"; readonly text: string }
-const reply = (text: string): Action => ({ kind: "reply", text })
+type Action = AskIntent | SummaryDecision | { readonly kind: "chat" } | { readonly kind: "reply"; readonly text: string; readonly followUp?: "answer" }
+const reply = (text: string, followUp?: "answer"): Action => ({ kind: "reply", text, ...(followUp && { followUp }) })
 const validKey = (s: unknown): s is string => typeof s === "string" && !!s.trim() && s.length <= 512 && !s.includes("\0")
 interface Services {
   readonly planner: Pick<SummaryProvider, "planIntent" | "pickMemories">
@@ -17,15 +17,18 @@ interface Services {
   readonly identity?: (request: ChatMessage) => MemoryIdentity | undefined
 }
 
-/** Even a misclassified argument can only produce a summary or another scope prompt. */
+/** Interpret a pending argument without granting authority to execute a different task. */
 export const fillSummaryScope = Effect.fn("ChatLasso.fillSummaryScope")(function*(planner: Pick<SummaryProvider, "planIntent">, slot: SummarySlot,
-  utterance: string, context: LanguageContext, anchor: number, max: number, maxChars: number): Effect.fn.Return<SummaryDecision> {
+  utterance: string, context: LanguageContext, anchor: number, max: number, maxChars: number): Effect.fn.Return<SummaryDecision | { readonly kind: "not-argument" }> {
   const literal = decideSummaryScope(utterance, max, anchor, slot)
   if (literal) return literal
   if (numericScopeLiteral(utterance) || !planner.planIntent || JSON.stringify(intentInput(utterance, slot.missing)).length > maxChars) return needsScope(slot)
   const raw = yield* planner.planIntent(utterance, context, slot.missing).pipe(Effect.catch(() => Effect.succeed(undefined)))
   const result = resolveIntent(raw, utterance, max, anchor, slot)
-  return result?.kind === "summary" || result?.kind === "summary-needs-input" ? result : needsScope(slot)
+  if (result?.kind === "summary" || result?.kind === "summary-needs-input") return result
+  const independent = resolveIntent(raw, utterance, max, anchor)
+  return independent && independent.kind !== "summary" && independent.kind !== "summary-needs-input" && independent.kind !== "clarify" && independent.kind !== "refuse"
+    ? { kind: "not-argument" } : needsScope(slot)
 })
 
 /** No history or delivery capability here. Only a checked intent can reach a scoped memory function. */
@@ -42,7 +45,7 @@ export const addressedAction = Effect.fn("ChatLasso.addressedAction")(function*(
       const supplied = intent.kind === "countLetter" ? hasLetterOperands(message.text, intent.text, intent.needle) : message.text.includes(intent.text)
       if (!supplied) return reply(ui.clarify)
       const count = countText(intent.kind, intent.text, intent.kind === "countLetter" ? intent.needle : undefined, context.language)
-      return reply(String(count))
+      return reply(String(count), "answer")
     }
     case "readLink": return reply(ui.clarify)
     case "chat": return { kind: "chat" }
@@ -78,7 +81,7 @@ export const addressedAction = Effect.fn("ChatLasso.addressedAction")(function*(
       if (!selectedRows) return reply(ui.failed)
       const provenance = copyFor(context.language).memoryProvenance
       return selectedRows.length
-        ? { kind: "memory-recall", text: selectedRows.map(note => `• ${note.text}${note.savedByLabel ? ` ${provenance.savedBy(note.savedByLabel)}` : ` ${provenance.unknown}`}${note.sourceLabel ? provenance.source(note.sourceLabel) : ""}`).join("\n") }
+        ? reply(selectedRows.map(note => `• ${note.text}${note.savedByLabel ? ` ${provenance.savedBy(note.savedByLabel)}` : ` ${provenance.unknown}`}${note.sourceLabel ? provenance.source(note.sourceLabel) : ""}`).join("\n"), "answer")
         : reply(ui.noNotes)
     }
   }

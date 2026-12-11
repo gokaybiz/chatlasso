@@ -192,6 +192,35 @@ export const runBot = Effect.fn("ChatLasso.run")(function*(driver: ChatDriver, p
     return true
   })
 
+  // Both ordinary addressing and a new task attached to a scope prompt use the same dispatcher.
+  const handleAddressed = Effect.fnUntraced(function*(message: ChatMessage, utterance: string, language: string,
+    parent: Exclude<ReplyTarget, { readonly kind: "summary-scope" }> | undefined, current: () => boolean) {
+    const planned = yield* revisions.generate(message, addressedAction({ planner: provider, memory: options.memory, identity: driver.memoryIdentity && (r => driver.memoryIdentity!(r)) },
+      message, utterance, { language, botName }, max, maxChars, current).pipe(
+      Effect.catch(() => Effect.succeed({ kind: "reply" as const, text: mentionText(language).failed }))))
+    if (Option.isNone(planned) || !current()) return
+    const action = planned.value
+    if (action.kind === "reply") {
+      const sender = senderHashOf(message)
+      const text = sender ? redactSenderHashes(action.text, h => h === sender) : action.text
+      return yield* sendReply(message, text, "followUp" in action && action.followUp === "answer"
+        ? { kind: "standalone", language, turns: appendStandaloneTurn([], utterance, text) } : undefined)
+    }
+    if (action.kind === "summary-needs-input" || action.kind === "summary") return yield* summaryStep(message, message, language, action)
+    // Recheck after classification: an expired quote must not swallow an independently addressed request.
+    const target = parent && parentConfirmed(parent, message) ? parent : undefined
+    if (target) revisions.authorizeParent(message, target)
+    if (action.kind === "chat") {
+      if (message.isDirect && !message.revision && driver.recordDirectOriginal) yield* driver.recordDirectOriginal(message)
+      if (target?.kind === "grounded" && provider.planFollowUp && provider.verifyFollowUp) {
+        return yield* handleTask({ message, task: { kind: "ask", question: utterance, window: target.window }, followup: target, inheritWindow: true, dialogueOnly: true })
+      }
+      return yield* handleTask({ message, task: { kind: "general", question: utterance }, followup: target?.kind === "standalone" ? target : undefined })
+    }
+    const inherit = !action.explicitWindow && target?.kind === "grounded" ? target : undefined
+    return yield* handleTask({ message, task: { kind: "ask", window: inherit?.window ?? action.window, question: utterance }, followup: target, inheritWindow: !!inherit })
+  })
+
   const handle = Effect.fnUntraced(function*({ message, route, retryAt, current }: Incoming) {
     if (!current()) return
     if (route.kind === "help") return yield* sendReply(message, mentionText(defaultLanguage).help(botName))
@@ -206,10 +235,14 @@ export const runBot = Effect.fn("ChatLasso.run")(function*(driver: ChatDriver, p
     if (parent?.kind === "summary-scope") {
       if (!parentConfirmed(parent, message)) return
       const interpreted = yield* revisions.generate(message, fillSummaryScope(provider, parent.slot, utterance, { language: parent.language, botName }, parent.root.timestamp, max, maxChars))
-      if (Option.isNone(interpreted) || !current() || !parentConfirmed(parent, message) ||
-        (parent.state === "delivered" && !replies.consumeScope(parent, message))) return
+      if (Option.isNone(interpreted) || !current() || !parentConfirmed(parent, message)) return
+      if (interpreted.value.kind === "not-argument" && route.kind === "addressed") {
+        return yield* handleAddressed(message, utterance, questionLanguage(utterance, defaultLanguage), undefined, current)
+      }
+      if (parent.state === "delivered" && !replies.consumeScope(parent, message)) return
       revisions.authorizeParent(message, parent)
-      return yield* summaryStep(message, parent.root, parent.language, interpreted.value)
+      return yield* summaryStep(message, parent.root, parent.language, interpreted.value.kind === "not-argument"
+        ? { kind: "summary-needs-input", slot: parent.slot } : interpreted.value)
     }
     if (route.kind === "continue") {
       const prior = parent
@@ -230,33 +263,7 @@ export const runBot = Effect.fn("ChatLasso.run")(function*(driver: ChatDriver, p
       // Only planning/lookup is cancellable. A dispatched native send must retain its settled identity.
       if ((yield* handleQuoted(message, utterance, language, current)) || !current()) return
     }
-    const planned = yield* revisions.generate(message, addressedAction({ planner: provider, memory: options.memory, identity: driver.memoryIdentity && (r => driver.memoryIdentity!(r)) },
-      message, utterance, { language, botName }, max, maxChars, current).pipe(
-      Effect.catch(() => Effect.succeed({ kind: "reply" as const, text: mentionText(language).failed }))))
-    if (Option.isNone(planned) || !current()) return
-    const action = planned.value
-    if (action.kind === "reply") {
-      const sender = senderHashOf(message)
-      return yield* sendReply(message, sender ? redactSenderHashes(action.text, h => h === sender) : action.text)
-    }
-    if (action.kind === "memory-recall") {
-      const sender = senderHashOf(message)
-      const text = sender ? redactSenderHashes(action.text, h => h === sender) : action.text
-      return yield* sendReply(message, text, { kind: "standalone", language, turns: appendStandaloneTurn([], utterance, text) })
-    }
-    if (action.kind === "summary-needs-input" || action.kind === "summary") return yield* summaryStep(message, message, language, action)
-    // Recheck after classification: an expired quote must not swallow an independently addressed request.
-    const target = parent && parentConfirmed(parent, message) ? parent : undefined
-    if (target) revisions.authorizeParent(message, target)
-    if (action.kind === "chat") {
-      if (message.isDirect && !message.revision && driver.recordDirectOriginal) yield* driver.recordDirectOriginal(message)
-      if (target?.kind === "grounded" && provider.planFollowUp && provider.verifyFollowUp) {
-        return yield* handleTask({ message, task: { kind: "ask", question: utterance, window: target.window }, followup: target, inheritWindow: true, dialogueOnly: true })
-      }
-      return yield* handleTask({ message, task: { kind: "general", question: utterance }, followup: target?.kind === "standalone" ? target : undefined })
-    }
-    const inherit = !action.explicitWindow && target?.kind === "grounded" ? target : undefined
-    return yield* handleTask({ message, task: { kind: "ask", window: inherit?.window ?? action.window, question: utterance }, followup: target, inheritWindow: !!inherit })
+    return yield* handleAddressed(message, utterance, language, parent, current)
   })
   const workers = yield* jobs.runWorkers(queued => handle(queued).pipe(
     Effect.catchCause(cause => Cause.hasInterrupts(cause) ? Effect.interrupt : Effect.logWarning("Could not deliver a chat reply")),

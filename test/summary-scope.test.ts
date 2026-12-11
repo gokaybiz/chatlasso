@@ -115,23 +115,20 @@ test("only a reply to the delivered scope prompt fills it, once, for the exact o
   assert.deepEqual(result.inputs, [["Earlier.", "Before the request."]])
 })
 
-test("a natural partial date, invalid date and unrelated addressed task cannot widen or switch the pending summary", async () => {
+test("a natural partial date, invalid date and explicitly addressed new task cannot widen the pending summary", async () => {
   const last = reply("last", "unrelated", "2025-03-03"), known = "2025-03-01"
-  const result = await exchange({ root, first: null, stopAfter: "last", after: {
+  const result = await exchange({ root, first: null, stopAfter: "invalid", after: {
     root: [reply("from", "root", "From March first, 2025.")], from: [reply("invalid", "from", "2025-02-30")],
     invalid: [reply("unrelated", "invalid", "@Gokai remember BLUE")], unrelated: [last] },
     plan: (q, slot) => { if (slot === "scope") return summary(known + "..")
-      assert.equal(q, "remember BLUE"); assert.equal(slot, "end"); return { kind: "remember", window: null, text: "BLUE" } },
+      assert.equal(q, "remember BLUE"); return { kind: "remember", window: null, text: "BLUE" } },
     rows: [message("before", "Too early.", { timestamp: day(1) - 1 }), message("first", "First.", { timestamp: day(1) }),
       message("last-in-range", "Last.", { timestamp: day(4) - 1 }), message("after", "Too late.", { timestamp: day(4) })] })
-  assert.deepEqual(result.plans, [["Please summarize our conversation.", undefined], ["From March first, 2025.", "scope"], ["remember BLUE", "end"]])
-  assert.deepEqual(result.sent.map(s => [s.target.id, s.reads, s.summaries]), [["root",0,0], ["from",0,0], ["invalid",0,0], ["unrelated",0,0], ["last",1,1]])
-  for (const s of result.sent.slice(1, 4)) assert.match(s.text, /2025-03-01.*through which UTC date/)
-  assert.equal(result.reads[0]!.anchor, root); assert.equal(result.sent.at(-1)!.target, last)
-  assert.deepEqual(result.reads[0]!.query, { limit: 20_001, since: day(1), until: day(4) })
-  assert.deepEqual(result.inputs, [["First.", "Last."]])
-  assert.deepEqual(result.reports[0]!.window, { kind: "time", before: day(4), since: day(1) })
-  assert.equal(result.reports[0]!.coverage.complete, false, "the driver returned rows past the explicit end")
+  assert.deepEqual(result.plans, [["Please summarize our conversation.", undefined], ["From March first, 2025.", "scope"], ["remember BLUE", "end"], ["remember BLUE", undefined]])
+  assert.deepEqual(result.sent.map(s => [s.target.id, s.reads, s.summaries]), [["root",0,0], ["from",0,0], ["invalid",0,0], ["unrelated",0,0]])
+  for (const s of result.sent.slice(1, 3)) assert.match(s.text, /2025-03-01.*through which UTC date/)
+  assert.deepEqual(result.reads, [])
+  assert.deepEqual(result.inputs, [])
 })
 
 test("a through-date asks only for the start; the original same-day cutoff and overflow sentinel still apply", async () => {

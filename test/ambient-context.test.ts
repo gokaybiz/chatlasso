@@ -299,6 +299,8 @@ test("confirmed ownership has one global 128-response bound, excludes stale send
 test("retrieval scope does not turn an answer into a summary, calendar asks normalize, and ASCII Turkish notes use Turkish", () => {
   const answer = resolveIntent({ kind: "ask", window: "4", text: null }, "read last 4 and answer the question directed at you", 50, Date.UTC(2025, 0, 10))
   assert.deepEqual(answer, { kind: "ask", window: { kind: "count", count: 4 }, explicitWindow: true })
+  const creative = resolveIntent({ kind: "ask", window: "10", text: null }, "use the last 10 messages to write a playful vocabulary piece", 50, Date.UTC(2025, 0, 10))
+  assert.deepEqual(creative, { kind: "ask", window: { kind: "count", count: 10 }, explicitWindow: true })
   const summary = resolveIntent({ kind: "summary", window: "4", text: null }, "summarize the last 4 messages", 50, Date.UTC(2025, 0, 10))
   assert.equal(summary?.kind, "summary")
   const calendar = resolveIntent({ kind: "ask", window: "2025-01-01..2025-01-03", text: null }, "what happened on these dates?", 50, Date.UTC(2025, 0, 10))

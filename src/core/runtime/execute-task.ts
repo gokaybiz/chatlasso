@@ -258,12 +258,12 @@ const report = Effect.fn("ChatLasso.report")(function*(
   })
   const rendered = records.length ? summarizeRecords(records, provider, maxChars, writing).pipe(
     Effect.flatMap(summary => {
-      if (summary === undefined) return Effect.succeed(ui.summaryTooLarge)
-      if (summary === null) return Effect.succeed(ui.summaryNoContent)
-      return format(summary)
+      if (summary === undefined) return Effect.succeed(botReply(ui.summaryTooLarge))
+      if (summary === null) return Effect.succeed(botReply(ui.summaryNoContent))
+      return format(summary).pipe(Effect.map(text => botReply(text, "answer")))
     })
-  ) : format(null)
-  return yield* rendered.pipe(Effect.catch(() => Effect.succeed(ui.summaryFailed)), Effect.map(text => botReply(text)))
+  ) : format(null).pipe(Effect.map(text => botReply(text)))
+  return yield* rendered.pipe(Effect.catch(() => Effect.succeed(botReply(ui.summaryFailed))))
 })
 
 export function makeTaskRunner(context: TaskContext, replies: AskReplies, defaultLanguage: string) {
@@ -303,6 +303,10 @@ export function makeTaskRunner(context: TaskContext, replies: AskReplies, defaul
           const prior = branch?.kind === "standalone" ? branch.turns : []
           return yield* send(text, { kind: "standalone", language,
             turns: appendStandaloneTurn(prior, job.task.question, text), ...(job.quoted && { quoted: job.quoted }) })
+        }
+        if (job.task.kind === "summary") {
+          return yield* send(text, { kind: "grounded", root: job.task.root, window: job.task.window,
+            question: job.task.root.text, language, turns: appendTurn([], job.task.root, job.task.root.text, text, []) })
         }
         if (job.task.kind !== "ask") return yield* send(text)
         const origin = branch?.kind === "grounded" ? branch : undefined
