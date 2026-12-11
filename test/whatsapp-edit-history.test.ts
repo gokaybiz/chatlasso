@@ -1,4 +1,5 @@
 import assert from "node:assert/strict"
+import { createCipheriv, hkdfSync } from "node:crypto"
 import { test } from "node:test"
 import { mkdtemp, rm } from "node:fs/promises"
 import { tmpdir } from "node:os"
@@ -71,6 +72,97 @@ test("only matching provisional author rows promote; invalidated and ordinary ID
     assert.deepEqual(store.select(anchor, { limit: 1 }).map(row => [row.id, row.text, row.speakerKey]),
       [[confirmed.id, confirmed.text, confirmed.speakerKey]])
   } finally { store.close() }
+})
+
+test("secret MESSAGE_EDIT decrypts an independently encoded peer payload and authenticates before ciphertext access", async t => {
+  const root = await mkdtemp(join(tmpdir(), "wa-secret-edit-"))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  let now = 10
+  const store = new HistoryStore(root, "9999@lid"), edits = new WhatsAppLiveEdits(() => now)
+  const secret = Buffer.alloc(32, 0x37), iv = Buffer.alloc(12, 0x29)
+  try {
+    const original = message("secret-source", "Gokai old")
+    const sequence = store.reserveDirect(original)!
+    const event = { ...original, sequence }
+    const nativeKey = { remoteJid: peer, fromMe: false, id: original.id }
+    edits.remember(event, peer, nativeKey, secret)
+    const plaintext = Buffer.from(proto.Message.encode({ protocolMessage: {
+      key: { id: original.id }, type: proto.Message.ProtocolMessage.Type.MESSAGE_EDIT,
+      timestampMs: 100001, editedMessage: { conversation: "Gokai new" }
+    } }).finish())
+    const key = Buffer.from(hkdfSync("sha256", secret, Buffer.alloc(32), Buffer.from(`${original.id}${peer}${peer}Message Edit`), 32))
+    const cipher = createCipheriv("aes-256-gcm", key, iv)
+    const encrypted = Buffer.concat([cipher.update(plaintext), cipher.final(), cipher.getAuthTag()])
+    const raw = { key: { ...nativeKey, id: "edit-notification" }, message: { secretEncryptedMessage: {
+      targetMessageKey: { id: original.id, remoteJid: peer, fromMe: true },
+      secretEncType: proto.Message.SecretEncryptedMessage.SecretEncType.MESSAGE_EDIT, encIv: iv, encPayload: encrypted
+    } } }
+    const accepted = edits.edit(raw as never, { id: "1111@s.whatsapp.net", lid: "9999@lid" }, store)
+    assert.equal(accepted?.message.text, "Gokai new")
+    assert.equal(accepted?.message.id, original.id)
+    assert.equal(accepted?.message.revision?.editedAt, 100001)
+
+    const binaryOriginal = message("binary-source", "Gokai old")
+    const binaryEvent = { ...binaryOriginal, sequence: store.reserveDirect(binaryOriginal)! }
+    const binaryKey = { remoteJid: peer, fromMe: false, id: binaryOriginal.id }
+    edits.remember(binaryEvent, peer, binaryKey, secret)
+    const mediaKey = Buffer.alloc(32, 0x5a)
+    const binaryClear = Buffer.from(proto.Message.encode({ protocolMessage: {
+      key: { id: binaryOriginal.id }, type: proto.Message.ProtocolMessage.Type.MESSAGE_EDIT,
+      timestampMs: 100002, editedMessage: { imageMessage: { mediaKey, caption: "Gokai binary caption" } }
+    } }).finish())
+    const binaryDerived = Buffer.from(hkdfSync("sha256", secret, Buffer.alloc(32), Buffer.from(`${binaryOriginal.id}${peer}${peer}Message Edit`), 32))
+    const binaryIv = Buffer.alloc(12, 0x31), binaryCipher = createCipheriv("aes-256-gcm", binaryDerived, binaryIv)
+    const binaryEncrypted = Buffer.concat([binaryCipher.update(binaryClear), binaryCipher.final(), binaryCipher.getAuthTag()])
+    const binaryAccepted = edits.edit({ key: { ...binaryKey, id: "binary-edit" }, message: { secretEncryptedMessage: {
+      targetMessageKey: { id: binaryOriginal.id, remoteJid: "1111@s.whatsapp.net", fromMe: true },
+      secretEncType: proto.Message.SecretEncryptedMessage.SecretEncType.MESSAGE_EDIT,
+      encIv: binaryIv, encPayload: binaryEncrypted
+    } } } as never, { id: "1111@s.whatsapp.net", lid: "9999@lid" }, store)
+    assert.equal(binaryAccepted?.quote.message?.imageMessage?.caption, "Gokai binary caption")
+    assert.deepEqual(Buffer.from(binaryAccepted!.quote.message!.imageMessage!.mediaKey!), mediaKey,
+      "decoded binary metadata remains intact after consuming the decoded message")
+    binaryDerived.fill(0)
+
+    const guarded = { ...raw, key: { ...nativeKey, id: "unknown" }, message: { secretEncryptedMessage: {
+      targetMessageKey: { id: "unknown-source" }, secretEncType: proto.Message.SecretEncryptedMessage.SecretEncType.MESSAGE_EDIT,
+      encIv: iv, get encPayload() { throw new Error("ciphertext accessed before source proof") }
+    } } }
+    assert.equal(edits.edit(guarded as never, { id: "1111@s.whatsapp.net", lid: "9999@lid" }, store), undefined)
+
+    const badTag = Buffer.from(encrypted); badTag[badTag.length - 1] ^= 1
+    const bad = { ...raw, key: { ...nativeKey, id: "bad-edit" }, message: { secretEncryptedMessage: {
+      targetMessageKey: { id: original.id }, secretEncType: proto.Message.SecretEncryptedMessage.SecretEncType.MESSAGE_EDIT, encIv: iv, encPayload: badTag
+    } } }
+    assert.equal(edits.edit(bad as never, { id: "1111@s.whatsapp.net", lid: "9999@lid" }, store), undefined)
+    const wrongType = { ...raw, message: { secretEncryptedMessage: { ...raw.message.secretEncryptedMessage,
+      secretEncType: 1, get encPayload() { throw new Error("wrong type accessed ciphertext") } } } }
+    assert.equal(edits.edit(wrongType as never, { id: "1111@s.whatsapp.net", lid: "9999@lid" }, store), undefined)
+    const wrongIv = { ...raw, message: { secretEncryptedMessage: { ...raw.message.secretEncryptedMessage,
+      encIv: Buffer.alloc(11), get encPayload() { throw new Error("bad IV accessed ciphertext") } } } }
+    assert.equal(edits.edit(wrongIv as never, { id: "1111@s.whatsapp.net", lid: "9999@lid" }, store), undefined)
+    const ambiguous = { ...raw, message: { ...raw.message, protocolMessage: { type: proto.Message.ProtocolMessage.Type.MESSAGE_EDIT } } }
+    assert.equal(edits.edit(ambiguous as never, { id: "1111@s.whatsapp.net", lid: "9999@lid" }, store), undefined)
+    assert.equal(edits.isCurrent(event), false)
+    const internals = edits as unknown as { originals: Map<string, { messageSecret?: Buffer }> }
+    assert.deepEqual(internals.originals.get(`${peer}\0${original.id}`)?.messageSecret, secret,
+      "the cache owns an independent secret copy")
+    now += 30 * 60_000
+    const expired = { ...raw, key: { ...nativeKey, id: "expired" } }
+    assert.equal(edits.edit(expired as never, { id: "1111@s.whatsapp.net", lid: "9999@lid" }, store), undefined)
+    assert.ok(internals.originals.get(`${peer}\0${original.id}`)?.messageSecret?.every(byte => byte === 0),
+      "expiry wipes the cached secret")
+    const first = message("capacity-0", "old")
+    edits.remember({ ...first, sequence: 1 }, peer, { remoteJid: peer, fromMe: false, id: first.id }, secret)
+    const firstCachedSecret = internals.originals.get(`${peer}\0${first.id}`)!.messageSecret!
+    for (let i = 1; i <= 4_096; i++) {
+      const next = message(`capacity-${i}`, "old")
+      edits.remember({ ...next, sequence: i + 1 }, peer, { remoteJid: peer, fromMe: false, id: next.id }, secret)
+    }
+    assert.equal(internals.originals.size, 4_096)
+    assert.ok(firstCachedSecret.every(byte => byte === 0),
+      "capacity eviction wipes the oldest cached secret")
+  } finally { edits.clear(); store.close() }
 })
 
 test("an authenticated mention-only edit retains its empty cleaned body instead of exposing a native ID as a question", async t => {

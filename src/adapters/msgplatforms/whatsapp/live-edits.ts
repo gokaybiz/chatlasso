@@ -1,6 +1,7 @@
-import { proto, type Contact, type WAMessage, type WAMessageKey } from "@whiskeysockets/baileys"
+import { aesDecryptGCM, hmacSign, jidNormalizedUser, proto, type Contact, type WAMessage, type WAMessageKey } from "@whiskeysockets/baileys"
+import { directJid } from "./config.js"
 import type { ChatMessage } from "../../../core/bot.js"
-import { envelopeIdentity } from "./identity.js"
+import { envelopeIdentity, nativePhoneJid } from "./identity.js"
 import { hasProtectedContent, makeWhatsAppParser } from "./messages.js"
 import type { HistoryStore } from "./history.js"
 
@@ -30,6 +31,10 @@ function editProtocol(message: WAMessage["message"]): { readonly protocol?: Edit
   return { protected: protectedPayload, malformed: false }
 }
 
+const trustedAliases = (...values: readonly (string | null | undefined)[]) => [...new Set(values
+  .filter((value): value is string => typeof value === "string" && directJid(value))
+  .map(jidNormalizedUser))].slice(0, 5)
+
 interface Original {
   readonly chat: string
   readonly id: string
@@ -44,6 +49,7 @@ interface Original {
   readonly senderHash?: string
   readonly direct: boolean
   readonly nativeKey: WAMessageKey
+  readonly messageSecret?: Buffer
   readonly version: OriginalVersion
 }
 
@@ -57,7 +63,11 @@ export class WhatsAppLiveEdits {
   private closed = false
   constructor(private readonly now: () => number = () => performance.now()) {}
 
-  clear() { this.closed = true; this.originals.clear() }
+  clear() {
+    this.closed = true
+    for (const source of this.originals.values()) source.messageSecret?.fill(0)
+    this.originals.clear()
+  }
   private key(chat: string, id: string) { return `${chat}\0${id}` }
 
   /** A known issued request remains bound to its live source even after lookup-cache eviction. */
@@ -82,7 +92,7 @@ export class WhatsAppLiveEdits {
     return true
   }
 
-  remember(message: ChatMessage, author: string, nativeKey: WAMessageKey) {
+  remember(message: ChatMessage, author: string, nativeKey: WAMessageKey, messageSecret?: Uint8Array | null) {
     if (this.closed) return false
     const key = this.key(message.chatId, message.id)
     const known = this.originals.get(key)
@@ -100,10 +110,15 @@ export class WhatsAppLiveEdits {
       speakerKey: message.speakerKey, speakerName: message.speakerName, speaker: message.speaker,
       senderHash: message.senderHash, direct: message.isDirect,
       nativeKey: Object.freeze({ ...nativeKey }),
+      ...(messageSecret instanceof Uint8Array && messageSecret.byteLength === 32 ? { messageSecret: Buffer.from(messageSecret) } : {}),
       version: { expires: this.now() + RETENTION_MS, latestEditStamp: 0, replyStarted: false }
     })
     this.issued.set(message, this.originals.get(key)!.version)
-    while (this.originals.size > MAX_SOURCES) this.originals.delete(this.originals.keys().next().value!)
+    while (this.originals.size > MAX_SOURCES) {
+      const oldest = this.originals.values().next().value as Original | undefined
+      oldest?.messageSecret?.fill(0)
+      this.originals.delete(this.originals.keys().next().value!)
+    }
     return true
   }
 
@@ -112,19 +127,78 @@ export class WhatsAppLiveEdits {
     if (this.closed) return
     const outer = envelopeIdentity(raw, me)
     if (!outer || (outer.chat !== raw.key.remoteJid && !outer.direct)) return
-    const candidate = editProtocol(raw.message)
-    const pm = candidate.protocol
-    if (candidate.malformed || !pm) return
-    const targetId = pm.key?.id
+    const secretEdit = raw.message?.secretEncryptedMessage
+    const protocolCandidate = secretEdit ? undefined : editProtocol(raw.message)
+    if (secretEdit && (raw.key.isViewOnce || Object.keys(raw.message ?? {}).some(key => key !== "secretEncryptedMessage" && key !== "messageContextInfo"))) return
+    const pm = protocolCandidate?.protocol
+    if (protocolCandidate?.malformed) return
+    const targetKey = secretEdit?.targetMessageKey ?? pm?.key
+    const targetId = targetKey?.id
     if (typeof targetId !== "string" || !targetId.trim()) return
     const source = this.originals.get(this.key(outer.chat, targetId))
-    if (!source || source.version.expires <= this.now() || source.chat !== outer.chat || source.author !== outer.author || source.fromSelf !== raw.key.fromMe || source.direct !== outer.direct) return
-    const editedAt = Number(pm.timestampMs)
+    if (!source || source.version.expires <= this.now() || source.chat !== outer.chat || source.author !== outer.author || source.fromSelf !== raw.key.fromMe || source.direct !== outer.direct) {
+      if (source && source.version.expires <= this.now()) source.messageSecret?.fill(0)
+      return
+    }
+    let candidate = protocolCandidate
+    let editedAt: number
+    if (secretEdit) {
+      const targetRemote = targetKey?.remoteJid
+      const ownAliases = trustedAliases(me.id, me.lid, nativePhoneJid(me.phoneNumber))
+      const peerAliases = !source.fromSelf && source.direct
+        ? trustedAliases(source.author, source.nativeKey.remoteJid, source.nativeKey.remoteJidAlt) : []
+      const trustedCreators = trustedAliases(source.author, source.nativeKey.participant, source.nativeKey.participantAlt,
+        ...peerAliases, ...(source.fromSelf ? ownAliases : []))
+      const targetAliases = [...trustedCreators, ...peerAliases, ...(targetKey?.fromMe ? ownAliases : [])]
+      if (targetRemote != null && (source.direct
+        ? !targetAliases.includes(jidNormalizedUser(targetRemote))
+        : targetRemote !== source.chat)) return
+      const participant = targetKey?.participant
+      if (participant != null && !trustedCreators.includes(jidNormalizedUser(participant))) return
+      const secret = source.messageSecret
+      if (!secret || secret.byteLength !== 32 || secretEdit.secretEncType !== proto.Message.SecretEncryptedMessage.SecretEncType.MESSAGE_EDIT) return
+      const iv = secretEdit.encIv
+      if (!(iv instanceof Uint8Array) || iv.byteLength !== 12) return
+      const encrypted = secretEdit.encPayload
+      if (!(encrypted instanceof Uint8Array) || encrypted.byteLength < 16) return
+      // The outer proof already binds the editor to the original author; only that stored identity's aliases may enter the KDF.
+      const actorClaims = trustedCreators
+      let plaintext: Buffer | undefined, key: Buffer | undefined
+      try {
+        search: for (const creator of trustedCreators) for (const editor of actorClaims) {
+          const info = Buffer.from(`${targetId}${creator}${editor}Message Edit`, "utf8")
+          const prk = hmacSign(secret, Buffer.alloc(32))
+          key = hmacSign(Buffer.concat([info, Buffer.from([1])]), prk)
+          prk.fill(0)
+          try { plaintext = aesDecryptGCM(Buffer.from(encrypted), key, Buffer.from(iv), Buffer.alloc(0)); break search }
+          catch { key.fill(0); key = undefined }
+        }
+        if (!plaintext) return
+        const decoded = proto.Message.decode(plaintext)
+        const inner = decoded.protocolMessage
+        const innerKey = inner?.key
+        if (!inner || inner.type !== proto.Message.ProtocolMessage.Type.MESSAGE_EDIT || !inner.editedMessage || (innerKey?.id != null && innerKey.id !== targetId)) return
+        const innerRemote = innerKey?.remoteJid
+        if (innerRemote != null && (source.direct
+          ? ![...trustedCreators, ...peerAliases, ...(innerKey?.fromMe ? ownAliases : [])].includes(jidNormalizedUser(innerRemote))
+          : innerRemote !== source.chat)) return
+        const innerParticipant = innerKey?.participant
+        if (innerParticipant != null && !trustedCreators.includes(jidNormalizedUser(innerParticipant))) return
+        editedAt = Number(inner.timestampMs)
+        candidate = { protocol: inner, protected: false, malformed: false }
+      } catch { return }
+      finally { key?.fill(0) }
+    } else {
+      if (!pm || !candidate) return
+      editedAt = Number(pm.timestampMs)
+    }
     if (!Number.isSafeInteger(editedAt) || editedAt <= 0 || editedAt > 8_640_000_000_000_000 ||
       editedAt < source.timestamp || editedAt <= source.version.latestEditStamp) return
 
     // Actor, scope and freshness authorize this container; protected subtrees remain unopened.
-    const editedMessage = raw.key.isViewOnce || candidate.protected ? undefined : pm.editedMessage
+    const activeProtocol = candidate?.protocol
+    if (!activeProtocol) return
+    const editedMessage = raw.key.isViewOnce || candidate?.protected ? undefined : activeProtocol.editedMessage
     const protectedPayload = editedMessage && hasProtectedContent(editedMessage)
     const wrapped = {
       ...raw,

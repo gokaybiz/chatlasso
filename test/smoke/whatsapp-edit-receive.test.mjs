@@ -1,6 +1,6 @@
 import assert from "node:assert/strict"
 import test from "node:test"
-import { createHash } from "node:crypto"
+import { createCipheriv, createHash, hkdfSync } from "node:crypto"
 import { mkdtemp, rm } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
@@ -30,7 +30,7 @@ const wrap = (message, depth = 1) => {
   return message
 }
 
-for (const own of [false, true]) for (const sameId of [false, true]) test(`SDK buffered wrapped ${own ? "owner" : "peer"} edit ${sameId ? "coalesced on source ID" : "with a distinct ID"} newly addresses the bot once and then replaces its owned reply`, { timeout: 10000 }, async t => {
+for (const own of [false, true]) for (const sameId of [false, true]) for (const encrypted of [false, true]) test(`SDK buffered ${encrypted ? "encrypted " : "wrapped "}${own ? "owner" : "peer"} edit ${sameId ? "coalesced on source ID" : "with a distinct ID"} newly addresses the bot once and then replaces its owned reply`, { timeout: 10000 }, async t => {
   const root = await mkdtemp(join(tmpdir(), "wa-sdk-edit-receive-"))
   const auth = await useMultiFileAuthState(join(root, "whatsapp-account-default", "auth"))
   auth.state.creds.me = me
@@ -47,7 +47,9 @@ for (const own of [false, true]) for (const sameId of [false, true]) test(`SDK b
   ev.on("messages.update", rows => updates.push(...rows.map(row => Object.keys(row.update.message ?? {}))))
   const key = { remoteJid: room, id: "test-original", fromMe: own,
     ...(own ? {} : { participant: "2222@s.whatsapp.net", participantAlt: peer }) }
-  const original = { key, messageTimestamp: 300, message: codec({ conversation: "test" }) }
+  const sourceSecret = Buffer.alloc(32, own ? 0x41 : 0x42)
+  const original = { key, messageTimestamp: 300, message: codec({ conversation: "test",
+    ...(encrypted ? { messageContextInfo: { messageSecret: sourceSecret } } : {}) }) }
   const marker = { key: { remoteJid: room, id: "ready", fromMe: false, participant: peer }, messageTimestamp: 301, message: { conversation: "Readiness marker" } }
   const socket = { ev, user: me, groupFetchAllParticipating: async () => ({}), end: async () => {},
     requestPairingCode: async () => { throw Error("No pairing permitted") },
@@ -79,9 +81,24 @@ for (const own of [false, true]) for (const sameId of [false, true]) test(`SDK b
   await ready.promise
   assert.deepEqual(plans, [], "the original plain test is not a request")
   const publish = async (id, text, editedAt, type = "notify") => {
-    const raw = { key: { ...key, id: sameId ? key.id : id }, messageTimestamp: 300,
-      message: codec(wrap({ protocolMessage: { type: proto.Message.ProtocolMessage.Type.MESSAGE_EDIT,
-        key, timestampMs: editedAt, editedMessage: { conversation: text } } })) }
+    const editKey = { ...key, remoteJid: room }
+    let message
+    if (encrypted) {
+      const clear = Buffer.from(proto.Message.encode({ protocolMessage: { type: proto.Message.ProtocolMessage.Type.MESSAGE_EDIT,
+        key: editKey, timestampMs: editedAt, editedMessage: { conversation: text } } }).finish())
+      const iv = Buffer.alloc(12, editedAt & 0xff)
+      const creator = own ? me.lid : peer
+      const editor = own ? me.lid : peer
+      const derived = Buffer.from(hkdfSync("sha256", sourceSecret, Buffer.alloc(32), Buffer.from(`${key.id}${creator}${editor}Message Edit`), 32))
+      const cipher = createCipheriv("aes-256-gcm", derived, iv)
+      message = { messageContextInfo: { messageSecret: Buffer.alloc(32, 0x7d) },
+        secretEncryptedMessage: { targetMessageKey: { ...editKey, fromMe: true },
+        secretEncType: proto.Message.SecretEncryptedMessage.SecretEncType.MESSAGE_EDIT, encIv: iv,
+        encPayload: Buffer.concat([cipher.update(clear), cipher.final(), cipher.getAuthTag()]) } }
+      derived.fill(0)
+    } else message = codec(wrap({ protocolMessage: { type: proto.Message.ProtocolMessage.Type.MESSAGE_EDIT,
+      key: editKey, timestampMs: editedAt, editedMessage: { conversation: text } } }))
+    const raw = { key: { ...key, id: sameId ? key.id : id }, messageTimestamp: 300, message }
     ev.buffer()
     try {
       await sdkUpsert(raw, type)
@@ -112,13 +129,15 @@ for (const own of [false, true]) for (const sameId of [false, true]) test(`SDK b
   }
   await publish("native-edit-1", "@gokai naber", editTimes[0])
   if (sameId) {
-    const coalesced = upserts.find(raw => raw.key.id === key.id && raw.message?.editedMessage?.message?.conversation === "@gokai naber")
-    assert.ok(coalesced, "installed SDK emitted the normalized same-ID upsert")
-    assert.equal(coalesced.messageTimestamp, 301)
-    assert.deepEqual(Object.keys(coalesced.message), ["editedMessage"])
-    assert.deepEqual(coalesced.message.editedMessage.message.conversation, "@gokai naber")
+    if (!encrypted) {
+      const coalesced = upserts.find(raw => raw.key.id === key.id && raw.message?.editedMessage?.message?.conversation === "@gokai naber")
+      assert.ok(coalesced, "installed SDK emitted the normalized same-ID upsert")
+      assert.equal(coalesced.messageTimestamp, 301)
+      assert.deepEqual(Object.keys(coalesced.message), ["editedMessage"])
+      assert.deepEqual(coalesced.message.editedMessage.message.conversation, "@gokai naber")
+    }
     await new Promise(resolve => setImmediate(resolve))
-    assert.deepEqual(plans, ["naber"], "the SDK's same-ID normalized carrier is a live addressed revision")
+    assert.deepEqual(plans, ["naber"], "the SDK's same-ID edit carrier is a live addressed revision")
     if (!own) {
       await hostileCoalesce("@gokai ATTACKER MUST NOT ROUTE AFTER")
       assert.deepEqual(plans, ["naber"], "a later hostile coalesced body cannot replace the authenticated raw revision")
@@ -146,7 +165,7 @@ for (const own of [false, true]) for (const sameId of [false, true]) test(`SDK b
   assert.deepEqual(plans, ["naber", "tekrar selam ver", "tekrar selam ver"])
   assert.equal(sends.length, 1, "re-addressing reuses the retained owned reply")
   assert.equal(edits.length, 2)
-  assert.deepEqual(updates.slice(0, 4), sameId ? [] : Array.from({ length: 4 }, () => ["editedMessage"]), "buffer updates are not treated as fresh edits")
+  assert.deepEqual(updates.slice(0, 4), sameId || encrypted ? [] : Array.from({ length: 4 }, () => ["editedMessage"]), "buffer updates are not treated as fresh edits")
   for (const [id, message] of [
     [key.id, { editedMessage: { message: { conversation: "@gokai correlated must not run" } } }],
     [key.id, codec(wrap({ protocolMessage: { type: proto.Message.ProtocolMessage.Type.MESSAGE_EDIT,
@@ -171,6 +190,7 @@ for (const own of [false, true]) for (const sameId of [false, true]) test(`SDK b
   assert.equal(sends[0].options.quoted.key.id, key.id)
   const outgoing = edits[0].message.protocolMessage
   assert.equal(outgoing.key.id, sends[0].options.messageId, "the second edit replaces the exact owned bot message")
+   assert.equal(edits[1].message.protocolMessage.key.id, sends[0].options.messageId, "re-addressing replaces the same owned bot message")
   assert.equal(outgoing.editedMessage.extendedTextMessage.text, "🤖 Yeniden selam!")
   const revised = requests.filter(message => message.revision)
   assert.deepEqual(revised.map(message => [message.id, message.timestamp, message.revision.editedAt]), [

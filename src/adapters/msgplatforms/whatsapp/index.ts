@@ -226,7 +226,7 @@ export function makeWhatsAppDriver(options: WhatsAppOptions = {}, overrides: Par
                 if (!message.historical && author) {
                   const sequence = live.store.nextSequence()
                   const event: ChatMessage = Object.freeze({ ...attribution.event(message), sequence, selfOrigin: "operator" })
-                  if (!liveEdits.remember(event, author, raw.key)) continue
+                  if (!liveEdits.remember(event, author, raw.key, raw.message?.messageContextInfo?.messageSecret)) continue
                 }
                 continue
               }
@@ -239,7 +239,7 @@ export function makeWhatsAppDriver(options: WhatsAppOptions = {}, overrides: Par
               // Only now is a live account-sent request known not to be a reply we reserved.
               const event: ChatMessage = Object.freeze({ ...attribution.event(message), sequence, selfOrigin: message.fromSelf ? "operator" : undefined })
               receipts.set(event, { raw, live, pending, author, current: () => liveEdits.isCurrent(event), beginReply: () => liveEdits.beginReply(event) })
-              if (!message.historical && author && !liveEdits.remember(event, author, raw.key)) continue
+              if (!message.historical && author && !liveEdits.remember(event, author, raw.key, raw.message?.messageContextInfo?.messageSecret)) continue
               emit(event)
             }
           } catch { end({ kind: "fatal", reason: "Could not process WhatsApp history" }) }

@@ -20,19 +20,22 @@ export function nativeUsers(...values: readonly unknown[]): NativeUsers | undefi
   return users
 }
 
+export function nativePhoneJid(value: unknown): string | undefined {
+  if (typeof value !== "string") return
+  if (!value.includes("@")) return /^[1-9]\d{6,14}$/u.test(value) ? `${value}@s.whatsapp.net` : undefined
+  if (!directJid(value) || isServiceJid(value)) return
+  const normalized = jidNormalizedUser(value)
+  return normalized.endsWith("@s.whatsapp.net") ? normalized : undefined
+}
+
 export function isOwnPhone(contact: Pick<Contact, "id" | "phoneNumber"> | undefined, ...claims: readonly unknown[]) {
   const own = new Set<string>()
-  const normalize = (value: unknown) => {
-    if (typeof value !== "string") return
-    if (value.includes("@")) return directJid(value) && !isServiceJid(value) ? jidNormalizedUser(value) : undefined
-    return /^[1-9]\d{6,14}$/u.test(value) ? `${value}@s.whatsapp.net` : undefined
-  }
   for (const value of [contact?.id, contact?.phoneNumber]) {
-    const normalized = normalize(value)
-    if (normalized?.endsWith("@s.whatsapp.net")) own.add(normalized)
+    const normalized = nativePhoneJid(value)
+    if (normalized) own.add(normalized)
   }
   return claims.some(value => {
-    const normalized = normalize(value)
+    const normalized = nativePhoneJid(value)
     return normalized !== undefined && own.has(normalized)
   })
 }
