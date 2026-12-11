@@ -39,12 +39,23 @@ function fixture() {
     advance:(n:number) => {now+=n}, active:() => active }
 }
 const protocol = (f: ReturnType<typeof fixture>, index: number) => proto.Message.fromObject(f.calls.filter(call => call.kind === "edit")[index]!.body as object).protocolMessage!
-async function issue(f: ReturnType<typeof fixture>, request = f.active()) {
+async function issue(f: ReturnType<typeof fixture>, request = f.active(), text = "answer") {
   let token: ReplyReceipt | undefined
-  await run(f.driver.reply(request, "answer", undefined, value => { token = value }))
+  await run(f.driver.reply(request, text, undefined, value => { token = value }))
   assert.ok(token)
   return token
 }
+
+test("initial send and owned native edit render balanced Markdown bold once", async () => {
+  const f = fixture(), token = await issue(f, f.active(), "This is **important**")
+  assert.deepEqual((f.calls[0]!.body as { text: string }).text, "🤖 This is *important*")
+  f.setSource(source(10, 100))
+  await run(f.driver.editReply!(f.active(), "This is **important**", token))
+  const edited = protocol(f, 0).editedMessage?.extendedTextMessage?.text
+  assert.equal(edited, "🤖 This is *important*")
+  assert.equal(protocol(f, 0).key?.id, f.calls[0]!.id)
+  assert.equal(f.calls.filter(call => call.kind === "send").length, 1)
+})
 
 test("original and first edited trigger both issue ownership; later edits replace same native message", async () => {
   for (const firstRevision of [undefined, 100]) {

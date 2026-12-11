@@ -3,6 +3,7 @@ import { generateMessageIDV2, generateWAMessageFromContent, proto, type WAMessag
 import type { ChatDriver, ChatMessage, ReplyReceipt } from "../../../core/bot.js"
 import { makeReplyReceipt } from "../../../core/ports/capabilities.js"
 import type { WhatsAppAttribution } from "./attribution.js"
+import { formatWhatsAppText } from "./format.js"
 import type { HistoryStore } from "./history.js"
 import type { Socket } from "./transport.js"
 
@@ -38,6 +39,7 @@ export function makeWhatsAppReply(receipt: (request: ChatMessage) => NativeReque
   const issued = new WeakMap<ReplyReceipt, OwnedFrame>()
   const completed = new Set<OwnedFrame>()
   const now = clock
+  const render = (chatId: string, text: string) => `🤖 ${formatWhatsAppText(attribution.outgoing(chatId, text))}`
   const epochListeners = new WeakMap<object, AbortSignal>()
   const bindEpoch = (epoch: object, signal: AbortSignal) => {
     if (epochListeners.has(epoch)) return
@@ -73,7 +75,7 @@ export function makeWhatsAppReply(receipt: (request: ChatMessage) => NativeReque
         onNativeId?.(messageId)
         // A PN-primary DM is quoted through only the already verified peer's native LID.
         const quoted = request.isDirect ? { ...raw, participant: request.chatId, key: { ...raw.key, remoteJid: request.chatId, participant: request.chatId } } : raw
-        await live.socket.sendMessage(request.chatId, { text: `🤖 ${attribution.outgoing(request.chatId, text)}`, linkPreview: null }, { quoted, messageId })
+        await live.socket.sendMessage(request.chatId, { text: render(request.chatId, text), linkPreview: null }, { quoted, messageId })
         receipt(request)
       } finally {
         if (frame) { frame.busy = false; if (live.signal.aborted) retire(frame); else finish(frame) }
@@ -98,7 +100,7 @@ export function makeWhatsAppReply(receipt: (request: ChatMessage) => NativeReque
         const me = handle.live.socket.user
         if (!me) throw new Error("WhatsApp edit identity is unavailable")
         const quoted = request.isDirect ? { ...handle.raw, participant: request.chatId, key: { ...handle.raw.key, remoteJid: request.chatId, participant: request.chatId } } : handle.raw
-        const generated = generateWAMessageFromContent(request.chatId, { extendedTextMessage: { text: `🤖 ${attribution.outgoing(request.chatId, text)}` } },
+        const generated = generateWAMessageFromContent(request.chatId, { extendedTextMessage: { text: render(request.chatId, text) } },
           { userJid: me.id, messageId: protocolId, quoted })
         const protocol = proto.Message.create({ protocolMessage: { type: proto.Message.ProtocolMessage.Type.MESSAGE_EDIT,
           key: { remoteJid: request.chatId, fromMe: true, id: frame.messageId }, editedMessage: generated.message, timestampMs: Date.now() } })
