@@ -42,7 +42,7 @@ export type { ChatDriver, HistoryPage, HistoryQuery, ReplyReceipt, SummaryProvid
 export type { WeatherData, WeatherMetric, WeatherMode, WeatherPlace, WeatherQuery, WeatherService, WeatherUnits } from "./ports/weather.js"
 export type { ChatChoice, ChatGrant, ChatInventory, ChatSelection } from "./ports/chat-selection.js"
 
-interface Incoming { readonly message: ChatMessage; readonly route: Route<ReplyTarget>; readonly retryAt?: number; readonly current: () => boolean }
+interface Incoming { readonly message: ChatMessage; readonly route: Route<ReplyTarget>; readonly retryAt?: number; readonly current: () => boolean; readonly deliveryCheckpoint: number }
 
 export const runBot = Effect.fn("ChatLasso.run")(function*(driver: ChatDriver, provider: SummaryProvider, options: BotOptions = {}) {
   const persona = yield* Effect.try({ try: () => readPersona(options),
@@ -74,6 +74,7 @@ export const runBot = Effect.fn("ChatLasso.run")(function*(driver: ChatDriver, p
   const replies = new AskReplies()
   const revisions = new RequestRevisions<ReplyTarget>(() => Number(clock.monotonicTimeNanosUnsafe() / 1_000_000n))
   const feed = driver.run(message => {
+    const deliveryCheckpoint = replies.checkpoint()
     // Revision handling requires an actual adapter replacement capability, not metadata alone.
     if (message.revision !== undefined && typeof driver.editReply !== "function") return
     const accepted = revisions.accept(message, () => {
@@ -90,17 +91,17 @@ export const runBot = Effect.fn("ChatLasso.run")(function*(driver: ChatDriver, p
     const jobId = JSON.stringify([message.id, message.revision?.sequence ?? 0])
     const status = jobs.admit(JSON.stringify([message.chatId, message.threadId]), jobId, () => {
       if (!accepted.current()) return
-      if (route.kind === "help") return { message, route, current: accepted.current }
+      if (route.kind === "help") return { message, route, current: accepted.current, deliveryCheckpoint }
       const admission = quota.admit(quotaSubject(driver, message))
       if (admission.kind === "quiet") return
-      return admission.kind === "limited" ? { message, route, retryAt: admission.retryAt, current: accepted.current } : { message, route, current: accepted.current }
+      return admission.kind === "limited" ? { message, route, retryAt: admission.retryAt, current: accepted.current, deliveryCheckpoint } : { message, route, current: accepted.current, deliveryCheckpoint }
     })
     if (status !== "accepted") revisions.finish(message, false)
     if (status === "full") capacityRejects++
   }, (chat, thread, id) => replies.tracked(chat, thread, id),
     text => addressedText(botName, text) !== undefined).pipe(Effect.tap(() => jobs.end()), Effect.ensuring(maintain))
 
-  const taskRunner = makeTaskRunner({ driver, provider, memory: options.memory, ambientReplies: (chatId, threadId) => replies.ambientReplies(chatId, threadId),
+  const taskRunner = makeTaskRunner({ driver, provider, memory: options.memory, ambientReplies: (chatId, threadId, checkpoint) => replies.ambientReplies(chatId, threadId, checkpoint),
     max, monthMax, maxChars, persona: { ...persona, botName } }, replies, defaultLanguage)
   const handleTask = (job: Parameters<typeof taskRunner>[0]) => {
     const quoted = job.quoted ?? job.followup?.quoted
@@ -119,15 +120,16 @@ export const runBot = Effect.fn("ChatLasso.run")(function*(driver: ChatDriver, p
 
   const weatherHandler = makeWeatherHandler({ provider, weather: options.weather, botName,
     generate: (message, effect) => revisions.generate(message, effect), send: sendReply,
-    ordinary: (message, utterance, language, _parent, current) => handleAddressed(message, utterance, language, undefined, current) })
-  const handleWeather = (message: ChatMessage, utterance: string, language: string, parent: ReplyTarget | undefined, current: () => boolean) =>
-    weatherHandler(message, utterance, language, parent, () => current() && (!parent || parentConfirmed(parent, message)))
+    ordinary: (message, utterance, language, _parent, current, deliveryCheckpoint) =>
+      handleAddressed(message, utterance, language, undefined, current, undefined, deliveryCheckpoint) })
+  const handleWeather = (message: ChatMessage, utterance: string, language: string, parent: ReplyTarget | undefined, current: () => boolean, deliveryCheckpoint?: number) =>
+    weatherHandler(message, utterance, language, parent, () => current() && (!parent || parentConfirmed(parent, message)), deliveryCheckpoint)
 
   const summaryStep = (message: ChatMessage, root: ChatMessage, language: string, step: SummaryDecision) =>
     step.kind === "summary" ? handleTask({ message, task: { ...step, root, language } }) :
       sendReply(message, mentionText(language).summaryScope(step.slot, botName, driver.providesReplyIds === true), { kind: "summary-scope", root, language, slot: step.slot })
 
-  const handleQuoted = Effect.fnUntraced(function*(message: ChatMessage, utterance: string, language: string, current: () => boolean): Effect.fn.Return<boolean, Error> {
+  const handleQuoted = Effect.fnUntraced(function*(message: ChatMessage, utterance: string, language: string, current: () => boolean, deliveryCheckpoint: number): Effect.fn.Return<boolean, Error> {
     const ui = mentionText(language)
     if (!provider.planQuotedTask) return false
     if (!message.replyToId) return false
@@ -183,7 +185,7 @@ export const runBot = Effect.fn("ChatLasso.run")(function*(driver: ChatDriver, p
     if (!(yield* stillCurrent()) || !current()) { yield* sendReply(message, ui.quotedUnavailable); return true }
     if (result.kind === "general") {
       if (JSON.stringify({ question: result.question, subject }).length > maxChars) { yield* sendReply(message, ui.quotedTooLarge); return true }
-      yield* handleTask({ message, task: { kind: "general", question: result.question, subject }, quotedCurrent: stillCurrent, quoted: quoteContext })
+      yield* handleTask({ message, task: { kind: "general", question: result.question, subject }, quotedCurrent: stillCurrent, quoted: quoteContext, deliveryCheckpoint })
       return true
     }
     if (result.kind !== "ask") { yield* sendReply(message, ui.clarify); return true }
@@ -196,19 +198,19 @@ export const runBot = Effect.fn("ChatLasso.run")(function*(driver: ChatDriver, p
     const window = result.window === null ? { kind: "count" as const, count: Math.min(50, max) } :
       parseWindow(result.window, max) ?? parseCalendarWindow(result.window, message.timestamp)
     if (!window) { yield* sendReply(message, ui.clarify); return true }
-    yield* handleTask({ message, task: { kind: "ask", question: result.question, window, ...(neighborhood && { neighborhood }), subject }, quotedCurrent: stillCurrent, quoted: quoteContext })
+    yield* handleTask({ message, task: { kind: "ask", question: result.question, window, ...(neighborhood && { neighborhood }), subject }, quotedCurrent: stillCurrent, quoted: quoteContext, deliveryCheckpoint })
     return true
   })
 
   // Both ordinary addressing and a new task attached to a scope prompt use the same dispatcher.
-  const handleAddressed: (message: ChatMessage, utterance: string, language: string, parent: Exclude<ReplyTarget, { readonly kind: "summary-scope" | "conversation" | "weather" }> | undefined, current: () => boolean, contextParent?: ReplyTarget) => Effect.Effect<void, Error> = Effect.fnUntraced(function*(message: ChatMessage, utterance: string, language: string,
-    parent: Exclude<ReplyTarget, { readonly kind: "summary-scope" | "conversation" | "weather" }> | undefined, current: () => boolean, contextParent?: ReplyTarget): Effect.fn.Return<void, Error> {
+  const handleAddressed: (message: ChatMessage, utterance: string, language: string, parent: Exclude<ReplyTarget, { readonly kind: "summary-scope" | "conversation" | "weather" }> | undefined, current: () => boolean, contextParent?: ReplyTarget, deliveryCheckpoint?: number) => Effect.Effect<void, Error> = Effect.fnUntraced(function*(message: ChatMessage, utterance: string, language: string,
+    parent: Exclude<ReplyTarget, { readonly kind: "summary-scope" | "conversation" | "weather" }> | undefined, current: () => boolean, contextParent?: ReplyTarget, deliveryCheckpoint?: number): Effect.fn.Return<void, Error> {
     const planned = yield* revisions.generate(message, addressedAction({ planner: provider, memory: options.memory, identity: driver.memoryIdentity && (r => driver.memoryIdentity!(r)) },
       message, utterance, { language, botName }, max, maxChars, current).pipe(
       Effect.catch(() => Effect.succeed({ kind: "reply" as const, text: mentionText(language).failed }))))
     if (Option.isNone(planned) || !current()) return
     const action = planned.value
-    if (action.kind === "weather") return yield* handleWeather(message, utterance, language, parent, current)
+    if (action.kind === "weather") return yield* handleWeather(message, utterance, language, parent, current, deliveryCheckpoint)
     if (action.kind === "reply") {
       const sender = senderHashOf(message)
       const text = sender ? redactSenderHashes(action.text, h => h === sender) : action.text
@@ -227,20 +229,20 @@ export const runBot = Effect.fn("ChatLasso.run")(function*(driver: ChatDriver, p
       : undefined
     if (action.kind === "clarify") {
       if (!ambientParent) return yield* sendReply(message, mentionText(language).clarify)
-      return yield* handleTask({ message, task: { kind: "general", question: utterance }, ambientParent })
+      return yield* handleTask({ message, task: { kind: "general", question: utterance }, ambientParent, deliveryCheckpoint })
     }
     if (action.kind === "chat") {
       if (message.isDirect && !message.revision && driver.recordDirectOriginal) yield* driver.recordDirectOriginal(message)
       if (target?.kind === "grounded" && provider.planFollowUp && provider.verifyFollowUp) {
-        return yield* handleTask({ message, task: { kind: "ask", question: utterance, window: target.window }, followup: target, inheritWindow: true, dialogueOnly: true })
+        return yield* handleTask({ message, task: { kind: "ask", question: utterance, window: target.window }, followup: target, inheritWindow: true, dialogueOnly: true, deliveryCheckpoint })
       }
-      return yield* handleTask({ message, task: { kind: "general", question: utterance }, followup: target?.kind === "standalone" ? target : undefined, ambientParent })
+      return yield* handleTask({ message, task: { kind: "general", question: utterance }, followup: target?.kind === "standalone" ? target : undefined, ambientParent, deliveryCheckpoint })
     }
     const inherit = !action.explicitWindow && target?.kind === "grounded" ? target : undefined
-    return yield* handleTask({ message, task: { kind: "ask", window: inherit?.window ?? action.window, question: utterance }, followup: target, inheritWindow: !!inherit })
+    return yield* handleTask({ message, task: { kind: "ask", window: inherit?.window ?? action.window, question: utterance }, followup: target, inheritWindow: !!inherit, deliveryCheckpoint })
   })
 
-  const handle = Effect.fnUntraced(function*({ message, route, retryAt, current }: Incoming) {
+  const handle = Effect.fnUntraced(function*({ message, route, retryAt, current, deliveryCheckpoint }: Incoming) {
     if (!current()) return
     if (route.kind === "help") return yield* sendReply(message, mentionText(defaultLanguage).help(botName))
     const { utterance, target: parent } = route
@@ -256,7 +258,7 @@ export const runBot = Effect.fn("ChatLasso.run")(function*(driver: ChatDriver, p
       const interpreted = yield* revisions.generate(message, fillSummaryScope(provider, parent.slot, utterance, { language: parent.language, botName }, parent.root.timestamp, max, maxChars))
       if (Option.isNone(interpreted) || !current() || !parentConfirmed(parent, message)) return
       if (interpreted.value.kind === "not-argument" && route.kind === "addressed") {
-        return yield* handleAddressed(message, utterance, questionLanguage(utterance, defaultLanguage), undefined, current)
+        return yield* handleAddressed(message, utterance, questionLanguage(utterance, defaultLanguage), undefined, current, undefined, deliveryCheckpoint)
       }
       if (parent.state === "delivered" && !replies.consumeScope(parent, message)) return
       revisions.authorizeParent(message, parent)
@@ -267,11 +269,11 @@ export const runBot = Effect.fn("ChatLasso.run")(function*(driver: ChatDriver, p
       const prior = parent
       if (!prior || !parentConfirmed(prior, message)) return
       revisions.authorizeParent(message, prior)
-      if (prior.kind === "weather") return yield* handleWeather(message, utterance, prior.language, prior, current)
-      if (prior.kind === "conversation") return yield* handleAddressed(message, utterance, questionLanguage(utterance, defaultLanguage), undefined, current, prior)
-      if (prior.kind === "standalone") return yield* handleAddressed(message, utterance, prior.language, prior, current)
+      if (prior.kind === "weather") return yield* handleWeather(message, utterance, prior.language, prior, current, deliveryCheckpoint)
+      if (prior.kind === "conversation") return yield* handleAddressed(message, utterance, questionLanguage(utterance, defaultLanguage), undefined, current, prior, deliveryCheckpoint)
+      if (prior.kind === "standalone") return yield* handleAddressed(message, utterance, prior.language, prior, current, undefined, deliveryCheckpoint)
       const inheritedSubject = prior.quoted?.subject
-      return yield* handleTask({ message, followup: prior, inheritWindow: true,
+      return yield* handleTask({ message, followup: prior, inheritWindow: true, deliveryCheckpoint,
         ...(prior.quoted && { quoted: prior.quoted }),
         ...(prior.quoted && { quotedCurrent: () => driver.quotedOriginal
           ? driver.quotedOriginal(prior.quoted!.request).pipe(Effect.map(value => sameQuotedSnapshot(prior.quoted!.source, value, prior.quoted!.subject)), Effect.catch(() => Effect.succeed(false)))
@@ -281,14 +283,14 @@ export const runBot = Effect.fn("ChatLasso.run")(function*(driver: ChatDriver, p
     const confirmedParent = parent && parentConfirmed(parent, message) ? parent : undefined
     const language = confirmedParent && "language" in confirmedParent ? confirmedParent.language : questionLanguage(utterance, defaultLanguage)
     if (route.kind === "addressed" && confirmedParent?.kind === "weather")
-      return yield* handleWeather(message, utterance, confirmedParent.language, confirmedParent, current)
+      return yield* handleWeather(message, utterance, confirmedParent.language, confirmedParent, current, deliveryCheckpoint)
     if (route.kind === "addressed" && message.replyToId && !confirmedParent) {
       // Only planning/lookup is cancellable. A dispatched native send must retain its settled identity.
-      if ((yield* handleQuoted(message, utterance, language, current)) || !current()) return
+      if ((yield* handleQuoted(message, utterance, language, current, deliveryCheckpoint)) || !current()) return
     }
     return yield* handleAddressed(message, utterance, language,
       confirmedParent && confirmedParent.kind !== "weather" && confirmedParent.kind !== "conversation" ? confirmedParent : undefined,
-      current, confirmedParent)
+      current, confirmedParent, deliveryCheckpoint)
   })
   const workers = yield* jobs.runWorkers(queued => handle(queued).pipe(
     Effect.catchCause(cause => Cause.hasInterrupts(cause) ? Effect.interrupt : Effect.logWarning("Could not deliver a chat reply")),

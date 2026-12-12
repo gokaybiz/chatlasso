@@ -16,7 +16,7 @@ interface WeatherRuntime {
   readonly botName: string
   readonly generate: <A, E>(message: ChatMessage, effect: Effect.Effect<A, E>) => Effect.Effect<Option.Option<A>, E>
   readonly send: (message: ChatMessage, text: string, origin?: WeatherContext) => Effect.Effect<void, Error>
-  readonly ordinary: (message: ChatMessage, utterance: string, language: string, parent: undefined, current: () => boolean) => Effect.Effect<void, Error>
+  readonly ordinary: (message: ChatMessage, utterance: string, language: string, parent: undefined, current: () => boolean, deliveryCheckpoint?: number) => Effect.Effect<void, Error>
 }
 
 /** Weather domain workflow; routing admission and native delivery remain owned by Core. */
@@ -59,8 +59,8 @@ export function makeWeatherHandler({ provider, weather, botName, generate, send,
       { ...origin, candidates: undefined, place, requestPlan: resolved.plan })
   })
 
-  const handleWeather: (message: ChatMessage, utterance: string, language: string, parent: ReplyTarget | undefined, current: () => boolean) => Effect.Effect<void, Error> = Effect.fnUntraced(function*(message: ChatMessage, utterance: string, language: string,
-    parent: ReplyTarget | undefined, current: () => boolean): Effect.fn.Return<void, Error> {
+  const handleWeather: (message: ChatMessage, utterance: string, language: string, parent: ReplyTarget | undefined, current: () => boolean, deliveryCheckpoint?: number) => Effect.Effect<void, Error> = Effect.fnUntraced(function*(message: ChatMessage, utterance: string, language: string,
+    parent: ReplyTarget | undefined, current: () => boolean, deliveryCheckpoint?: number): Effect.fn.Return<void, Error> {
     const ui = mentionText(language), prior = parent?.kind === "weather" ? parent : undefined
     if (!weather || !provider.planWeather) { yield* send(message, ui.weatherUnavailable); return }
     const priorInput = prior ? { query: prior.query, place: prior.place?.name ?? "", candidates: (prior.candidates ?? []).map(p => `${p.name}${p.admin1 ? `, ${p.admin1}` : ""}, ${p.country}`),
@@ -72,7 +72,7 @@ export function makeWeatherHandler({ provider, weather, botName, generate, send,
     if (!raw.value) { yield* send(message, ui.weatherFailed); return }
     const proposedPlan = resolveWeatherPlan(raw.value, utterance, priorInput ?? undefined, language)
     if (!proposedPlan) { yield* send(message, ui.weatherClarify, prior); return }
-    if (proposedPlan.kind === "ordinary") return yield* ordinary(message, utterance, language, undefined, current)
+    if (proposedPlan.kind === "ordinary") return yield* ordinary(message, utterance, language, undefined, current, deliveryCheckpoint)
     let plan = proposedPlan
     const oldPlan = prior?.requestPlan
     const changedPlace = !!prior?.place && plan.place !== null &&

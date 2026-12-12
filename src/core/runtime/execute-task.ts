@@ -27,6 +27,7 @@ import type { QuotedSubject } from "../interaction/quoted-task.js"
 type Task = { kind: "summary"; window: SummaryWindow; root: ChatMessage; language: string } | { kind: "ask"; window: HistoryWindow; question: string; neighborhood?: QuotedNeighborhood; subject?: QuotedSubject } | { kind: "general"; question: string; subject?: QuotedSubject }
 interface Job {
   message: ChatMessage; task: Task; followup?: AskOrigin
+  deliveryCheckpoint?: number
   /** Inherit the confirmed parent's cutoff unless a different scope was requested. */
   inheritWindow?: boolean
   /** A chat intent may edit a quoted grounded draft but never authorizes reading its archive. */
@@ -54,7 +55,7 @@ interface TaskContext {
   readonly driver: ChatDriver
   readonly provider: SummaryProvider
   readonly memory?: MemoryStore
-  readonly ambientReplies: (chatId: string, threadId: string) => readonly OwnedReplyContext[]
+  readonly ambientReplies: (chatId: string, threadId: string, checkpoint: number) => readonly OwnedReplyContext[]
   readonly max: number
   readonly monthMax: number
   readonly maxChars: number
@@ -62,7 +63,7 @@ interface TaskContext {
 }
 
 const report = Effect.fn("ChatLasso.report")(function*(
-  { driver, provider, memory, ambientReplies, max, monthMax, maxChars, persona }: TaskContext, { message, task, dialogueOnly, quotedCurrent, ambientParent }: Job,
+  { driver, provider, memory, ambientReplies, max, monthMax, maxChars, persona }: TaskContext, { message, task, dialogueOnly, quotedCurrent, ambientParent, deliveryCheckpoint }: Job,
   followup: AskOrigin | undefined, fallback: string, privateTags: Set<string>
 ): Effect.fn.Return<ReportReply, Error> {
   const anchorMessage = task.kind === "summary" ? task.root : followup?.kind === "grounded" ? followup.root : message
@@ -99,8 +100,10 @@ const report = Effect.fn("ChatLasso.report")(function*(
       }
     }
     const causalParent = ambientParent?.()
-    const owned = ambientReplies(message.chatId, message.threadId).filter(row =>
-      row.timestamp < message.timestamp && row.initiator.timestamp < message.timestamp ||
+    const owned = ambientReplies(message.chatId, message.threadId, deliveryCheckpoint ?? 0).filter(row =>
+      (row.timestamp < message.timestamp && row.initiator.timestamp < message.timestamp ||
+        deliveryCheckpoint !== undefined && row.ordinal <= deliveryCheckpoint && Math.floor(row.timestamp / 1_000) === Math.floor(message.timestamp / 1_000) &&
+          row.initiator.timestamp <= message.timestamp) ||
       row.id === causalParent?.id && row.replyToId === causalParent.replyToId)
     const knownHumans = new Set((scoped?.messages ?? []).map(row => row.id))
     const initiatingTurns = owned.map(row => row.initiator).filter(row => row.id !== message.id &&

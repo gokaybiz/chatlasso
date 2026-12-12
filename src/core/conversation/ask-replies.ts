@@ -7,6 +7,7 @@ export interface OwnedReplyContext {
   readonly replyToId: string
   readonly text: string
   readonly timestamp: number
+  readonly ordinal: number
   readonly initiator: { readonly id: string; readonly speaker: string; readonly text: string; readonly timestamp: number; readonly replyToId?: string }
   readonly expires: number
   readonly chatId: string
@@ -59,9 +60,11 @@ const RETENTION_MS = 30 * 60_000
 export class AskReplies {
   private readonly targets = new Map<string, ReplyTarget>()
   private readonly responses = new Map<string, Response>()
-  ambientReplies(chat: string, thread: string): readonly OwnedReplyContext[] {
+  private deliveryOrdinal = 0
+  checkpoint(): number { return this.deliveryOrdinal }
+  ambientReplies(chat: string, thread: string, checkpoint = this.deliveryOrdinal): readonly OwnedReplyContext[] {
     const now = Date.now()
-    return [...this.responses.values()].flatMap(response => response.owned && response.owned.expires > now &&
+    return [...this.responses.values()].flatMap(response => response.owned && response.owned.ordinal <= checkpoint && response.owned.expires > now &&
       response.owned.chatId === chat && response.owned.threadId === thread ? [response.owned] : [])
   }
   private live(chat: string, thread: string, id: string) {
@@ -155,7 +158,7 @@ export class AskReplies {
         if (this.responses.get(source) === response) { this.responses.delete(source); this.responses.set(source, response) }
         this.trimResponses()
         if (Exit.isSuccess(exit) && isCurrent() && response.lastId) {
-          response.owned = { id: response.lastId, replyToId: message.id, text, timestamp: Date.now(),
+          response.owned = { id: response.lastId, replyToId: message.id, text, timestamp: Date.now(), ordinal: ++this.deliveryOrdinal,
             initiator: { id: message.id, speaker: message.speaker, text: message.text, timestamp: message.timestamp,
               ...(message.replyToId && { replyToId: message.replyToId }) },
             expires: response.expires, chatId: message.chatId, threadId: message.threadId }

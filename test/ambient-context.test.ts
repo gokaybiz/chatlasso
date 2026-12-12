@@ -253,6 +253,88 @@ test("unsupported general answers do not trigger ambient history or note reads",
   assert.deepEqual({ histories, lists }, { histories: 0, lists: 0 })
 })
 
+for (const humanQuote of [false, true]) for (const deliveredAt of [1_450, 2_450]) test(`${humanQuote ? "human-quoted" : "ordinary"} questions ${deliveredAt < 2_000 ? "include same-second" : "exclude future-bucket"} owned replies settled by admission`, async () => {
+  const originalNow = Date.now
+  Date.now = () => deliveredAt
+  const first = turn("same-second-first", "hello", 1_000)
+  const original: ChatMessage = { ...turn("archived-human", "original", 0), text: "A fictional archived statement.", historical: true }
+  const second = turn("same-second-question", "what did you just say?", 1_000, humanQuote ? original.id : undefined)
+  const contexts: { messages: readonly { id?: string; text: string; role: string }[] }[] = []
+  let firstDelivered!: () => void
+  const delivered = new Promise<void>(resolve => { firstDelivered = resolve })
+  try {
+    await Effect.runPromise(runBot({
+      run: emit => Effect.promise(async () => { emit(first); await delivered; await new Promise(resolve => setImmediate(resolve)); emit(second) }),
+      quotedOriginal: () => Effect.succeed(original),
+      history: () => Effect.succeed({ messages: [], complete: true }),
+      reply: (message, _text, nativeId) => Effect.sync(() => {
+        nativeId?.(`native:${message.id}`)
+        if (message.id === first.id) firstDelivered()
+      })
+    }, {
+      summarize: () => Effect.die("unused"),
+      planIntent: () => Effect.succeed({ kind: "chat", window: null, text: null }),
+      planQuotedTask: input => Effect.succeed(input.phase === "authorize"
+        ? { kind: "respond" as const } : { kind: "general" as const, question: "what did you just say?" }),
+      answerGeneral: (_question, _language, _subject, context) => Effect.sync(() => {
+        contexts.push(context as typeof contexts[number])
+        return { status: "answered", answer: "A short answer." }
+      })
+    }, { botName: "Gokai" }))
+  } finally { Date.now = originalNow }
+  assert.equal(contexts.length, 2)
+  const rows = contexts[1]!.messages
+  assert.equal(rows.some(row => row.text === first.text && row.role === "human"), deliveredAt < 2_000)
+  assert.equal(rows.some(row => row.text === "A short answer." && row.role === "assistant"), deliveredAt < 2_000, JSON.stringify(rows))
+})
+
+test("an incoming question admitted during an inflight send cannot acquire its same-second reply while queued", async () => {
+  const originalNow = Date.now
+  Date.now = () => 1_450
+  const first = turn("pending-first", "hello", 1_000), second = turn("pending-next", "what did you just say?", 1_000)
+  let markStarted!: () => void, release!: () => void
+  const started = new Promise<void>(resolve => { markStarted = resolve })
+  const finish = new Promise<void>(resolve => { release = resolve })
+  const contexts: { messages: readonly { text: string; role: string }[] }[] = []
+  try {
+    await Effect.runPromise(runBot({
+      run: emit => Effect.promise(async () => { emit(first); await started; emit(second); release() }),
+      history: () => Effect.succeed({ messages: [], complete: true }),
+      reply: (message, _text, nativeId) => Effect.promise(async () => {
+        nativeId?.(`native:${message.id}`)
+        if (message.id === first.id) { markStarted(); await finish }
+      })
+    }, {
+      summarize: () => Effect.die("unused"),
+      planIntent: () => Effect.succeed({ kind: "chat", window: null, text: null }),
+      answerGeneral: (_question, _language, _subject, context) => Effect.sync(() => {
+        contexts.push(context as typeof contexts[number])
+        return { status: "answered", answer: "The newly settled reply." }
+      })
+    }, { botName: "Gokai" }))
+  } finally { Date.now = originalNow }
+  assert.equal(contexts.length, 2)
+  assert.ok(!contexts[1]!.messages.some(row => row.role === "assistant" || row.text === first.text))
+})
+
+test("an admission checkpoint excludes a delivery that settles during classification", async () => {
+  const replies = new AskReplies()
+  const request = turn("inflight", "question", 1_000)
+  const checkpoint = replies.checkpoint()
+  let release!: () => void
+  const pending = new Promise<void>(resolve => { release = resolve })
+  const driver: ChatDriver = {
+    run: () => Effect.void, history: () => Effect.succeed({ messages: [], complete: true }),
+    reply: (_message, _text, nativeId) => Effect.promise(async () => { nativeId?.("inflight-native"); await pending })
+  }
+  const sending = Effect.runPromise(replies.send(driver, request, "delayed answer"))
+  await new Promise(resolve => setImmediate(resolve))
+  release()
+  await sending
+  assert.deepEqual(replies.ambientReplies(request.chatId, request.threadId, checkpoint), [])
+  assert.deepEqual(replies.ambientReplies(request.chatId, request.threadId, replies.checkpoint()).map(row => row.id), ["inflight-native"])
+})
+
 test("only successful, current native-ID delivery enters AskReplies ambient ownership", async () => {
   const replies = new AskReplies()
   const request = turn("human", "question", Date.now())
