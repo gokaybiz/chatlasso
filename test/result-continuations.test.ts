@@ -34,7 +34,7 @@ async function exchange(mode: Mode, quotes: readonly ChatMessage[], options: { f
     })
   }
   const provider: SummaryProvider = {
-    planIntent: q => Effect.succeed(q === "Make this shorter" ? { kind: "chat", window: null, text: null }
+    planIntent: q => Effect.succeed(q === "Make this shorter" || q === "What did they discuss?" ? { kind: "chat", window: null, text: null }
       : mode === "count" ? { kind: "countWords", text: "one two", window: null } : mode === "recall"
       ? { kind: "recall", text: null, window: null } : mode === "ack" ? { kind: "help", text: null, window: null } : { kind: "summary", text: null, window: "10" }),
     pickMemories: () => Effect.succeed([1]),
@@ -76,6 +76,67 @@ for (const mode of ["count", "recall"] as const) test(`successful ${mode} result
   assert.equal(result.replies[1]!.text, "A shorter version.")
   assert.equal(result.replies[0]!.text, mode === "count" ? "2" : "• A shared word note. (saved by Ada)")
 })
+test("grounded continuation reclassifies an explicit summary at the current request anchor", { timeout: 5_000 }, async () => {
+  const root = message("root", "@Gokai Summarize last 10 messages")
+  const rephrase = message("rephrase", "Make this shorter", { timestamp: cutoff + 100, replyToId: "out:root" })
+  const fresh = message("fresh", "Summarize last 300 messages", { timestamp: cutoff + 200, replyToId: "out:rephrase" })
+  const historyRows = Array.from({ length: 300 }, (_, i) => message(`long-${i}`, `Discussion ${i}.`, { timestamp: cutoff - 400 + i }))
+  const reads: { anchor: ChatMessage; limit: number }[] = [], replies: string[] = [], summaries: number[] = []
+  let emit!: (m: ChatMessage) => void, finish!: () => void
+  const done = new Promise<void>(resolve => { finish = resolve })
+  const driver: ChatDriver = {
+    run: push => Effect.promise(async () => { emit = push; push(root); await done }),
+    history: (anchor, query) => Effect.sync(() => { reads.push({ anchor, limit: query.limit }); return { complete: true, messages: historyRows } }),
+    reply: (request, _text, id) => Effect.sync(() => {
+      replies.push(request.id); id?.(`out:${request.id}`)
+      setImmediate(() => request === root ? emit(rephrase) : request === rephrase ? emit(fresh) : finish())
+    })
+  }
+  const provider: SummaryProvider = {
+    planIntent: utterance => Effect.succeed(utterance === root.text.slice("@Gokai ".length)
+      ? { kind: "summary", text: null, window: "10" }
+      : utterance === "Make this shorter" ? { kind: "chat", text: null, window: null }
+      : { kind: "summary", text: null, window: "300" }),
+    summarize: input => Effect.sync(() => {
+      const messages = JSON.parse(input) as string[]
+      summaries.push(messages.length)
+      return { participants: [], events: ["A recap."], discussions: [] }
+    }),
+    planFollowUp: input => Effect.succeed({ kind: "context", answer: `Rephrased: ${input.latestUtterance}` }),
+    verifyFollowUp: () => Effect.succeed(true)
+  }
+  await Effect.runPromise(runBot(driver, provider, { botName: "Gokai" }), { signal: AbortSignal.timeout(4_000) })
+  assert.deepEqual(replies, ["root", "rephrase", "fresh"])
+  assert.equal(reads.some(read => read.anchor === fresh && read.limit === 300), true)
+  assert.equal(summaries.includes(300), true)
+})
+
+test("an unaddressed new summary cannot outlive its native parent during intent planning", { timeout: 5_000 }, async () => {
+  const realNow = Date.now
+  let now = 1_000
+  Date.now = () => now
+  const root = message("expiry-root", "@Gokai Summarize last 10 messages")
+  const fresh = message("expiry-fresh", "Summarize last 300 messages", { replyToId: "expiry-output", timestamp: cutoff + 100 })
+  let delivered!: () => void
+  const ready = new Promise<void>(resolve => { delivered = resolve })
+  const reads: number[] = [], sent: string[] = []
+  try {
+    await Effect.runPromise(runBot({
+      run: emit => Effect.promise(async () => { emit(root); await ready; await new Promise(resolve => setImmediate(resolve)); emit(fresh) }),
+      history: (_request, query) => Effect.sync(() => { reads.push(query.limit); return { complete: true, messages: rows } }),
+      reply: (request, _text, id) => Effect.sync(() => { sent.push(request.id); id?.("expiry-output"); delivered() })
+    }, {
+      planIntent: utterance => Effect.sync(() => {
+        if (utterance === fresh.text) now += 31 * 60_000
+        return { kind: "summary", text: null, window: utterance === fresh.text ? "300" : "10" }
+      }),
+      summarize: () => Effect.succeed({ participants: [], events: ["A recap."], discussions: [] })
+    }, { botName: "Gokai" }))
+  } finally { Date.now = realNow }
+  assert.deepEqual(sent, [root.id])
+  assert.deepEqual(reads, [10])
+})
+
 for (const mode of ["empty", "error", "no-content", "ack"] as const) test(`${mode} result is addressable without inheriting historical evidence`, { timeout: 5_000 }, async () => {
   const result = await exchange(mode, [quote()])
   assert.equal(result.replies.length, 2)

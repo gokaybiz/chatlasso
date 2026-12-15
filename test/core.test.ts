@@ -744,7 +744,7 @@ test("two-day ask scans the complete in-range original history in bounded calls"
   assert.equal(result.queries.at(-1)!.limit, MAX_MESSAGES + 1)
 })
 
-test("summary rendering is readable and WhatsApp markup never wraps untrusted names or content", () => {
+test("summary rendering escapes source labels and preserves authored prose literals", () => {
   const report: SummaryReport = {
     language: "tr", window: { kind: "count", requestedCount: 3, before: 4 },
     included: 2, coverage: { complete: false, note: "raw English archive diagnostic" },
@@ -762,8 +762,10 @@ test("summary rendering is readable and WhatsApp markup never wraps untrusted na
   assert.doesNotMatch(whatsApp, /\*Fake heading\*/)
   const markers = { ...report, summary: { participants: [], discussions: [], events: ["3*4=12; ticket_id ~ Q", "line\n`next`"] } }
   assert.ok(renderSummary(markers).includes("3*4=12; ticket_id ~ Q"))
-  assert.ok(formatWhatsAppSummary(markers).includes("3∗4=12; ticket_id ∼ Q"))
-  assert.ok(formatWhatsAppSummary(markers).includes("line ˋnextˋ"))
+  assert.ok(formatWhatsAppSummary(markers).includes("3*4=12; ticket_id ~ Q"))
+  assert.ok(formatWhatsAppSummary(markers).includes("line `next`"))
+  const receiverStyle = { prefix: "styled", text(value: string) { return `${this.prefix}: ${value}` }, heading: (value: string) => value, detail: (value: string) => value }
+  assert.match(renderSummary({ ...markers, summary: { participants: [], discussions: [], events: ["A recap."] } }, receiverStyle), /^styled: A recap\./u)
   const unsupportedLanguage = renderSummary({ ...report, language: "fr" })
   assert.doesNotMatch(unsupportedLanguage, /Summary|Included|Partial history/)
 })

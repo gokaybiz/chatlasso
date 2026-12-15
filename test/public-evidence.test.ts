@@ -49,7 +49,7 @@ test("grounded answer prose drops numeric source markers before verification, no
   const result = await Effect.runPromise(answerQuestion({answer:() => Effect.succeed({found:true,language:"en",answer:proposed,evidence:[{message:1,quote:source.text}]}),
     verify:c => Effect.sync(() => { check = c.answer; assert.equal(c.evidence[0]?.text, source.text); return c.answer === expected })},
     {question:"How many copies?", messages:[source,{...source,speaker:"Oak",text:"Thanks."}]}, {kind:"count",max:2}, 4000, "en"))
-  assert.equal(check, expected); assert.equal(result.text, `${expected}\n“${source.text}” — Finch`)
+  assert.equal(check, expected); assert.equal(result.text, `${expected}\n“${source.text}” (Finch)`)
 })
 
 test("a genuine miss names the question and actual coverage in the context language without trusting provider prose", async () => {
@@ -86,7 +86,7 @@ test("a 600-message question about a person's day can report a plan without clai
       reply:(_,s)=>Effect.sync(()=>{outgoing=s})}
     await Effect.runPromise(fx.run(driver,provider,{maxTranscriptChars:9000}))
     assert.equal(n,600);assert.equal(selects,600);assert.equal(answers,1);assert.equal(verifies,mode === "bad quote" ? 0 : 1)
-    if(mode === "supported"){assert.match(outgoing,/planladığını yazdı/);assert.match(outgoing,/“Akşam sergiye gitmeyi planlıyorum\.” — Deniz/)}
+    if(mode === "supported"){assert.match(outgoing,/planladığını yazdı/);assert.match(outgoing,/“Akşam sergiye gitmeyi planlıyorum\.” \(Deniz\)/)}
     else { assert.match(outgoing,/600 mesajdan “Deniz bugün neler yaptı\?” sorusuna doğrulanabilir bir yanıt çıkaramadım/)
       assert.doesNotMatch(outgoing,/Olası bir yanıt buldum|Deniz sergiye gitti/) }
   }

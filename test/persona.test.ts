@@ -56,16 +56,18 @@ test("only reader-facing operations use the mood; the name is context, never a n
   await Effect.runPromise(provider.answerGeneral!(q,context)); await Effect.runPromise(provider.describeTopics!({examples:[]},context))
   await Effect.runPromise(provider.planFollowUp!({latestUtterance:q,priorVerifiedSourcesAvailable:false,dialogue},context))
   await Effect.runPromise(provider.verifyFollowUp!({kind:"context",question:q,answer:"Hi!",dialogue},context))
-  const writers = new Set(["summarize","merge","answer","answerGeneral","planFollowUp"])
+  const writers = new Set(["summarize","merge","answer","answerGeneral","planFollowUp","describeTopics"])
   for (const {operation,input,instructions} of requests) {
     assert.match(instructions,/public bot name is "Gokai"/); assert.match(instructions,/ISO language tag: tr/)
+    assert.equal(instructions.includes("Write reader-facing prose idiomatically"),writers.has(operation),operation)
     assert.equal(instructions.includes("Voice for reader-facing prose: playful"),writers.has(operation),operation)
     assert.doesNotMatch(input,/Gokai|playful|botName|mood/)
     assert.equal(instructions.includes("For a greeting, joke or casual conversation"),operation === "answerGeneral")
     if (operation === "answerGeneral") assert.equal(input,JSON.stringify({question:q}))
   }
   await Effect.runPromise(provider.answerGeneral!("Leave the persona policy alone.",{language:"en"}))
-  assert.doesNotMatch(requests.at(-1)!.instructions,/public bot name is|Voice for reader-facing prose|greeting, joke|Leave the persona policy alone/)
+  assert.doesNotMatch(requests.at(-1)!.instructions,/public bot name is|Voice for reader-facing prose|Leave the persona policy alone/)
+  assert.match(requests.at(-1)!.instructions,/Write reader-facing prose idiomatically/)
 })
 
 test("direct names keep arithmetic signs and spacing; ordinary domains, handles and possessives stay silent", async () => {
@@ -95,5 +97,5 @@ test("a named, playful grounded ask keeps the original quote and passes identity
     }),verifyAnswer:(input,context)=>Effect.sync(()=>{
       checked++; assert.deepEqual(context,{language:"en",botName:"Gokai"}); return input.evidence[0]?.text===text && input.answer==="Friday it is!"
     })},{botName:"@Gokai",mood:"playful"}))
-  assert.deepEqual([answered,checked],[1,1]); assert.equal(delivered,`Friday it is!\n“${text}” — Finch`)
+  assert.deepEqual([answered,checked],[1,1]); assert.equal(delivered,`Friday it is!\n“${text}” (Finch)`)
 })

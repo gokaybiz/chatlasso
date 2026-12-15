@@ -12,5 +12,5 @@ export const neutralCopy = {
   memoryProvenance: { savedBy: name => `👤 ${name}`, source: name => `← ${name}`, unknown: "❔" },
   reply,
   summary: { title: "💬", included: "💬", events: "📅", people: "👥", topics: "💭", agreement: "✓", open: "?", empty: "∅" },
-  activity: { title: "👥", messages: "💬", topics: "💬 ≤48 / 👤", other: "…", unknown: "👤?", sparse: "—", example: "💬", unknownName: "👤" }
+  activity: { title: "👥", messages: "💬", topics: "💬 ≤48 / 👤", other: "…", unknown: "👤?", sparse: "·", example: "💬", unknownName: "👤" }
 } satisfies Pick<LocaleCopy, "summary" | "activity" | "reply" | "memoryProvenance">

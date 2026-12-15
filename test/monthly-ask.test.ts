@@ -18,6 +18,8 @@ const revisit = msg("revisit", end + 86_401_000, "Mina", "O konuşmada hangi sö
 const originals = Array.from({ length: count }, (_, i) => i % 2 === 0
   ? msg(`native-${i}`, since + i, "İpek", `Bugünkü provada en çok kim çalıştı? Prova notu ${i}.`, { senderHash: "aabb1122" })
   : msg(`native-${i}`, since + i, "Poyraz", `Metronom tabii, bir vuruş bile kaçırmadı! Prova notu ${i}.`, { replyToId: `native-${i-1}`, senderHash: "ccdd3344" }))
+fx.chat(relax.text)
+fx.chat(revisit.text)
 
 test("a native reply accepting examples keeps the month, then a citation-only follow-up rebinds the two actual speakers", { timeout: 8000 }, async t => {
   const outside = [msg("old", since - 1, "X", "FORBIDDEN-OLD"), msg("late", end + 10, "X", "FORBIDDEN-LATE"),
@@ -88,7 +90,7 @@ test("a native reply accepting examples keeps the month, then a citation-only fo
   assert.doesNotMatch(sent[0]!, /bulamadım|metronom|\/ask 2 months/)
   assert.ok(sent[1]!.includes(String(count))); assert.ok(sent[1]!.includes(String(compared))); assert.match(sent[1]!, /örnek/i)
   for (const text of sent.slice(1)) {
-    for (const m of pair) assert.ok(text.includes(`“${m.text}” — ${m.speaker}`))
+    for (const m of pair) assert.ok(text.includes(`“${m.text}” (${m.speaker})`))
     assert.doesNotMatch(text, /aabb1122|ccdd3344|FORBIDDEN|native-/)
   }
 })

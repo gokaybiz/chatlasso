@@ -179,7 +179,7 @@ test("grounded questions bind citations to the chronological originals; missing 
     await Effect.runPromise(runBot(driver, provider, { botName: "Gokai", maxMessages: 3 }), { signal: AbortSignal.timeout(8_000) })
     assert.deepEqual(errors, [], `mode=${mode}; delivered=${JSON.stringify(delivered)}; requests=${requests.length}`); finish(); assert.deepEqual(historyAnchors, [root.id, root.id])
     assert.deepEqual(delivered.map(x => x.native), [root.id]); assert.equal(requests.length, mode === "grounded" ? 4 : 3)
-    if (mode === "grounded") assert.equal(delivered[0]!.text, `Mina will deploy on Monday after tests pass.\n“${quote}” — Lea`)
+    if (mode === "grounded") assert.equal(delivered[0]!.text, `Mina will deploy on Monday after tests pass.\n“${quote}” (Lea)`)
     if (mode === "missing") assert.match(delivered[0]!.text, /couldn't find|could not find|not find/i)
     if (mode.startsWith("fabricated")) { assert.match(delivered[0]!.text, /couldn't verify|could not verify|unverified/i); assert.doesNotMatch(delivered[0]!.text, /40,000/) }
     t.diagnostic(`${mode}: question=${root.text}; reply=${delivered[0]!.text}; historyAnchor=${historyAnchors[0]}; API requests=${requests.length}; review=${mode === "grounded" ? "bound original citation" : "not reached"}.`)

@@ -2,7 +2,7 @@ import assert from "node:assert/strict"
 import { test } from "node:test"
 import { Effect } from "effect"
 import { makeModelProvider } from "../src/core/model.js"
-import { weatherAnswerPacket } from "../src/core/weather/answer.js"
+import { decodeWeatherAnswerPacket, weatherAnswerPacket } from "../src/core/weather/answer.js"
 import { MAX_UTTERANCE_CHARS } from "../src/core/message.js"
 import { weatherLocalTime } from "../src/core/weather/format.js"
 import type { WeatherData } from "../src/core/ports/weather.js"
@@ -17,6 +17,15 @@ const data: WeatherData = {
 const packet = weatherAnswerPacket("And tomorrow?", "Tomorrow in Stockholm", {
   mode: "daily", units: "metric", metrics: ["temperatureMin", "sunrise", "precipitation"], hours: null, days: 1, date: "2025-03-30"
 }, data)
+
+test("weather presentation packet remains legacy-compatible and bounds untrusted examples", () => {
+  assert.equal(decodeWeatherAnswerPacket(packet)._tag, "Some")
+  const examples = Array.from({ length: 8 }, (_, index) => `${index}: ${"x".repeat(200)}`)
+  const valid = decodeWeatherAnswerPacket({ ...packet, presentation: examples.map(value => value.slice(0, 160)) })
+  assert.equal(valid._tag, "Some")
+  assert.equal(decodeWeatherAnswerPacket({ ...packet, presentation: Array(9).fill("x") })._tag, "None")
+  assert.equal(decodeWeatherAnswerPacket({ ...packet, presentation: ["x".repeat(161)] })._tag, "None")
+})
 
 test("weather writer/checker use separate output schemas and the same exact normalized packet", async () => {
   const calls: string[] = []

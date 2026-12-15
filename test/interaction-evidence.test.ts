@@ -54,7 +54,7 @@ test("review withholds a wake-up inference, an unrelated complaint and a diagnos
   assert.deepEqual(reviewed, cases.map(c => c.q)); assert.deepEqual(searched, ["0", "0", "1", "1", "2", "2", "3", "3", "hi"])
   assert.equal(delivered.length, 5)
   for (const [i, f] of cases.entries()) {
-    if (f.valid) assert.equal(delivered[i], `${f.proposed}\n“${f.source}” — Reader`)
+    if (f.valid) assert.equal(delivered[i], `${f.proposed}\n“${f.source}” (Reader)`)
     else { assert.match(delivered[i]!, /couldn't verify/i); assert.ok(!delivered[i]!.includes(f.source) && !delivered[i]!.includes(f.proposed)) }
   }
   assert.equal(delivered[4], punchline)

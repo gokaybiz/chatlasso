@@ -15,6 +15,9 @@ const latch = () => {
 }
 const ask: ChatMessage = { chatId:"room", threadId:"room", id:"ask", timestamp:1000, speaker:"Peer", speakerKey:"peer-a", text:fx.ask("2", "Ayşe neden ayrıldı?"), fromSelf:false, isDirect:false, mentionsSelf:false, historical:false }
 const quote = (id: string, changes: Partial<ChatMessage> = {}): ChatMessage => ({ ...ask, id, replyToId:"outbound", timestamp:2000, text:"Ayşe Demir", ...changes })
+fx.chat("Ayşe Demir")
+fx.chat("Peki bunu kim söyledi?")
+fx.chat("🪐")
 
 test("a real clarification uses the original anchor, clarified speaker, previous prompt as context and new delivery target", {timeout: 3500}, async t => {
   const done = latch(), replies: string[] = [], reads: ChatMessage[] = [], found: string[] = []

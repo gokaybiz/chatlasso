@@ -207,7 +207,7 @@ test("on quoted turns a checked chat revision does not fetch again; a new explic
   let finish!:()=>void, emit!: (r:ChatMessage)=>void;const done=new Promise<void>(resolve=>{finish=resolve})
   const send=(i:number)=>emit(row("q"+i,texts[i]!,{timestamp:end+i*1000,replyToId:i?"out-"+(i-1):undefined}))
   const provider:SummaryProvider={summarize:unused,planIntent:q=>Effect.sync(()=>{
-    planCalls.push(q);return q.startsWith("Revise")?plan("chat"):plan("ask",q.startsWith("Check")?"2":"1 week")}),
+    planCalls.push(q);return q.startsWith("Revise") || q.startsWith("Describe") ? plan("chat") : plan("ask",q.startsWith("Check")?"2":"1 week")}),
     planFollowUp:i=>Effect.succeed(i.latestUtterance.startsWith("Check")?{kind:"search",question:i.latestUtterance}:{kind:"context",answer:"A shorter draft."}),
     verifyFollowUp:()=>Effect.succeed(true),answer:i=>Effect.sync(()=>{answers.push(i.windowEnd!);return {found:true,answer:"Friday.",language:"en",evidence:[{message:1,quote:"Friday"}]}}),
     verifyAnswer:()=>Effect.succeed(true)}
@@ -215,7 +215,7 @@ test("on quoted turns a checked chat revision does not fetch again; a new explic
     history:(anchor,q)=>Effect.sync(()=>{hist.push({id:anchor.id,limit:q.limit});if(q.limit!==50)assert.equal(q.limit,anchor.id==="q0"?20001:2);return {complete:true,messages:[row("fact","Friday is the day.",{timestamp:end-1})]}}),
     reply:(_,s,reg)=>Effect.sync(()=>{const i=deliveries.length;deliveries.push(s);reg?.("out-"+i);if(i+1<texts.length)send(i+1);else finish()})},
     provider,{botName:"Gokai"}))
-  assert.deepEqual(planCalls,[texts[0],texts[2],texts[3]].map(t=>t!.slice(7)))
+  assert.deepEqual(planCalls,texts.map(t=>t.replace(/^@Gokai\s+/u,"")))
   assert.deepEqual(hist,[{id:"q0",limit:50},{id:"q0",limit:20001},{id:"q1",limit:50},{id:"q2",limit:50},{id:"q3",limit:50},{id:"q3",limit:2}]);assert.deepEqual(answers,[new Date(end).toISOString(),new Date(end+3000).toISOString()])
   assert.deepEqual(deliveries.slice(1,3),["A shorter draft.","A shorter draft."])
 })

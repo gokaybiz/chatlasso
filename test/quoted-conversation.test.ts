@@ -95,9 +95,11 @@ test("a failed semantic verifier does not publish an unverified standalone revis
   assert.notEqual(replies[1], "unverified revision")
 })
 
-test("after a quoted search, the next plain reply uses its new grounded window; a fresh addressed chat does not inherit it", async () => {
+test("after a quoted search, the next plain reply uses its new grounded window; a fresh addressed chat does not inherit it", { timeout: 8_000 }, async t => {
   const cmds = [fx.chat("Draw a boat"), fx.ask("5", "What venue did the group pick?"), "Which original says so?",
     fx.ask("2", "Where are we meeting now?"), "Repeat the evidence", fx.chat("Create a fresh painting"), fx.chat("Revise the painting")]
+  fx.chat(cmds[2]!)
+  fx.chat(cmds[4]!)
   const roomFact = "The group booked Birch Studio.", searches: [string,number][] = [], deliveries: string[] = [], fresh: string[] = []
   let push!: (r: ChatMessage) => void, finish!: () => void
   const done = new Promise<void>(r => { finish = r })
@@ -128,7 +130,7 @@ test("after a quoted search, the next plain reply uses its new grounded window; 
     answer: () => Effect.succeed({found:true,language:"en",answer:roomFact,evidence:[{message:1,quote:roomFact}]}),
     verifyAnswer: () => Effect.succeed(true)
   }
-  await Effect.runPromise(fx.run(driver,provider,{botName:"Gokai"}))
+  await Effect.runPromise(fx.run(driver,provider,{botName:"Gokai"}), { signal: t.signal })
   assert.deepEqual(searches.filter(([,limit])=>limit !== 50),[["11",5],["11",5],["13",2],["13",2]])
   assert.deepEqual(searches.filter(([,limit])=>limit === 50).map(([id])=>id),["10","11","12","13","14","15","16"])
   assert.deepEqual(fresh,["Draw a boat","Create a fresh painting"])

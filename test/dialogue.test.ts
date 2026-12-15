@@ -20,6 +20,8 @@ const noSummary = () => Effect.die("unexpected summary")
 
 /** A finite native-driver exchange: only an actual send can create the next incoming quote. */
 async function play(root: ChatMessage, turns: readonly ChatMessage[], rows: (read: number) => ChatMessage[], provider: SummaryProvider, budget = 60_000) {
+  // These scripted native continuations use their inherited branch; new explicit scopes are tested separately.
+  for (const turn of turns) fx.chat(turn.text.trim())
   const sent = new Map<string, { text: string; registered: boolean }>(), anchors: string[] = []
   let evidenceReads = 0
   let push!: (m: ChatMessage) => void, finish!: () => void

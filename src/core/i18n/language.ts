@@ -34,7 +34,7 @@ export function questionLanguage(question: string, fallback: string): string {
       /(?:^|\s)(?:neden|niye|niçin|nicin|nasıl|nasil|hangi|nerede|nerenin|kaç|kac|kim\s+iktidar(?:da)?)(?=\s|[?!.]|$)|^ne oldu\b|\bne demek\b/iu.test(question)) return "tr"
   if (/\bwhat\s+(?:does|is|are|was|were|do|did)\b/iu.test(trimmed)) return "en"
   const folded = question.normalize("NFD").replace(/\p{M}/gu, "").toLocaleLowerCase("tr")
-  const turkishSignals = folded.match(/\b(?:hatirla|kaydet|kayded|bunu|takim|sorarsa|sana|ogretti|ogret|mesaj|ozetle|hangi|misin|miyim|birisi|biri|bundan|sonra|tekrar|selam)\b/gu) ?? []
+  const turkishSignals = folded.match(/\b(?:hatirla|kaydet|kayded|bunu|takim|sorarsa|sana|ogretti|ogret|mesaj|ozetle|hangi|misin|miyim|birisi|biri|bundan|sonra|tekrar|selam|hava|durumu|nedir|kayitli|notlari|getir)\b/gu) ?? []
   if (new Set(turkishSignals).size >= 2) return "tr"
   const detected = detectMessage(question)
   return detected ?? languageCode(fallback) ?? "en"

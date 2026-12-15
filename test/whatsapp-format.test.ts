@@ -10,14 +10,29 @@ test("WhatsApp prose strong spans become native bold conservatively and idempote
     ["* list item", "* list item"],
     ["2**3=8", "2**3=8"],
     ["2**3**4", "2**3**4"],
+    ["\\**literal**", "\\**literal**"],
     ["**start", "**start"],
-    ["***ambiguous***", "***ambiguous***"],
+    ["***kalın***", "*kalın*"],
+    ["**outer *inner* end**", "*outer inner end*"],
+    ["**2*3*4**", "**2*3*4**"],
+    ["**a*b*c**", "**a*b*c**"],
+    ["“**literal**”", "“**literal**”"],
+    ["**outer ***inner*** end**", "**outer ***inner*** end**"],
+    ["**Use `x` now**", "*Use `x` now*"],
+    ["**Use “x” now**", "*Use “x” now*"],
+    ["**a****b**", "*ab*"],
+    ["***ambiguous***", "*ambiguous*"],
     ["**unbalanced***", "**unbalanced***"],
     ["\\**literal**", "\\**literal**"],
     ["`**code**` and **bold**", "`**code**` and *bold*"],
     ["```js\nconst x = **literal**\n``` **bold**", "```js\nconst x = **literal**\n``` *bold*"],
     ["```unclosed **literal**", "```unclosed **literal**"],
     ["**bold** and **more**", "*bold* and *more*"],
+    ['`const s="abc";`', '`const s="abc";`'],
+    ['"quoted" \uE0000\uE001 **bold**', '"quoted" \uE0000\uE001 *bold*'],
+    ["**ok****outer ***inner*** end**", "**ok****outer ***inner*** end**"],
+    ["**ok****2*3*4****end**", "**ok****2*3*4****end**"],
+    ["**outer *inner\\* end**", "**outer *inner\\* end**"],
   ]
   for (const [input, expected] of cases) {
     assert.equal(formatWhatsAppText(input), expected, input)
@@ -25,9 +40,12 @@ test("WhatsApp prose strong spans become native bold conservatively and idempote
   }
 })
 
-test("summary rendering preserves existing native style and escaped source literals", () => {
+test("summary body formats generated strong prose while source labels remain escaped", () => {
   const rendered = formatWhatsAppSummary({ language: "en", window: { kind: "count", requestedCount: 3, before: 0 }, included: 1,
-    coverage: { complete: true, note: "" }, summary: { participants: [], events: ["literal 3*4 and **source**"], discussions: [] } })
+    coverage: { complete: true, note: "" }, summary: { participants: [{ speaker: "**unsafe**", contributions: ["A **bold** point"] }], events: ["literal 3*4 and **important**"], discussions: [] } })
   assert.match(rendered, /_Messages included: 1\/3_/)
-  assert.match(rendered, /literal 3∗4 and ∗∗source∗∗/)
+  assert.match(rendered, /literal 3\*4 and \*important\*/)
+  assert.match(rendered, /∗∗unsafe∗∗/)
+  assert.match(rendered, /A \*bold\* point/)
+  assert.equal(rendered.includes("∗∗important∗∗"), false)
 })

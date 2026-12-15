@@ -98,7 +98,7 @@ test("183 synthetic originals: the ordinary first pass delivers the writer’s p
 test("paragraph rendering keeps literal text, scope and the truncation warning in that order", () => {
   const output = formatWhatsAppSummary({ summary: content("Yeni *salon* için\nduyuru hazır."), language: "tr", included: 2,
     window: { kind: "time", since: day(1), before: day(4) }, coverage: { complete: false, note: "internal" }, truncated: { limit: 2 } })
-  assert.deepEqual(output.split("\n"), ["Yeni ∗salon∗ için duyuru hazır.", "_İncelenen mesaj: 2 · 2026-12-01T00:00:00.000Z → 2026-12-04T00:00:00.000Z_",
+  assert.deepEqual(output.split("\n"), ["Yeni *salon* için duyuru hazır.", "_İncelenen mesaj: 2 · 2026-12-01T00:00:00.000Z → 2026-12-04T00:00:00.000Z_",
     "_Bu aralıktaki son 2 mesaj kapsamda; daha eski mesajlar aranmadı._"])
 })
 

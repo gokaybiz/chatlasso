@@ -1297,7 +1297,7 @@ test("the native send hides participant keys in summaries, citations, clarificat
   }, {botName:"Gokai"}),{signal:AbortSignal.any([stop.signal,t.signal])}))
   assert.equal(summaryCalls,1);assert.equal(questionCalls,1);assert.equal(historyCalls,6)
   assert.deepEqual(sends.map(args=>args[2].quoted.key.id),cmds.map(c=>c.key.id));const bodies=sends.map(s=>s[1].text)
-  assert.ok(bodies.every(s=>tags.every(tag=>!s.toLowerCase().includes(tag))));assert.match(bodies[0]!,/Alex and Alex booked the hall for 2028/);assert.match(bodies[1]!,/— Alex/);assert.doesNotMatch(bodies[2]!,/Alex \(1\)|Alex \(2\)/);assert.match(bodies[2]!,/quote a message or add a detail/)
+  assert.ok(bodies.every(s=>tags.every(tag=>!s.toLowerCase().includes(tag))));assert.match(bodies[0]!,/Alex and Alex booked the hall for 2028/);assert.match(bodies[1]!,/\(Alex\)/);assert.doesNotMatch(bodies[2]!,/Alex \(1\)|Alex \(2\)/);assert.match(bodies[2]!,/quote a message or add a detail/)
   assert.ok(bodies.every(s => s.startsWith("🤖 ")))
   assert.equal(bodies[3], "🤖 An old label: Alex […]. Actual commit: [defaced0].")
 })
@@ -1520,7 +1520,8 @@ test("a linked owner can quote a delivered grounded answer and continue the orig
     else setImmediate(()=>stop.abort())
   }
   const driver=selectedGroups({stateDir:root},{connect(){setImmediate(()=>{ev.emit("connection.update",{connection:"open"});sync(ev,[raw("source",100,"We agreed to meet Friday.")]);notify(ev,[command])});return sock}})
-  const provider={planIntent:()=>Effect.succeed({kind:"ask" as const,window:"2",text:null}),summarize:()=>Effect.die("unused"),answer:(input:{question:string})=>Effect.sync(()=>{observedQuestions.push(input.question);return {found:true,language:"en",answer:"We agreed to meet Friday.",evidence:[{message:1,quote:"We agreed to meet Friday."}]}})}
+  const provider={planIntent:(input:string)=>Effect.succeed(input==="please clarify"
+    ? {kind:"chat" as const,window:null,text:null} : {kind:"ask" as const,window:"2",text:null}),summarize:()=>Effect.die("unused"),answer:(input:{question:string})=>Effect.sync(()=>{observedQuestions.push(input.question);return {found:true,language:"en",answer:"We agreed to meet Friday.",evidence:[{message:1,quote:"We agreed to meet Friday."}]}})}
   await assert.rejects(Effect.runPromise(runBot(driver,provider,{botName:"Gokai"}),{signal:AbortSignal.any([stop.signal,t.signal])}))
   assert.equal(sends.length,3)
   assert.equal(sends[0]![2].quoted,command)

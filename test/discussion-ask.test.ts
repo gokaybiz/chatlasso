@@ -57,8 +57,8 @@ test("four-day discussion search: silence, a mention without a view, and an attr
       assert.doesNotMatch(sent,/yanıtını bulamadım|\/ask|ne düşünüyor|Ece|Can/u)
     } else {
       assert.deepEqual(ops.filter(op => op !== "selectEvidence"),["answer","reviewAnswer"])
-      assert.ok(sent.includes(proposed) && sent.includes(`“${mention}” — Ece`))
-      if (mode === "opinion") assert.ok(sent.includes(`“${opinion}” — Can`))
+      assert.ok(sent.includes(proposed) && sent.includes(`“${mention}” (Ece)`))
+      if (mode === "opinion") assert.ok(sent.includes(`“${opinion}” (Can)`))
       assert.doesNotMatch(sent,/rastlamadım|\/ask/u)
     }
   }

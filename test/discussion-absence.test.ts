@@ -50,7 +50,7 @@ test("a rare original clue still gets checked after unanimous empty selections; 
       assert.ok(slot >= 0 && input.messages.length < rows.length)
       return {found:true, language:"en", answer:line, evidence:[{message:slot+1, quote:line}]}
     }) }, originals)
-  assert.equal(scanned,rows.length); assert.equal(result.text,`“${line}” — Peer`)
+  assert.equal(scanned,rows.length); assert.equal(result.text,`“${line}” (Peer)`)
   assert.deepEqual(result.sourcePositions,[13])
 })
 

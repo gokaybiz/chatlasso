@@ -1,6 +1,7 @@
 import { Cause, Clock, Effect, Fiber, Option, Schema } from "effect"
 import type { ChatDriver, SummaryProvider, BotOptions } from "./ports/capabilities.js"
-import type { ChatMessage } from "./message.js"
+import { messageBody, type ChatMessage } from "./message.js"
+import { scopeHistory } from "./conversation/history.js"
 import { routeMessage, type Route } from "./routing.js"
 import { AskReplies, type ReplyTarget } from "./conversation/ask-replies.js"
 import { appendStandaloneTurn } from "./conversation/dialogue.js"
@@ -118,8 +119,14 @@ export const runBot = Effect.fn("ChatLasso.run")(function*(driver: ChatDriver, p
   const sendReply = (message: ChatMessage, text: string, origin?: Parameters<AskReplies["send"]>[3]) =>
     replies.send(driver, message, text, origin, () => revisions.isCurrent(message))
 
-  const weatherHandler = makeWeatherHandler({ provider, weather: options.weather, botName,
-    generate: (message, effect) => revisions.generate(message, effect), send: sendReply,
+  const weatherHandler = makeWeatherHandler({ provider, weather: options.weather, botName, mood: persona.mood,
+    generate: (message, effect) => revisions.generate(message, effect),
+    presentation: message => revisions.generate(message, driver.history(message, { limit: 50 }).pipe(
+      Effect.map(page => scopeHistory(page.messages, message, { limit: 50 }, page.complete, text => addressedText(botName, text) !== undefined).messages
+        .map(row => messageBody(row)).filter(text => !!text).slice(-8).map(text => text.slice(0, 160))),
+      Effect.catchCause(cause => Cause.hasInterrupts(cause) ? Effect.interrupt : Effect.succeed([] as string[]))))
+      .pipe(Effect.map(value => Option.getOrElse(value, () => [] as string[]))),
+    send: sendReply,
     ordinary: (message, utterance, language, _parent, current, deliveryCheckpoint) =>
       handleAddressed(message, utterance, language, undefined, current, undefined, deliveryCheckpoint) })
   const handleWeather = (message: ChatMessage, utterance: string, language: string, parent: ReplyTarget | undefined, current: () => boolean, deliveryCheckpoint?: number) =>
@@ -223,23 +230,32 @@ export const runBot = Effect.fn("ChatLasso.run")(function*(driver: ChatDriver, p
     const confirmedContextParent = contextParent && parentConfirmed(contextParent, message) ? contextParent : undefined
     const target = confirmedTarget
     if (target) revisions.authorizeParent(message, target)
+    const groundedJob = (grounded: Extract<ReplyTarget, { readonly kind: "grounded" }>, question: string) => {
+      const quoted = grounded.quoted
+      return handleTask({ message, followup: grounded, inheritWindow: true, deliveryCheckpoint,
+        ...(quoted && { quoted, quotedCurrent: () => driver.quotedOriginal
+          ? driver.quotedOriginal(quoted.request).pipe(Effect.map(value => sameQuotedSnapshot(quoted.source, value, quoted.subject)), Effect.catch(() => Effect.succeed(false)))
+          : Effect.succeed(false) }),
+        task: { kind: "ask", question, window: grounded.window, ...(grounded.neighborhood && { neighborhood: grounded.neighborhood }),
+          ...(quoted && { subject: quoted.subject }) } })
+    }
     const conversationalParent = confirmedContextParent ?? confirmedTarget
     const ambientParent = conversationalParent?.kind === "conversation" || conversationalParent?.kind === "standalone"
       ? () => current() && parentConfirmed(conversationalParent, message) ? replies.ownedParent(conversationalParent, message) : undefined
       : undefined
     if (action.kind === "clarify") {
+      if (target?.kind === "grounded") return yield* groundedJob(target, utterance)
       if (!ambientParent) return yield* sendReply(message, mentionText(language).clarify)
       return yield* handleTask({ message, task: { kind: "general", question: utterance }, ambientParent, deliveryCheckpoint })
     }
     if (action.kind === "chat") {
       if (message.isDirect && !message.revision && driver.recordDirectOriginal) yield* driver.recordDirectOriginal(message)
-      if (target?.kind === "grounded" && provider.planFollowUp && provider.verifyFollowUp) {
-        return yield* handleTask({ message, task: { kind: "ask", question: utterance, window: target.window }, followup: target, inheritWindow: true, dialogueOnly: true, deliveryCheckpoint })
-      }
+      if (target?.kind === "grounded") return yield* groundedJob(target, utterance)
       return yield* handleTask({ message, task: { kind: "general", question: utterance }, followup: target?.kind === "standalone" ? target : undefined, ambientParent, deliveryCheckpoint })
     }
     const inherit = !action.explicitWindow && target?.kind === "grounded" ? target : undefined
-    return yield* handleTask({ message, task: { kind: "ask", window: inherit?.window ?? action.window, question: utterance }, followup: target, inheritWindow: !!inherit, deliveryCheckpoint })
+    if (inherit) return yield* groundedJob(inherit, utterance)
+    return yield* handleTask({ message, task: { kind: "ask", window: action.window, question: utterance }, followup: target, deliveryCheckpoint })
   })
 
   const handle = Effect.fnUntraced(function*({ message, route, retryAt, current, deliveryCheckpoint }: Incoming) {
@@ -272,13 +288,7 @@ export const runBot = Effect.fn("ChatLasso.run")(function*(driver: ChatDriver, p
       if (prior.kind === "weather") return yield* handleWeather(message, utterance, prior.language, prior, current, deliveryCheckpoint)
       if (prior.kind === "conversation") return yield* handleAddressed(message, utterance, questionLanguage(utterance, defaultLanguage), undefined, current, prior, deliveryCheckpoint)
       if (prior.kind === "standalone") return yield* handleAddressed(message, utterance, prior.language, prior, current, undefined, deliveryCheckpoint)
-      const inheritedSubject = prior.quoted?.subject
-      return yield* handleTask({ message, followup: prior, inheritWindow: true, deliveryCheckpoint,
-        ...(prior.quoted && { quoted: prior.quoted }),
-        ...(prior.quoted && { quotedCurrent: () => driver.quotedOriginal
-          ? driver.quotedOriginal(prior.quoted!.request).pipe(Effect.map(value => sameQuotedSnapshot(prior.quoted!.source, value, prior.quoted!.subject)), Effect.catch(() => Effect.succeed(false)))
-          : Effect.succeed(false) }),
-        task: { kind: "ask", question: utterance, window: prior.window, ...(prior.neighborhood && { neighborhood: prior.neighborhood }), ...(inheritedSubject && { subject: inheritedSubject }) } })
+      return yield* handleAddressed(message, utterance, prior.language, prior, () => current() && parentConfirmed(prior, message), undefined, deliveryCheckpoint)
     }
     const confirmedParent = parent && parentConfirmed(parent, message) ? parent : undefined
     const language = confirmedParent && "language" in confirmedParent ? confirmedParent.language : questionLanguage(utterance, defaultLanguage)

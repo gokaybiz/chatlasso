@@ -16,6 +16,8 @@ export interface SummaryReport {
 
 interface Style {
   text(value: string): string
+  /** Formatting for model-authored prose, distinct from escaped source labels. */
+  prose?(value: string): string
   heading(value: string): string
   detail(value: string): string
 }
@@ -24,7 +26,7 @@ const plainStyle: Style = { text: plain, heading: plain, detail: plain }
 
 export function renderSummary(report: SummaryReport, style: Style = plainStyle): string {
   const l = copyFor(report.language).summary
-  const w = report.window, safe = (s: string) => style.text(summaryLine(s))
+  const w = report.window, safe = (s: string) => style.prose ? style.prose(summaryLine(s)) : style.text(summaryLine(s))
   const utc = (t: number) => DateTime.formatIso(DateTime.makeUnsafe(t))
   const scope = w.kind === "count" ? `${report.included}/${w.requestedCount}` : `${report.included} · ${utc(w.since)} → ${utc(w.before)}`
   const details = [style.detail(`${l.included}: ${scope}`)]
@@ -38,7 +40,7 @@ export function renderSummary(report: SummaryReport, style: Style = plainStyle):
   const lines = [style.heading(l.title), ...details]
   const section = (name: string, rows: string[]) => { if (rows.length) lines.push("", style.heading(name), ...rows) }
   const bullets = (items: readonly string[]) => items.filter(hasVisibleSummaryText).map(item => "• " + safe(item))
-  const headed = (name: string, body: string[]) => body.length && hasVisibleSummaryText(name) ? [style.heading(safe(name)), ...body] : body
+  const headed = (name: string, body: string[]) => body.length && hasVisibleSummaryText(name) ? [style.heading(style.text(summaryLine(name))), ...body] : body
   section(l.events, bullets(s.events))
   section(l.people, s.participants.flatMap(person => {
     const contributions = bullets(person.contributions)

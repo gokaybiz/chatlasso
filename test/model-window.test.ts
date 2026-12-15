@@ -118,6 +118,8 @@ test("a native search keeps its capped time window; a new explicit scope uses th
     row("e",until+4_000,fx.chat("Give me a new idea.")), row("f",until+5_000,"@Gokai")]
   const facts = [row("1",from,"The project began with a sketch."),row("2",from+1,"The group discussed the draft."),
     row("3",until-1,"The group revised the plan."),row("4",until+1_000,"The new plan is ready.")]
+  fx.chat(commands[1]!.text)
+  fx.chat(commands[3]!.text)
   const scopes: WindowFrame["scope"][] = [], shown: string[][] = [], anchors: string[] = [], delivered: string[] = []
   let calls = 0, emit!: (m: ChatMessage) => void, finish!: () => void
   const done = new Promise<void>(resolve => {finish=resolve})

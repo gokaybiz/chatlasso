@@ -14,5 +14,5 @@ export function weatherLocalTime(time: string, zone: string, language = "en"): s
 export function formatWeatherFooter(data: WeatherData, language: string): string {
   const labels = copyFor(language).weatherFooter
   const place = `${data.place.name}${data.place.admin1 ? `, ${data.place.admin1}` : ""}, ${data.place.country}`
-  return `${labels.place}: ${place}. ${labels.valid}: ${weatherLocalTime(data.validFrom, data.timezone, language)} — ${weatherLocalTime(data.validTo, data.timezone, language)} (${data.timezone}); ${labels.retrieved} ${weatherLocalTime(data.fetchedAt, data.timezone, language)}.\n${labels.source}: ${data.source}, ${data.sourceUrl}${data.licenceUrl ? ` (${data.licenceUrl})` : ""}.`
+  return `${labels.place}: ${place}. ${labels.valid}: ${weatherLocalTime(data.validFrom, data.timezone, language)} - ${weatherLocalTime(data.validTo, data.timezone, language)} (${data.timezone}); ${labels.retrieved} ${weatherLocalTime(data.fetchedAt, data.timezone, language)}.\n${labels.source}: ${data.source}, ${data.sourceUrl}${data.licenceUrl ? ` (${data.licenceUrl})` : ""}.`
 }

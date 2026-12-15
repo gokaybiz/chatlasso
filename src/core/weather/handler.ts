@@ -14,13 +14,15 @@ interface WeatherRuntime {
   readonly provider: SummaryProvider
   readonly weather?: WeatherService
   readonly botName: string
+  readonly mood?: import("../interaction/persona.js").BotMood
   readonly generate: <A, E>(message: ChatMessage, effect: Effect.Effect<A, E>) => Effect.Effect<Option.Option<A>, E>
+  readonly presentation?: (message: ChatMessage) => Effect.Effect<readonly string[], never>
   readonly send: (message: ChatMessage, text: string, origin?: WeatherContext) => Effect.Effect<void, Error>
   readonly ordinary: (message: ChatMessage, utterance: string, language: string, parent: undefined, current: () => boolean, deliveryCheckpoint?: number) => Effect.Effect<void, Error>
 }
 
 /** Weather domain workflow; routing admission and native delivery remain owned by Core. */
-export function makeWeatherHandler({ provider, weather, botName, generate, send, ordinary }: WeatherRuntime) {
+export function makeWeatherHandler({ provider, weather, botName, mood, generate, presentation, send, ordinary }: WeatherRuntime) {
   const forecastAndAnswer = Effect.fnUntraced(function*(message: ChatMessage, utterance: string, language: string,
     goal: string, plan: WeatherPlan, place: WeatherPlace, origin: WeatherContext, current: () => boolean): Effect.fn.Return<void, Error> {
     const ui = mentionText(language)
@@ -45,13 +47,16 @@ export function makeWeatherHandler({ provider, weather, botName, generate, send,
       const units = Object.fromEntries(resolved.request.metrics.flatMap(metric => metric in row.units ? [[metric, row.units[metric]!]] : []))
       return { ...row, values, units }
     }), validFrom: rows[0]!.time, validTo: rows[rows.length - 1]!.time }
-    const decodedPacket = decodeWeatherAnswerPacket(weatherAnswerPacket(utterance, goal, resolved.request, selectedData))
+    const examples = presentation ? yield* presentation(message) : []
+    if (!current()) return
+    const decodedPacket = decodeWeatherAnswerPacket({ ...weatherAnswerPacket(utterance, goal, resolved.request, selectedData),
+      ...(examples.length ? { presentation: examples.slice(-8).map(example => example.slice(0, 160)) } : {}) })
     if (Option.isNone(decodedPacket)) { yield* send(message, ui.weatherFailed); return }
-    const proposal = yield* generate(message, provider.answerWeather(decodedPacket.value, { language, botName })
+    const proposal = yield* generate(message, provider.answerWeather(decodedPacket.value, { language, botName, mood })
       .pipe(Effect.map(value => { const decoded = decodeWeatherAnswer(value); return Option.isSome(decoded) ? decoded.value : null }), Effect.catch(() => Effect.succeed(null))))
     if (Option.isNone(proposal) || !current()) return
     if (!proposal.value) { yield* send(message, ui.weatherFailed); return }
-    const checked = yield* generate(message, provider.verifyWeatherAnswer({ packet: decodedPacket.value, answer: proposal.value.answer }, { language, botName })
+    const checked = yield* generate(message, provider.verifyWeatherAnswer({ packet: decodedPacket.value, answer: proposal.value.answer }, { language, botName, mood })
       .pipe(Effect.catch(() => Effect.succeed(false))))
     if (Option.isNone(checked) || !current()) return
     if (!checked.value) { yield* send(message, ui.weatherFailed); return }

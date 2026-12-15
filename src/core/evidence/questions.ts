@@ -306,7 +306,7 @@ export const answerQuestion = Effect.fn("ChatLasso.answer")(function*(
     return { ...botReply(lines.join("\n"), "answer"), sourcePositions }
   }
   const { sources, positions } = cited
-  const proposed = result.answer.trim(), quotes = sources.map(s => `“${s.quote}” — ${s.speaker.slice(0, 120)}`)
+  const proposed = result.answer.trim(), quotes = sources.map(s => `“${s.quote}” (${s.speaker.slice(0, 120)})`)
   if (!service.verify && !service.review) {
     const direct = sources.findIndex(s => s.text.trim() === proposed && s.quote.trim() === proposed)
     return direct < 0 ? unverified() : publish([quotes[direct]!], [positions[direct]!])

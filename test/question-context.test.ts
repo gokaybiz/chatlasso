@@ -44,7 +44,7 @@ test("a late third-party account reaches the answer even if selection only finds
       return JSON.stringify({ found: true, refused: false, language: "en", answer, evidence: [{ message: source!.index, quote: account }] })
     })))
     assert.ok(batches > 1, "multi-batch search"); assert.equal(scanned, 900); assert.equal(verified, 1)
-    assert.equal(result, `${answer}\n“${account}” — Librarian`)
+    assert.equal(result, `${answer}\n“${account}” (Librarian)`)
   }
 })
 

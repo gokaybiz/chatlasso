@@ -9,6 +9,8 @@ const SafeText = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(M
 /** Model packet intentionally excludes native identifiers and geocoder coordinates. */
 export const WeatherAnswerPacketSchema = Schema.Struct({
   utterance: Schema.String.check(Schema.isMaxLength(MAX_UTTERANCE_CHARS)),
+  /** Optional, presentation-only examples. Never sent to a weather service. */
+  presentation: Schema.optional(Schema.Array(Schema.String.check(Schema.isMaxLength(160))).check(Schema.isMaxLength(8))),
   goal: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(MAX_UTTERANCE_CHARS)),
   request: Schema.Struct({ mode: WeatherMode, units: WeatherUnits, metrics: Schema.Array(WeatherMetric).check(Schema.isMaxLength(WEATHER_MAX_METRICS)), hours: Schema.NullOr(Schema.Int), days: Schema.NullOr(Schema.Int), date: Schema.NullOr(Schema.String) }),
   data: Schema.Struct({
