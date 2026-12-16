@@ -7,6 +7,7 @@ import { setTimeout as delay } from "node:timers/promises"
 import type { ChatDriver, ChatMessage } from "../../../core/bot.js"
 import type { ChatInventory, ChatSelection } from "../../../core/ports/chat-selection.js"
 import type { MemoryIdentity } from "../../../core/ports/memory.js"
+import { emitRoutingTrace } from "../../../core/ports/routing-trace.js"
 import { formatWhatsAppSummary } from "./format.js"
 import { WhatsAppAttribution } from "./attribution.js"
 import { messageBody, isControlText } from "../../../core/message.js"
@@ -195,6 +196,8 @@ export function makeWhatsAppDriver(options: WhatsAppOptions = {}, overrides: Par
               const direct = typeof chat === "string" && directJid(chat)
               const canonicalChat = direct ? directPeer(raw.key) : chat
               if (!chat || !canonicalChat || !permits(canonicalChat, direct)) continue
+              if (!historical) emitRoutingTrace(options.routingTrace, { stage: "native-ingress", outcome: "accepted", chatId: canonicalChat,
+                threadId: canonicalChat, sourceId: typeof raw.key.id === "string" ? raw.key.id : undefined })
               // A wildcard is still a native peer policy; it is not permission for service endpoints.
               const participantClaims = [raw.key.participant, raw.participant, raw.key.participantAlt]
               if ((direct && [chat, raw.key.remoteJidAlt].some(isServiceJid)) || participantClaims.some(isServiceJid) ||
@@ -208,20 +211,37 @@ export function makeWhatsAppDriver(options: WhatsAppOptions = {}, overrides: Par
                   const author = envelopeIdentity(edit.quote, me)?.author
                   receipts.set(event, { live, raw: edit.quote, author, pending: false, revisionSource: true,
                     current: () => liveEdits.isCurrent(event), beginReply: () => liveEdits.beginReply(event) })
+                  emitRoutingTrace(options.routingTrace, { stage: "normalized", outcome: "accepted", kind: "edit", chatId: event.chatId,
+                    threadId: event.threadId, sourceId: event.id, parentId: event.replyToId })
                   emit(event)
                   continue
                 }
               }
-              if (!historical && raw.key.id && liveEdits.hasOriginal(canonicalChat, raw.key.id)) continue
+              if (!historical && raw.key.id && liveEdits.hasOriginal(canonicalChat, raw.key.id)) {
+                emitRoutingTrace(options.routingTrace, { stage: "normalized", outcome: "filtered", chatId: canonicalChat, threadId: canonicalChat, sourceId: raw.key.id })
+                continue
+              }
               const message = makeWhatsAppParser(me, historical, direct ? canonicalChat : undefined)(raw)
-              if (!message || (message.isDirect && message.fromSelf)) continue
+              if (message && !historical) emitRoutingTrace(options.routingTrace, { stage: "normalized", outcome: "accepted", chatId: message.chatId,
+                threadId: message.threadId, sourceId: message.id, parentId: message.replyToId })
+              if (!message || (message.isDirect && message.fromSelf)) {
+                if (!historical) emitRoutingTrace(options.routingTrace, { stage: "normalized", outcome: "filtered", chatId: canonicalChat,
+                  threadId: canonicalChat, sourceId: raw.key.id ?? undefined })
+                continue
+              }
               attribution.remember(message)
               const body = messageBody(message)
               const addressed = isNameAddress?.(message.text)
               const continuation = message.replyToId !== undefined && tracked(message.replyToId)
-              if (message.fromSelf && live.store.hasId(message.chatId, message.id)) continue
+              if (message.fromSelf && live.store.hasId(message.chatId, message.id)) {
+                if (!historical) emitRoutingTrace(options.routingTrace, { stage: "normalized", outcome: "filtered", chatId: message.chatId,
+                  threadId: message.threadId, sourceId: message.id, parentId: message.replyToId })
+                continue
+              }
               // Ordinary account speech is live proof metadata only: it is neither emitted nor archived as body.
               if (message.fromSelf && !addressed && !continuation) {
+                if (!historical) emitRoutingTrace(options.routingTrace, { stage: "normalized", outcome: "filtered", kind: "ordinary", chatId: message.chatId,
+                  threadId: message.threadId, sourceId: message.id, parentId: message.replyToId })
                 const author = envelopeIdentity(raw, me)?.author
                 if (!message.historical && author) {
                   const sequence = live.store.nextSequence()
@@ -249,11 +269,13 @@ export function makeWhatsAppDriver(options: WhatsAppOptions = {}, overrides: Par
         const update = (e: BaileysEventMap["connection.update"]) => {
           if (settled) return
           if (e.connection === "close") {
+            emitRoutingTrace(options.routingTrace, { stage: "native-connection", outcome: "disconnected" })
             const err = e.lastDisconnect?.error
             const code = err && "output" in err ? err.output.statusCode : undefined
             const reason = mode === "lookup" ? "WhatsApp metadata lookup disconnected." : fatalClose(code)
             end(reason ? { kind: "fatal", reason } : { kind: code === DisconnectReason.restartRequired ? "restart" : "retry" })
           } else if (e.connection === "open") {
+            emitRoutingTrace(options.routingTrace, { stage: "native-connection", outcome: "connected" })
             if (opened) return
             opened = true
             const linked = verifiedContactLid(verifiedUser())

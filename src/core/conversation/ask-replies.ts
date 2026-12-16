@@ -1,6 +1,7 @@
 import { Effect, Exit } from "effect"
 import type { ChatDriver, ReplyReceipt } from "../ports/capabilities.js"
 import type { ChatMessage } from "../message.js"
+import { emitRoutingTrace, type RoutingTrace } from "../ports/routing-trace.js"
 
 export interface OwnedReplyContext {
   readonly id: string
@@ -61,6 +62,7 @@ export class AskReplies {
   private readonly targets = new Map<string, ReplyTarget>()
   private readonly responses = new Map<string, Response>()
   private deliveryOrdinal = 0
+  constructor(private readonly routingTrace?: RoutingTrace) {}
   checkpoint(): number { return this.deliveryOrdinal }
   ambientReplies(chat: string, thread: string, checkpoint = this.deliveryOrdinal): readonly OwnedReplyContext[] {
     const now = Date.now()
@@ -121,9 +123,13 @@ export class AskReplies {
       if (!response.busy) { this.responses.delete(source); completed-- }
     }
   }
-  send(driver: ChatDriver, message: ChatMessage, text: string, origin?: AskOrigin | WeatherContext | SummaryPrompt, isCurrent: () => boolean = () => true) {
+  send(driver: ChatDriver, message: ChatMessage, text: string, origin?: AskOrigin | WeatherContext | SummaryPrompt, isCurrent: () => boolean = () => true, routingTrace?: RoutingTrace) {
+    const trace = routingTrace ?? this.routingTrace
     return Effect.suspend(() => {
-      if (!isCurrent()) return Effect.void
+      if (!isCurrent()) {
+        emitRoutingTrace(trace, { stage: "delivery-settled", outcome: "current-drop", kind: message.revision ? "edit" : "reply", chatId: message.chatId, threadId: message.threadId, sourceId: message.id, parentId: message.replyToId })
+        return Effect.void
+      }
       const source = sourceOf(message), prior = this.responses.get(source)
       const replacing = message.revision !== undefined && prior !== undefined
       if (prior?.busy) return Effect.fail(new Error("A reply delivery is already active for this source"))
@@ -144,6 +150,7 @@ export class AskReplies {
         response.target = target
         this.targets.set(key, target)
         this.trimTargets()
+        emitRoutingTrace(trace, { stage: "delivery-issued", outcome: "accepted", kind: replacing ? "edit" : "reply", chatId: message.chatId, threadId: message.threadId, sourceId: message.id, parentId: message.replyToId, outgoingId: id })
       }
       // A quote can arrive during an update. Reserve its new context now, but confirm only on success.
       if (replacing && response.lastId) reserve(response.lastId)
@@ -157,17 +164,25 @@ export class AskReplies {
         response.busy = false
         if (this.responses.get(source) === response) { this.responses.delete(source); this.responses.set(source, response) }
         this.trimResponses()
-        if (Exit.isSuccess(exit) && isCurrent() && response.lastId) {
+        const succeeded = Exit.isSuccess(exit)
+        // Keep delivery bookkeeping and currentness checks independent of observer timing.
+        if (succeeded && isCurrent() && response.lastId) {
           response.owned = { id: response.lastId, replyToId: message.id, text, timestamp: Date.now(), ordinal: ++this.deliveryOrdinal,
             initiator: { id: message.id, speaker: message.speaker, text: message.text, timestamp: message.timestamp,
               ...(message.replyToId && { replyToId: message.replyToId }) },
             expires: response.expires, chatId: message.chatId, threadId: message.threadId }
         }
         if (target) {
-          target.state = Exit.isSuccess(exit) && isCurrent() ? "delivered" : "consumed"
+          target.state = succeeded && isCurrent() ? "delivered" : "consumed"
           if (this.targets.get(target.key) === target) { this.targets.delete(target.key); this.targets.set(target.key, target) }
         }
         this.trimTargets()
+        if (trace) {
+          const current = succeeded && isCurrent()
+          emitRoutingTrace(trace, { stage: "delivery-settled", outcome: !succeeded ? "failed" : current ? "success" : "current-drop", kind: replacing ? "edit" : "reply", chatId: message.chatId, threadId: message.threadId, sourceId: message.id, parentId: message.replyToId, outgoingId: response.lastId })
+          const ownedConfirmed = current && !!response.lastId && response.owned?.id === response.lastId && !!target && target.state === "delivered" && this.targets.get(target.key) === target
+          if (ownedConfirmed) emitRoutingTrace(trace, { stage: "delivery-owned", outcome: "confirmed", kind: replacing ? "edit" : "reply", chatId: message.chatId, threadId: message.threadId, sourceId: message.id, parentId: message.replyToId, outgoingId: response.lastId })
+        }
       })))
     })
   }

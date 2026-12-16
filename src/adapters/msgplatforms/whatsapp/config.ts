@@ -1,4 +1,5 @@
 import { allConversations, type ChatSelection } from "../../../core/ports/chat-selection.js"
+import type { RoutingTrace } from "../../../core/ports/routing-trace.js"
 import { isJidBot, isJidGroup, jidNormalizedUser, OFFICIAL_BIZ_JID } from "@whiskeysockets/baileys"
 
 export interface WhatsAppOptions {
@@ -7,6 +8,7 @@ export interface WhatsAppOptions {
   readonly botName?: string
   /** Optional alternative to a QR; international digits without '+' or separators. */
   readonly pairingPhone?: string
+  readonly routingTrace?: RoutingTrace
 }
 
 export const directJid = (id: string) => typeof id === "string" && /^[1-9]\d*(?::\d+)?@(s\.whatsapp\.net|lid)$/u.test(id)

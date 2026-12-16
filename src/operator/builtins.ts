@@ -1,4 +1,5 @@
 import type { ChatDriver, SummaryProvider } from "../core/bot.js"
+import type { RoutingTrace } from "../core/ports/routing-trace.js"
 
 export interface DriverRegistration {
   readonly key: string
@@ -7,7 +8,7 @@ export interface DriverRegistration {
   /** Relative adapter module identities prevent a plugin alias from rebinding a shipped module. */
   readonly modulePaths?: readonly string[]
   readonly inspect?: (stateDir?: string) => Promise<unknown>
-  readonly load: (env: NodeJS.ProcessEnv, botName?: string) => Promise<ChatDriver>
+  readonly load: (env: NodeJS.ProcessEnv, botName?: string, routingTrace?: RoutingTrace) => Promise<ChatDriver>
 }
 
 export interface ProviderRegistration {
@@ -20,9 +21,9 @@ export const builtinDrivers: readonly DriverRegistration[] = [
   {
     key: "whatsapp", label: "WhatsApp", requiresAccount: true,
     modulePaths: ["../adapters/msgplatforms/whatsapp/index.js", "../adapters/msgplatforms/whatsapp/index.ts", "../../src/adapters/msgplatforms/whatsapp/index.ts", "../../dist/adapters/msgplatforms/whatsapp/index.js"],
-    load: async (env, botName) => {
+    load: async (env, botName, routingTrace) => {
       const { makeWhatsAppDriver } = await import("../adapters/msgplatforms/whatsapp/index.js")
-      return makeWhatsAppDriver({ botName, stateDir: env.CHAT_SUMMARIZER_STATE_DIR, pairingPhone: env.WHATSAPP_PAIRING_PHONE })
+      return makeWhatsAppDriver({ botName, stateDir: env.CHAT_SUMMARIZER_STATE_DIR, pairingPhone: env.WHATSAPP_PAIRING_PHONE, routingTrace })
     },
     inspect: async stateDir => (await import("../adapters/msgplatforms/whatsapp/profile.js")).inspectWhatsAppProfile(stateDir)
   },

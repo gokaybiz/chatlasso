@@ -2,6 +2,7 @@ import { join } from "node:path"
 import { Effect } from "effect"
 import type { BotOptions, ChatDriver, ChatMessage, ChatSelection, ReplyReceipt, SummaryProvider } from "../core/bot.js"
 import { allConversations } from "../core/ports/chat-selection.js"
+import { emitRoutingTrace, type RoutingTrace } from "../core/ports/routing-trace.js"
 import { runBot } from "../core/bot.js"
 import { NoteStores } from "./note-store-service.js"
 import { isDriver, type DriverEntry } from "./drivers.js"
@@ -14,7 +15,7 @@ interface RunningDriver {
 }
 
 /** Native drivers enforce this at ingestion. Check their emitted scope too, without changing receipt object identity. */
-function scopedDriver(driver: ChatDriver, selection: ChatSelection): ChatDriver {
+function scopedDriver(driver: ChatDriver, selection: ChatSelection, driverKey: string, routingTrace?: RoutingTrace): ChatDriver {
   const chats = new Map(selection.chats.map(c => [c.id, c.kind]))
   const all = allConversations(selection.chats)
   const issued = new WeakMap<ChatMessage, { scope: string; body: string }>()
@@ -34,7 +35,10 @@ function scopedDriver(driver: ChatDriver, selection: ChatSelection): ChatDriver 
   return {
     providesReplyIds: driver.providesReplyIds,
     run: (emit, tracked, addressed) => driver.run(m => {
-      if (!allows(m) || issued.has(m)) return
+      const permitted = allows(m) && !issued.has(m)
+      emitRoutingTrace(routingTrace, { stage: "scope-guard", outcome: permitted ? "admitted" : "denied", driverKey,
+        chatId: m.chatId, threadId: m.threadId, sourceId: m.id })
+      if (!permitted) return
       issued.set(m, { scope: scope(m), body: m.text }); emit(m)
     }, tracked, addressed),
     history: (request, q) => !admitted(request) ? deny() : driver.history(request, q).pipe(Effect.flatMap(page =>
@@ -77,7 +81,7 @@ function scopedDriver(driver: ChatDriver, selection: ChatSelection): ChatDriver 
   }
 }
 
-export async function prepareListeners(catalog: { get(key: string): DriverEntry }, prefs: Preferences): Promise<RunningDriver[]> {
+export async function prepareListeners(catalog: { get(key: string): DriverEntry }, prefs: Preferences, routingTrace?: RoutingTrace): Promise<RunningDriver[]> {
   const listeners: RunningDriver[] = [], seen = new Set<ChatDriver>()
   for (const selected of preferences(prefs).listeners.filter(l => l.chats.length)) {
     const entry = catalog.get(selected.driver)
@@ -92,7 +96,7 @@ export async function prepareListeners(catalog: { get(key: string): DriverEntry 
     if (!isDriver(bound)) throw new Error("The plugin did not return a selection-bound ChatDriver.")
     if (base !== bound && seen.has(bound)) throw new Error("Two entries resolve to the same listener. Nothing started.")
     seen.add(bound)
-    listeners.push({ entry, driver: scopedDriver(bound, selected), direct: allConversations(selected.chats) ? ["*"] : selected.chats.filter(c => c.kind === "direct").map(c => c.id) })
+    listeners.push({ entry, driver: scopedDriver(bound, selected, entry.key, routingTrace), direct: allConversations(selected.chats) ? ["*"] : selected.chats.filter(c => c.kind === "direct").map(c => c.id) })
   }
   return listeners
 }
@@ -105,11 +109,14 @@ export function passiveListeners(listeners: readonly RunningDriver[], connected:
 export const activeListeners = Effect.fn("activeListeners")(function*(listeners: readonly RunningDriver[], provider: SummaryProvider, options: BotOptions, memoryDir: string) {
   const noteStores = yield* NoteStores
   return yield* Effect.forEach(listeners, ({ entry, driver, direct }) => {
+    // Bind Core references to the same adapter namespace used by native and scope-guard events.
+    const scopedOptions = options.routingTrace ? { ...options, routingTrace: (event: Parameters<RoutingTrace>[0]) =>
+      emitRoutingTrace(options.routingTrace, { ...event, driverKey: entry.key }) } : options
     // Stock accounts keep their existing notes. Newly configured plugins can't collide by returning the same native namespace.
     const path = entry.binding ? join(memoryDir, "plugins", entry.binding) : memoryDir
     const run = driver.memoryIdentity
-      ? Effect.flatMap(noteStores.forDirectory(path), memory => runBot(driver, provider, { ...options, memory, allowedDirectChats: direct }))
-      : runBot(driver, provider, { ...options, allowedDirectChats: direct })
+      ? Effect.flatMap(noteStores.forDirectory(path), memory => runBot(driver, provider, { ...scopedOptions, memory, allowedDirectChats: direct }))
+      : runBot(driver, provider, { ...scopedOptions, allowedDirectChats: direct })
     return run
   }, { concurrency: "unbounded", discard: true })
 })

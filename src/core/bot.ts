@@ -21,6 +21,7 @@ import { parseWindow } from "./conversation/windows.js"
 import { isEligibleQuotedOriginal, QuotedAuthorizeResultSchema, QuotedResolveResultSchema, quotedSubject, sameQuotedSnapshot } from "./interaction/quoted-task.js"
 import type { SummaryDecision } from "./summary/scope.js"
 import { makeWeatherHandler } from "./weather/handler.js"
+import { emitRoutingTrace } from "./ports/routing-trace.js"
 
 export type { TopicInput, TopicReport } from "./evidence/activity-topics.js"
 export { SummarySchema, type Summary } from "./summary/content.js"
@@ -72,12 +73,16 @@ export const runBot = Effect.fn("ChatLasso.run")(function*(driver: ChatDriver, p
     return count ? Effect.logWarning(`Chat dispatch capacity rejected ${count} requests`) : Effect.void
   })
   yield* Effect.forkChild(Effect.forever(Effect.andThen(Effect.sleep("5 seconds"), maintain)))
-  const replies = new AskReplies()
+  const replies = new AskReplies(options.routingTrace)
   const revisions = new RequestRevisions<ReplyTarget>(() => Number(clock.monotonicTimeNanosUnsafe() / 1_000_000n))
   const feed = driver.run(message => {
+    emitRoutingTrace(options.routingTrace, { stage: "core-received", outcome: "accepted", chatId: message.chatId, threadId: message.threadId, sourceId: message.id, parentId: message.replyToId })
     const deliveryCheckpoint = replies.checkpoint()
     // Revision handling requires an actual adapter replacement capability, not metadata alone.
-    if (message.revision !== undefined && typeof driver.editReply !== "function") return
+    if (message.revision !== undefined && typeof driver.editReply !== "function") {
+      emitRoutingTrace(options.routingTrace, { stage: "source", outcome: "filtered", kind: "edit", chatId: message.chatId, threadId: message.threadId, sourceId: message.id, parentId: message.replyToId })
+      return
+    }
     const accepted = revisions.accept(message, () => {
       const liveParent = message.replyToId ? replies.lookup(message.chatId, message.threadId, message.replyToId) : undefined
       const retainedParent = message.revision && message.replyToId ? revisions.parentFor(message) : undefined
@@ -85,25 +90,35 @@ export const runBot = Effect.fn("ChatLasso.run")(function*(driver: ChatDriver, p
         retainedParent.expires > Date.now() ? retainedParent : undefined)
       return routeMessage(message, botName, target, allowedDirectChats)
     })
-    if (!accepted) return
+    if (!accepted) {
+      emitRoutingTrace(options.routingTrace, { stage: "source", outcome: "filtered", kind: message.revision ? "edit" : "unknown", chatId: message.chatId, threadId: message.threadId, sourceId: message.id, parentId: message.replyToId })
+      return
+    }
     if (message.revision) replies.supersedeSource(message)
     const route = accepted.route
-    if (!route) { revisions.finish(message, false); return }
+    if (!route) { emitRoutingTrace(options.routingTrace, { stage: "parent", outcome: "no-route", parentPresent: !!message.replyToId, chatId: message.chatId, threadId: message.threadId, sourceId: message.id, parentId: message.replyToId }); revisions.finish(message, false); return }
+    const routedParent = route.kind === "help" ? undefined : route.target
+    emitRoutingTrace(options.routingTrace, { stage: "parent", outcome: routedParent ? "found" : "missing", parentPresent: !!message.replyToId, confirmed: !!routedParent && parentConfirmed(routedParent, message), kind: route.kind, chatId: message.chatId, threadId: message.threadId, sourceId: message.id, parentId: message.replyToId })
     const jobId = JSON.stringify([message.id, message.revision?.sequence ?? 0])
     const status = jobs.admit(JSON.stringify([message.chatId, message.threadId]), jobId, () => {
-      if (!accepted.current()) return
+      if (!accepted.current()) {
+        emitRoutingTrace(options.routingTrace, { stage: "source", outcome: "current-drop", kind: message.revision ? "edit" : "unknown", chatId: message.chatId, threadId: message.threadId, sourceId: message.id })
+        return
+      }
       if (route.kind === "help") return { message, route, current: accepted.current, deliveryCheckpoint }
       const admission = quota.admit(quotaSubject(driver, message))
+      emitRoutingTrace(options.routingTrace, { stage: "quota", outcome: admission.kind === "quiet" ? "quiet" : admission.kind === "limited" ? "limited" : "admitted", chatId: message.chatId, threadId: message.threadId, sourceId: message.id })
       if (admission.kind === "quiet") return
       return admission.kind === "limited" ? { message, route, retryAt: admission.retryAt, current: accepted.current, deliveryCheckpoint } : { message, route, current: accepted.current, deliveryCheckpoint }
     })
     if (status !== "accepted") revisions.finish(message, false)
     if (status === "full") capacityRejects++
+    if (status === "full") emitRoutingTrace(options.routingTrace, { stage: "quota", outcome: "full", chatId: message.chatId, threadId: message.threadId, sourceId: message.id })
   }, (chat, thread, id) => replies.tracked(chat, thread, id),
     text => addressedText(botName, text) !== undefined).pipe(Effect.tap(() => jobs.end()), Effect.ensuring(maintain))
 
   const taskRunner = makeTaskRunner({ driver, provider, memory: options.memory, ambientReplies: (chatId, threadId, checkpoint) => replies.ambientReplies(chatId, threadId, checkpoint),
-    max, monthMax, maxChars, persona: { ...persona, botName } }, replies, defaultLanguage)
+    max, monthMax, maxChars, persona: { ...persona, botName }, routingTrace: options.routingTrace }, replies, defaultLanguage)
   const handleTask = (job: Parameters<typeof taskRunner>[0]) => {
     const quoted = job.quoted ?? job.followup?.quoted
     const check = job.quotedCurrent ?? (quoted ? () => driver.quotedOriginal
@@ -117,7 +132,7 @@ export const runBot = Effect.fn("ChatLasso.run")(function*(driver: ChatDriver, p
     !!message.revision && revisions.authorizedParent(message, parent) && parent.expires > Date.now()
 
   const sendReply = (message: ChatMessage, text: string, origin?: Parameters<AskReplies["send"]>[3]) =>
-    replies.send(driver, message, text, origin, () => revisions.isCurrent(message))
+    replies.send(driver, message, text, origin, () => revisions.isCurrent(message), options.routingTrace)
 
   const weatherHandler = makeWeatherHandler({ provider, weather: options.weather, botName, mood: persona.mood,
     generate: (message, effect) => revisions.generate(message, effect),
@@ -212,10 +227,16 @@ export const runBot = Effect.fn("ChatLasso.run")(function*(driver: ChatDriver, p
   // Both ordinary addressing and a new task attached to a scope prompt use the same dispatcher.
   const handleAddressed: (message: ChatMessage, utterance: string, language: string, parent: Exclude<ReplyTarget, { readonly kind: "summary-scope" | "conversation" | "weather" }> | undefined, current: () => boolean, contextParent?: ReplyTarget, deliveryCheckpoint?: number) => Effect.Effect<void, Error> = Effect.fnUntraced(function*(message: ChatMessage, utterance: string, language: string,
     parent: Exclude<ReplyTarget, { readonly kind: "summary-scope" | "conversation" | "weather" }> | undefined, current: () => boolean, contextParent?: ReplyTarget, deliveryCheckpoint?: number): Effect.fn.Return<void, Error> {
-    const planned = yield* revisions.generate(message, addressedAction({ planner: provider, memory: options.memory, identity: driver.memoryIdentity && (r => driver.memoryIdentity!(r)) },
+    const planned = yield* revisions.generate(message, addressedAction({ planner: provider, memory: options.memory, identity: driver.memoryIdentity && (r => driver.memoryIdentity!(r)), routingTrace: options.routingTrace },
       message, utterance, { language, botName }, max, maxChars, current).pipe(
-      Effect.catch(() => Effect.succeed({ kind: "reply" as const, text: mentionText(language).failed }))))
-    if (Option.isNone(planned) || !current()) return
+      Effect.catch(() => {
+        emitRoutingTrace(options.routingTrace, { stage: "intent", outcome: "invalid", kind: "unknown", chatId: message.chatId, threadId: message.threadId, sourceId: message.id })
+        return Effect.succeed({ kind: "reply" as const, text: mentionText(language).failed })
+      })))
+    if (Option.isNone(planned) || !current()) {
+      emitRoutingTrace(options.routingTrace, { stage: "source", outcome: "current-drop", chatId: message.chatId, threadId: message.threadId, sourceId: message.id })
+      return
+    }
     const action = planned.value
     if (action.kind === "weather") return yield* handleWeather(message, utterance, language, parent, current, deliveryCheckpoint)
     if (action.kind === "reply") {
@@ -260,7 +281,10 @@ export const runBot = Effect.fn("ChatLasso.run")(function*(driver: ChatDriver, p
   })
 
   const handle = Effect.fnUntraced(function*({ message, route, retryAt, current, deliveryCheckpoint }: Incoming) {
-    if (!current()) return
+    if (!current()) {
+      emitRoutingTrace(options.routingTrace, { stage: "source", outcome: "current-drop", kind: message.revision ? "edit" : "unknown", chatId: message.chatId, threadId: message.threadId, sourceId: message.id })
+      return
+    }
     if (route.kind === "help") return yield* sendReply(message, mentionText(defaultLanguage).help(botName))
     const { utterance, target: parent } = route
     if (retryAt !== undefined) {

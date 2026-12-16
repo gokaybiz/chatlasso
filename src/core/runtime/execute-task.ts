@@ -23,6 +23,7 @@ import type { Summary } from "../summary/content.js"
 import { renderSummary, type SummaryReport } from "../summary/render.js"
 import type { SummaryWindow } from "../summary/scope.js"
 import type { QuotedSubject } from "../interaction/quoted-task.js"
+import { emitRoutingTrace, type RoutingTrace } from "../ports/routing-trace.js"
 
 type Task = { kind: "summary"; window: SummaryWindow; root: ChatMessage; language: string } | { kind: "ask"; window: HistoryWindow; question: string; neighborhood?: QuotedNeighborhood; subject?: QuotedSubject } | { kind: "general"; question: string; subject?: QuotedSubject }
 interface Job {
@@ -62,14 +63,20 @@ interface TaskContext {
   readonly monthMax: number
   readonly maxChars: number
   readonly persona: BotPersona & { readonly botName: string }
+  readonly routingTrace?: RoutingTrace
 }
 
 const report = Effect.fn("ChatLasso.report")(function*(
-  { driver, provider, memory, ambientReplies, max, monthMax, maxChars, persona }: TaskContext, { message, task, dialogueOnly, autoSearch, quotedCurrent, ambientParent, deliveryCheckpoint }: Job,
+  { driver, provider, memory, ambientReplies, max, monthMax, maxChars, persona, routingTrace }: TaskContext, { message, task, dialogueOnly, autoSearch, quotedCurrent, ambientParent, deliveryCheckpoint }: Job,
   followup: AskOrigin | undefined, fallback: string, privateTags: Set<string>
 ): Effect.fn.Return<ReportReply, Error> {
   const anchorMessage = task.kind === "summary" ? task.root : followup?.kind === "grounded" ? followup.root : message
   const subject = "subject" in task ? task.subject : followup?.quoted?.subject
+  const traceHistory = (outcome: "accepted" | "success" | "failed", count?: number, complete?: boolean,
+    historyPhase?: "ambient" | "window" | "quoted-before" | "quoted-after", limit?: number) => emitRoutingTrace(routingTrace, {
+    stage: "history", outcome, ...(count !== undefined && { count }), ...(complete !== undefined && { complete }), historyPhase, limit,
+    chatId: message.chatId, threadId: message.threadId, sourceId: message.id
+  })
   if (subject && quotedCurrent && !(yield* quotedCurrent())) return botReply(replyText(fallback).unconfirmed)
   let ambientContext: AmbientContext | undefined
   const needsAmbient = task.kind === "general"
@@ -77,7 +84,12 @@ const report = Effect.fn("ChatLasso.report")(function*(
     : task.kind === "ask" && (dialogueOnly ? !!followup && !!provider.planFollowUp : !!provider.answer || !!provider.windowReasoner)
   if (needsAmbient) {
     const query = { limit: 50 }
-    const page = yield* driver.history(message, query).pipe(Effect.catchCause(cause => Cause.hasInterrupts(cause) ? Effect.interrupt : Effect.succeed(undefined)))
+    traceHistory("accepted", undefined, undefined, "ambient", query.limit)
+    const page = yield* driver.history(message, query).pipe(Effect.catchCause(cause => {
+      if (Cause.hasInterrupts(cause)) return Effect.interrupt
+      return Effect.succeed(undefined)
+    }))
+    traceHistory(page ? "success" : "failed", page?.messages.length, page?.complete, "ambient", query.limit)
     const scoped = page ? scopeHistory(page.messages, message, query, page.complete, text => addressedText(persona.botName, text) !== undefined) : undefined
     let notes: AmbientContext["notes"] = []
     if (memory && driver.memoryIdentity) {
@@ -202,9 +214,19 @@ const report = Effect.fn("ChatLasso.report")(function*(
   if (neighborhood) {
     const beforeQuery = { limit: neighborhood.beforeLimit, since: neighborhood.since, until: neighborhood.sourceTime }
     const afterQuery = { limit: neighborhood.afterLimit, since: neighborhood.sourceTime, until: neighborhood.until }
-    const beforePage = neighborhood.beforeLimit > 0 ? yield* driver.history(anchorMessage, beforeQuery) : { messages: [], complete: false }
+    traceHistory("accepted", undefined, undefined, "quoted-before", beforeQuery.limit)
+    const beforePage = neighborhood.beforeLimit > 0 ? yield* driver.history(anchorMessage, beforeQuery).pipe(Effect.tap(page => Effect.sync(() => traceHistory("success", page.messages.length, page.complete, "quoted-before", beforeQuery.limit))), Effect.catchCause(cause => {
+      if (Cause.hasInterrupts(cause)) return Effect.interrupt
+      traceHistory("failed", undefined, undefined, "quoted-before", beforeQuery.limit); return Effect.failCause(cause)
+    })) : { messages: [], complete: false }
+    if (neighborhood.beforeLimit === 0) traceHistory("success", 0, false, "quoted-before", 0)
     if (subject && quotedCurrent && !(yield* quotedCurrent())) return botReply(replyText(fallback).unconfirmed)
-    const afterPage = neighborhood.afterLimit > 0 ? yield* driver.history(anchorMessage, afterQuery) : { messages: [], complete: false }
+    traceHistory("accepted", undefined, undefined, "quoted-after", afterQuery.limit)
+    const afterPage = neighborhood.afterLimit > 0 ? yield* driver.history(anchorMessage, afterQuery).pipe(Effect.tap(page => Effect.sync(() => traceHistory("success", page.messages.length, page.complete, "quoted-after", afterQuery.limit))), Effect.catchCause(cause => {
+      if (Cause.hasInterrupts(cause)) return Effect.interrupt
+      traceHistory("failed", undefined, undefined, "quoted-after", afterQuery.limit); return Effect.failCause(cause)
+    })) : { messages: [], complete: false }
+    if (neighborhood.afterLimit === 0) traceHistory("success", 0, false, "quoted-after", 0)
     if (subject && quotedCurrent && !(yield* quotedCurrent())) return botReply(replyText(fallback).unconfirmed)
     const beforeRows = scopeHistory(beforePage.messages, anchorMessage, beforeQuery, beforePage.complete, isAddressed)
     const afterRows = scopeHistory(afterPage.messages, anchorMessage, afterQuery, afterPage.complete, isAddressed)
@@ -213,7 +235,11 @@ const report = Effect.fn("ChatLasso.report")(function*(
     timeTruncated = !complete
   } else {
     const query = { limit: limit!, since, ...(until === undefined ? {} : { until }) }
-    const page = yield* driver.history(anchorMessage, query)
+    traceHistory("accepted", undefined, undefined, "window", query.limit)
+    const page = yield* driver.history(anchorMessage, query).pipe(Effect.tap(value => Effect.sync(() => traceHistory("success", value.messages.length, value.complete, "window", query.limit))), Effect.catchCause(cause => {
+      if (Cause.hasInterrupts(cause)) return Effect.interrupt
+      traceHistory("failed", undefined, undefined, "window", query.limit); return Effect.failCause(cause)
+    }))
     if (subject && quotedCurrent && !(yield* quotedCurrent())) return botReply(replyText(fallback).unconfirmed)
     const scoped = scopeHistory(page.messages, anchorMessage, query, page.complete, isAddressed)
     historyCoverage = page.coverage ?? ""
@@ -222,6 +248,8 @@ const report = Effect.fn("ChatLasso.report")(function*(
     timeTruncated = since !== undefined && messages.length > monthMax
   }
   const eligible = timeTruncated && !neighborhood ? messages.slice(-monthMax) : messages
+  emitRoutingTrace(routingTrace, { stage: "history", outcome: "success", kind: task.kind === "ask" ? "ask" : task.kind === "summary" ? "summary" : "general",
+    count: eligible.length, historyPhase: "eligible", complete: complete && !timeTruncated, chatId: message.chatId, threadId: message.threadId, sourceId: message.id })
   for (const m of eligible) { const h = senderHashOf(m); if (h) privateTags.add(h) }
   const language = selectLanguage(eligible.map(item => item.text), fallback)
   const context = { language, ...identity }, writing = { language, ...persona }
@@ -335,12 +363,24 @@ export function makeTaskRunner(context: TaskContext, replies: AskReplies, defaul
     return (job.generate ? job.generate(generated) : Effect.map(generated, Option.some)).pipe(
       // Do not retry sends blindly: a rejected send may already have reached the chat.
       Effect.flatMap(result => Effect.gen(function*() {
-        if (Option.isNone(result)) return
-        if (job.quotedCurrent && !(yield* job.quotedCurrent())) return
+        if (Option.isNone(result)) {
+          emitRoutingTrace(context.routingTrace, { stage: "source", outcome: "current-drop", chatId: job.message.chatId, threadId: job.message.threadId, sourceId: job.message.id })
+          return
+        }
+        if (job.quotedCurrent && !(yield* job.quotedCurrent())) {
+          emitRoutingTrace(context.routingTrace, { stage: "source", outcome: "filtered", chatId: job.message.chatId, threadId: job.message.threadId, sourceId: job.message.id, parentId: job.message.replyToId })
+          return
+        }
         const reply: ReportReply = result.value
-        if (job.isCurrent && !job.isCurrent()) return
+        if (job.isCurrent && !job.isCurrent()) {
+          emitRoutingTrace(context.routingTrace, { stage: "source", outcome: "current-drop", chatId: job.message.chatId, threadId: job.message.threadId, sourceId: job.message.id })
+          return
+        }
         const text = privateTags.size ? redactSenderHashes(reply.text, h => privateTags.has(h)) : reply.text
-        if ((job.task.kind === "general" || reply.standalone) && assertsBotIdentity(text)) return
+        if ((job.task.kind === "general" || reply.standalone) && assertsBotIdentity(text)) {
+          emitRoutingTrace(context.routingTrace, { stage: "source", outcome: "filtered", kind: "general", chatId: job.message.chatId, threadId: job.message.threadId, sourceId: job.message.id })
+          return
+        }
         if (reply.followUp === null) return yield* send(text)
         const language = reply.language ?? fallback
         const effectiveWindow = reply.effectiveWindow ?? (job.task.kind === "ask" ? job.task.window : undefined)

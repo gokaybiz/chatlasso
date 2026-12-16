@@ -68,7 +68,7 @@ const log=x=>appendFileSync(process.env.TRACE, JSON.stringify(x)+"\\n");`
   await writeFile(provider, setup + `export default {summarize:()=>Effect.die("unexpected history"),
     planIntent:u=>Effect.sync(()=>{log(['plan',u]);return {kind:'chat',window:null,text:null}}),
     answerGeneral:q=>Effect.succeed({status:'answered',answer:'Ok: '+q+'.'})}`)
-  const env = { PATH: process.env.PATH, HOME: cwd, CHAT_SUMMARIZER_STATE_DIR: join(cwd, "state"), TRACE: trace,
+  const env = { PATH: process.env.PATH, HOME: cwd, CHAT_SUMMARIZER_STATE_DIR: join(cwd, "state"), TRACE: trace, CHAT_TRACE_ROUTING: "0",
     CHAT_DRIVER_PLUGINS: JSON.stringify({ one: "./one.mjs", two: "./two.mjs", disabled: broken }),
     CHAT_DRIVER_MODULE: broken, CHAT_MODEL_TRANSPORT: "must-not-initialize", CHAT_PROVIDER_MODULE: "./missing.mjs" }
   const down = "\x1b[B"
@@ -81,7 +81,24 @@ const log=x=>appendFileSync(process.env.TRACE, JSON.stringify(x)+"\\n");`
   await writeFile(trace, "")
   const start = () => exec(process.execPath, ["--import",loader,cli], { cwd,
     env: { ...env, CHAT_MODEL_TRANSPORT: undefined, CHAT_PROVIDER_MODULE: provider, AI_BOT_NAME: "Fixture" }, timeout: 15_000 })
-  await start()
+  const activeOff = await start()
+  assert.doesNotMatch(activeOff.stderr, /\[chatlasso:trace\]/u)
+  await writeFile(trace, "")
+  const activeOn = await exec(process.execPath, ["--import", loader, cli], { cwd,
+    env: { ...env, CHAT_TRACE_ROUTING: "1", CHAT_MODEL_TRANSPORT: undefined, CHAT_PROVIDER_MODULE: provider, AI_BOT_NAME: "Fixture" }, timeout: 15_000 })
+  assert.match(activeOn.stderr, /\[chatlasso:trace\]/u)
+  for (const secret of ['"room"', '"dm"', '"outside"', '"Fixture"', '"one room"']) assert.equal(activeOn.stderr.includes(secret), false)
+  const traceRows = activeOn.stderr.split("\n").filter(line => line.startsWith("[chatlasso:trace] "))
+    .map(line => JSON.parse(line.slice("[chatlasso:trace] ".length)))
+  for (const guard of traceRows.filter(row => row.stage === "scope-guard" && row.outcome === "admitted")) {
+    const received = traceRows.find(row => row.stage === "core-received" && row.sourceId === guard.sourceId)
+    if (received) {
+      assert.equal(received.chatId, guard.chatId)
+      assert.equal(received.threadId, guard.threadId)
+      assert.equal(received.driverKey, guard.driverKey)
+    }
+  }
+  assert.ok(traceRows.some(row => row.stage === "core-received" && row.driverKey))
   const records = (await readFile(trace, "utf8")).trim().split("\n").map(line => JSON.parse(line) as string[])
   assert.deepEqual(records.filter(x => x[0] === "reply").sort(), [
     ["reply","one","dm","1","Ok: @Fixture one dm."], ["reply","one","room","1","Ok: @Fixture one room."], ["reply","two","room","1","Ok: @Fixture two room."]])
@@ -94,6 +111,26 @@ const log=x=>appendFileSync(process.env.TRACE, JSON.stringify(x)+"\\n");`
   await writeFile(trace, "")
   assert.match((await start()).stdout, /Nothing started/)
   assert.equal(await readFile(trace, "utf8"), "")
+})
+
+test("trace remains inactive and lazily unvalidated on CLI help and no-selection paths", async t => {
+  const cwd = await mkdtemp(join(tmpdir(), "chat-trace-lazy-")); t.after(() => rm(cwd, { force: true, recursive: true }))
+  const state = join(cwd, "state"), folder = join(state, "operator"), file = join(folder, "listeners.json")
+  await mkdir(folder, { recursive: true, mode: 0o700 })
+  await writeFile(file, JSON.stringify({ version: 1, listeners: [] }), { mode: 0o600 })
+  const marker = join(cwd, "loaded"), plugin = join(cwd, "disabled.mjs")
+  await writeFile(plugin, `import{writeFileSync}from"node:fs";writeFileSync(${JSON.stringify(marker)},"loaded");throw Error("should stay lazy")`)
+  const env = { PATH: process.env.PATH, HOME: cwd, CHAT_SUMMARIZER_STATE_DIR: state,
+    CHAT_DRIVER_PLUGINS: JSON.stringify({ disabled: plugin }), CHAT_TRACE_ROUTING: "invalid-but-inactive" }
+  const start = (args: string[]) => exec(process.execPath, ["--import", loader, cli, ...args], { cwd, env, timeout: 15_000 })
+  assert.match((await start([])).stdout, /Nothing started/u)
+  assert.match((await start(["--help"])).stdout, /ChatLasso/u)
+  await assert.rejects(readFile(marker), { code: "ENOENT" })
+  await writeFile(file, JSON.stringify({ version: 1, listeners: [{ driver: "plugin:disabled", binding: "f".repeat(64), chats: [{ kind: "group", id: "fixture-room" }] }] }), { mode: 0o600 })
+  await assert.rejects(exec(process.execPath, ["--import", loader, cli], { cwd,
+    env: { ...env, CHAT_LISTEN_ONLY: "0", AI_BOT_NAME: "Fixture" }, timeout: 15_000 }),
+  { code: 1, stderr: /CHAT_TRACE_ROUTING must be 0 or 1/u })
+  await assert.rejects(readFile(marker), { code: "ENOENT" })
 })
 
 test("corrupt settings or a rebound plugin cannot start the legacy fallback or import a replacement", async t => {

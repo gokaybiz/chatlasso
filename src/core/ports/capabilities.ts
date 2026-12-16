@@ -17,6 +17,7 @@ import type { IntentPlan } from "../interaction/intent.js"
 import type { QuotedAuthorizeInput, QuotedAuthorizeResult, QuotedResolveInput, QuotedResolveResult, QuotedSubject } from "../interaction/quoted-task.js"
 import type { RateLimitOptions } from "../runtime/rate-limit.js"
 import type { LinkReader } from "./link-reader.js"
+import type { RoutingTrace } from "./routing-trace.js"
 
 export interface HistoryQuery {
   /** Newest eligible rows up to this limit, prior to the request. */
@@ -122,4 +123,6 @@ export interface BotOptions extends BotPersona {
   readonly maxMessages?: number
   readonly maxMonthMessages?: number
   readonly maxTranscriptChars?: number
+  /** Optional trusted-host observer; receives bounded stage metadata only. */
+  readonly routingTrace?: RoutingTrace
 }

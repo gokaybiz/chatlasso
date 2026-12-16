@@ -84,11 +84,13 @@ test("scoped listeners preserve optional quote support and reject clones and for
     quotedOriginal: () => Effect.sync(() => { calls++; return result }),
     withSelection: () => base
   } as unknown as ChatDriver
+  const trace: Array<{ stage: string; outcome: string; driverKey?: string }> = []
   const entry = { key: "fake", label: "fake", load: async () => base }
-  const listeners = await prepareListeners({ get: () => entry }, preferences({ version: 1, listeners: [{ driver: "fake", chats: [{ kind: "group", id: "room" }] }] }))
+  const listeners = await prepareListeners({ get: () => entry }, preferences({ version: 1, listeners: [{ driver: "fake", chats: [{ kind: "group", id: "room" }] }] }), event => trace.push(event))
   const scoped = listeners[0]!.driver
   const emitted: ChatMessage[] = []
   await Effect.runPromise(scoped.run(message => emitted.push(message)))
+  assert.deepEqual(trace.map(event => [event.stage, event.outcome, event.driverKey]), [["scope-guard", "admitted", "fake"]])
   assert.equal(typeof scoped.quotedOriginal, "function")
   assert.equal((await Effect.runPromise(scoped.quotedOriginal!(emitted[0]!)))?.text, "archived original")
   assert.equal(calls, 1)
@@ -105,6 +107,16 @@ test("scoped listeners preserve optional quote support and reject clones and for
   const absentEntry = { key: "absent", label: "absent", load: async () => absentBase }
   const absent = await prepareListeners({ get: () => absentEntry }, preferences({ version: 1, listeners: [{ driver: "absent", chats: [{ kind: "group", id: "room" }] }] }))
   assert.equal(absent[0]!.driver.quotedOriginal, undefined)
+})
+
+test("driver registries bind optional trace observers to their registration key", async () => {
+  let observed: unknown
+  const catalog = driverCatalog({}, undefined, [{ key: "fake", label: "fake", load: async (_env, _name, trace) => {
+    trace?.({ stage: "native-ingress", outcome: "accepted" })
+    return {} as ChatDriver
+  } }], event => { observed = event })
+  await catalog.get("fake").load()
+  assert.deepEqual(observed, { stage: "native-ingress", outcome: "accepted", driverKey: "fake" })
 })
 
 test("driver registries reject duplicate, invalid and noncallable entries before loading", () => {

@@ -186,7 +186,8 @@ test("current native-LID archive schema reopens and rejects phone-keyed direct c
 test("WhatsApp memory identities bind an active receipt to account and full participant identities", { timeout: 5000 }, async t => {
   const { root } = await profile(t, true)
   let corruptReceipt: (() => void) | undefined
-  const driver = selectedGroups({ stateDir: root }, {
+  const trace: Array<{ stage: string; outcome: string; sourceId?: string }> = []
+  const driver = selectedGroups({ stateDir: root, routingTrace: event => trace.push(event) }, {
     connect(auth) {
       const { sock, ev } = fakeSocket(auth.creds.me)
       setImmediate(() => {
@@ -216,6 +217,9 @@ test("WhatsApp memory identities bind an active receipt to account and full part
   })), /replaced/)
   const [first, second] = identities
   assert.ok(first && second, `expected verified speaker events; got ${JSON.stringify(emitted)}`)
+  assert.ok(trace.some(event => event.stage === "native-connection" && event.outcome === "connected"))
+  assert.ok(trace.some(event => event.stage === "native-ingress" && event.sourceId === "peer-one"))
+  assert.ok(trace.some(event => event.stage === "normalized" && event.sourceId === "peer-one"))
   assert.equal(first.namespace, second.namespace)
   assert.notEqual(first.author, second.author)
   assert.deepEqual(identities[2], first, "matching native LID keeps ownership stable despite changed phone metadata")

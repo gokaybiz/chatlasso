@@ -6,6 +6,7 @@ import { Effect, Predicate, Schema } from "effect"
 import type { ChatDriver, ChatInventory } from "../core/bot.js"
 import { driverKey, pluginAlias } from "./preferences.js"
 import { builtinDrivers, type DriverRegistration } from "./builtins.js"
+import { emitRoutingTrace, type RoutingTrace } from "../core/ports/routing-trace.js"
 import { validateRegistrations } from "./registration-validation.js"
 
 export interface DriverEntry {
@@ -38,7 +39,8 @@ const digest = (s: string) => createHash("sha256").update(s).digest("hex")
 export function driverCatalog(
   env: NodeJS.ProcessEnv,
   botName?: string,
-  registrations: readonly DriverRegistration[] = builtinDrivers
+  registrations: readonly DriverRegistration[] = builtinDrivers,
+  routingTrace?: RoutingTrace
 ) {
   validateRegistrations(registrations, registration => registration.load, "driver")
   const entries = new Map<string, DriverEntry>(), paths = new Set<string>()
@@ -55,7 +57,8 @@ export function driverCatalog(
       const built = modulePath.replace(/\.js$/u, ".ts")
       paths.add(pathKey(fileURLToPath(new URL(built, import.meta.url))))
     }
-    add(registration.key, registration.label, () => registration.load(env, botName), {
+    add(registration.key, registration.label, () => registration.load(env, botName,
+      routingTrace && (event => emitRoutingTrace(routingTrace, { ...event, driverKey: registration.key }))), {
       requiresAccount: registration.requiresAccount, inspect: registration.inspect
     })
   }

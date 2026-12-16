@@ -90,9 +90,12 @@ export async function main(args = process.argv.slice(2)): Promise<void> {
     const maxMonthMessages = timeLimit === undefined ? undefined : Number(timeLimit)
     if (active && timeLimit !== undefined && (!/^\d+$/.test(timeLimit) || !Number.isSafeInteger(maxMonthMessages) || !maxMonthMessages || maxMonthMessages > MAX_MESSAGES))
       throw new Error(`CHAT_MAX_TIME_MESSAGES must be a positive decimal integer no greater than ${MAX_MESSAGES}.`)
+    const traceFlag = env.CHAT_TRACE_ROUTING ?? "0"
+    if (active && traceFlag !== "0" && traceFlag !== "1") throw new Error("CHAT_TRACE_ROUTING must be 0 or 1.")
+    const routingTrace = active && traceFlag === "1" ? (await import("./operator/routing-trace.js")).makeRoutingTrace() : undefined
     const provider = active ? await loadProvider(env) : undefined
-    const catalog = driverCatalog(env, persona.botName)
-    const listeners = await prepareListeners(catalog, prefs)
+    const catalog = driverCatalog(env, persona.botName, undefined, routingTrace)
+    const listeners = await prepareListeners(catalog, prefs, routingTrace)
     if (!active) {
       await Effect.runPromise(passiveListeners(listeners, e => console.log(`${e.label}: Connected in listen-only mode. No chat archive, model calls, or group posts.`)), { signal: stop.signal })
       return
@@ -102,7 +105,7 @@ export async function main(args = process.argv.slice(2)): Promise<void> {
     const weatherFlag = env.CHAT_WEATHER ?? "1"
     if (weatherFlag !== "0" && weatherFlag !== "1") throw new Error("CHAT_WEATHER must be 0 or 1.")
     const weather = weatherFlag === "1" ? (await import("./adapters/weather/open-meteo.js")).makeOpenMeteoWeather() : undefined
-    const activeRun = activeListeners(listeners, provider, { ...persona, rateLimit, defaultLanguage: env.CHAT_DEFAULT_LANGUAGE, maxMonthMessages, weather },
+    const activeRun = activeListeners(listeners, provider, { ...persona, rateLimit, defaultLanguage: env.CHAT_DEFAULT_LANGUAGE, maxMonthMessages, weather, routingTrace },
       join(stateRoot(stateDir), "memory"))
     const run = activeRun.pipe(Effect.provide((await import("./operator/sqlite-note-store-layer.js")).liveNoteStores))
     await Effect.runPromise(run, { signal: stop.signal })
