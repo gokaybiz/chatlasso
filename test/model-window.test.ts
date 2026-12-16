@@ -58,7 +58,7 @@ test("the model can answer a pattern question or create a new personalized resul
     assert.doesNotMatch(req.input,/room-private|thread-private|key-private|OUTSIDE WINDOW/)
     if (req.operation === "planWindow") { const f: WindowFrame = JSON.parse(req.input); routes.push(f.question); return '{"route":"window"}' }
     const packet: WindowPacket & {proposal?:string} = JSON.parse(req.input), { question, scope: actual } = packet.frame
-    const fixture = cases.find(c => c.q === question)!
+    const fixture = cases.find(c => "@Gokai " + c.q === question)!
     assert.deepEqual(actual,scope); assert.equal(packet.stage,"answer")
     assert.deepEqual(packet.messages?.map(m => [m.time,m.speaker,m.text]), rows.map(m => [iso(m.timestamp),m.speaker,m.text]))
     if (req.operation === "checkWindow") {
@@ -73,7 +73,7 @@ test("the model can answer a pattern question or create a new personalized resul
     history: (anchor,query) => Effect.sync(() => { assert.equal(query.since,from);assert.equal(query.limit,20_001);assert.equal(anchor.timestamp,until)
       return { complete:false, messages:[...rows, make("old",from-1,name,"OUTSIDE WINDOW"),make("future",until+1,name,"OUTSIDE WINDOW")] } }),
     reply: (_,text) => Effect.sync(()=>{sent.push(text)}) },provider,{botName:"Gokai",mood:"playful"}))
-  assert.deepEqual(routes,cases.map(c=>c.q));assert.deepEqual(proposals,routes);assert.deepEqual(checks,routes)
+  assert.deepEqual(routes,cases.map(c=>"@Gokai "+c.q));assert.deepEqual(proposals,routes);assert.deepEqual(checks,routes)
   assert.deepEqual(sent,cases.map(c=>c.a));assert.ok(sent.every(s=>!s.includes(clue)))
 })
 
@@ -87,7 +87,7 @@ test("an offered leaderboard cannot intercept a different free-form task; a mode
     if (req.operation==="planWindow") {
       assert.match(JSON.stringify(req.schema),/groupReport/);assert.deepEqual(data.groupReport,{top:10,topics:false})
       assert.equal(data.scope.start,undefined);assert.deepEqual(data.scope.window,{kind:"count",count:3})
-      frames.push(data.question);return JSON.stringify({route:data.question===group?"groupReport":"window"})
+      frames.push(data.question);return JSON.stringify({route:data.question==="@Gokai "+group?"groupReport":"window"})
     }
     if (req.operation==="checkWindow") return '{"supported":true}'
     written.push(data.frame.question)
@@ -96,7 +96,7 @@ test("an offered leaderboard cannot intercept a different free-form task; a mode
   const rows = [row("1","We are making the weekend rehearsal schedule.",1,"Ada"),row("2","The hall is open on Saturday.",2,"Lee"),row("3","I will bring the sheet music.",3,"Ada")]
   await Effect.runPromise(fx.run({run:send=>Effect.sync(()=>[person,group].forEach((q,i)=>send(row("req"+i,fx.ask("3", q),10+i,"Reader")))),
     history:()=>Effect.succeed({messages:rows,complete:true}),reply:(_,text)=>Effect.sync(()=>{sent.push(text)})},p))
-  assert.deepEqual(frames,[person,group]);assert.deepEqual(written,[person]);assert.equal(sent[0],"I found two messages from Ada among these three.")
+  assert.deepEqual(frames,["@Gokai "+person,"@Gokai "+group]);assert.deepEqual(written,["@Gokai "+person]);assert.equal(sent[0],"I found two messages from Ada among these three.")
   assert.match(sent[1]!,/1\. Ada: 2/);assert.match(sent[1]!,/2\. Lee: 1/)
   let legacyReply = ""
   await Effect.runPromise(fx.run({run:send=>Effect.sync(()=>send(row("old",fx.ask("3", person),10,"Reader"))),

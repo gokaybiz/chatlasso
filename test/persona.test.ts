@@ -79,8 +79,8 @@ test("direct names keep arithmetic signs and spacing; ordinary domains, handles 
     speaker:"Reader",text,historical:false,fromSelf:false,isDirect:false,mentionsSelf:false}))), history:unused, reply:(req,text)=>Effect.sync(()=>{got.push([req.id,text])})}
   await Effect.runPromise(fx.run(driver,{summarize:unused,answerGeneral:q=>Effect.succeed({status:"answered",answer:q})},{botName:"Gokai"}))
   assert.deepEqual(got.map(([id])=>id),["0","1","2","3"])
-  assert.equal(got[0]![1],"-2 +  1 = ?"); assert.equal(got[1]![1],"What's up?")
-  assert.match(got[2]![1],/^Selam,? nasılsın\?$/); assert.ok(got[3]![1].endsWith("why  42?"))
+  assert.equal(got[0]![1],lines[0]); assert.equal(got[1]![1],lines[1])
+  assert.equal(got[2]![1],lines[2]); assert.ok(got[3]![1].endsWith("why  42?"))
 })
 
 test("a named, playful grounded ask keeps the original quote and passes identity but no mood to its independent checker", async () => {
@@ -92,7 +92,7 @@ test("a named, playful grounded ask keeps the original quote and passes identity
       {...make("old-native",3,"@123 @Gokai hello"),mentionsSelf:true,textWithoutSelfMention:"@Gokai hello"}]}
   }),reply:(req,s)=>Effect.sync(()=>{assert.equal(req,root);delivered=s})}, {
     summarize:unused,answer:(input,context)=>Effect.sync(()=>{
-      answered++; assert.deepEqual(input.messages.map(m=>m.text),[text]); assert.equal(input.question,"When is the rehearsal?"); assert.deepEqual(context,{language:"en",botName:"Gokai",mood:"playful"})
+      answered++; assert.deepEqual(input.messages.map(m=>m.text),[text]); assert.equal(input.question,root.text); assert.deepEqual(context,{language:"en",botName:"Gokai",mood:"playful"})
       return {found:true,language:"en",answer:"Friday it is!",evidence:[{message:1,quote:text}]}
     }),verifyAnswer:(input,context)=>Effect.sync(()=>{
       checked++; assert.deepEqual(context,{language:"en",botName:"Gokai"}); return input.evidence[0]?.text===text && input.answer==="Friday it is!"

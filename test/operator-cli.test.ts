@@ -84,7 +84,7 @@ const log=x=>appendFileSync(process.env.TRACE, JSON.stringify(x)+"\\n");`
   await start()
   const records = (await readFile(trace, "utf8")).trim().split("\n").map(line => JSON.parse(line) as string[])
   assert.deepEqual(records.filter(x => x[0] === "reply").sort(), [
-    ["reply","one","dm","1","Ok: one dm."], ["reply","one","room","1","Ok: one room."], ["reply","two","room","1","Ok: two room."]])
+    ["reply","one","dm","1","Ok: @Fixture one dm."], ["reply","one","room","1","Ok: @Fixture one room."], ["reply","two","room","1","Ok: @Fixture two room."]])
   assert.deepEqual(records.filter(x => x[0] === "plan").map(x => x[1]).sort(), ["one dm", "one room", "two room"])
   const cancelled = await terminal(env, cwd, [["Select listening drivers", "\r"], ["plugin:one: allow", " "+"\r"], ["plugin:two: allow", "\x03"]])
   assert.match(cancelled, /Nothing saved/)

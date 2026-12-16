@@ -163,7 +163,7 @@ for (const direct of [false, true]) test(`native ${direct ? "DM" : "group"} huma
   assert.equal(providerInputs[1].subject.text, "What is 2+2?")
   assert.equal(providerInputs[1].subject.provenance, "authorized-archive")
   assert.ok(providerInputs[2], JSON.stringify(providerInputs))
-  assert.deepEqual(providerInputs[2], { answer: "What is 2+2?", subject: providerInputs[1].subject })
+  assert.deepEqual(providerInputs[2], { answer: "Gokai answer her question", subject: providerInputs[1].subject })
   assert.equal(sends.length, 1)
   assert.equal(sends[0].to, chat)
   assert.equal(sends[0].content.text, "🤖 2+2 is 4.")
@@ -344,7 +344,11 @@ for (const direct of [false, true]) for (const editedTrigger of [false, true]) {
       planIntent: text => text === "old pending request"
         ? Effect.sync(() => pendingPlan.resolve()).pipe(Effect.andThen(Effect.never), Effect.onInterrupt(() => Effect.sync(() => { interrupted++ })))
         : Effect.sync(() => { plans.push(text); visible.push(text); return { kind: "chat", window: null, text: null } }),
-      answerGeneral: text => Effect.sync(() => { answers.push(text); visible.push(text); return { status: "answered", answer: `${text[0].toUpperCase()}${text.slice(1)}.` } }),
+      answerGeneral: text => Effect.sync(() => {
+        answers.push(text); visible.push(text)
+        // A scripted answer, not an echo containing a new actionable @handle in the manual-copy case.
+        return { status: "answered", answer: text.endsWith("five") ? "Five." : text.endsWith("six") ? "Six." : "Four." }
+      }),
       summarize: () => Effect.die("No summary expected"),
       planFollowUp: input => Effect.sync(() => { visible.push(input); dialogues.push(input.dialogue.turns.map(turn => turn.utterance)); return { kind: "context", answer: "Latest is six." } }),
       verifyFollowUp: input => Effect.sync(() => { visible.push(input); return true })
@@ -370,14 +374,15 @@ for (const direct of [false, true]) for (const editedTrigger of [false, true]) {
       assert.equal(context.quotedMessage.extendedTextMessage.text, direct ? (index === 0 ? "five" : "six") : (index === 0 ? "@Gokai five" : "@Gokai six"))
     }
     const quoted = id => ({ extendedTextMessage: { text: "what now?", contextInfo: { stanzaId: id } } })
-    const manual = direct ? { key: { remoteJid: peerLid, fromMe: true, id: "manual-copy" }, messageTimestamp: 402, message: { conversation: "🤖 Six." } }
-      : source("manual-copy", "🤖 Six.", true)
+    const copied = edits.at(-1).message.protocolMessage.editedMessage.extendedTextMessage.text
+    const manual = direct ? { key: { remoteJid: peerLid, fromMe: true, id: "manual-copy" }, messageTimestamp: 402, message: { conversation: copied } }
+      : source("manual-copy", copied, true)
     notify([manual, { ...source("quote-copy", ""), message: quoted("manual-copy") },
       { ...source("follow", ""), message: quoted(plain[0].options.messageId) }])
     await followed.promise
     assert.deepEqual(plans, ["four", "five", "six", "what now?"])
-    assert.deepEqual(answers, ["four", "five", "six"])
-    assert.deepEqual(dialogues, [["six"]])
+    assert.deepEqual(answers, ["Gokai four", direct ? "five" : "@Gokai five", direct ? "six" : "@Gokai six"])
+    assert.deepEqual(dialogues, [[direct ? "six" : "@Gokai six"]])
     assert.equal(plain[1].content.text, "🤖 Latest is six.")
     assert.equal(bodyReads, editedTrigger ? 3 : 2)
     assert.equal(echoReads, 0)

@@ -259,7 +259,8 @@ for (const humanQuote of [false, true]) for (const deliveredAt of [1_450, 2_450]
   const first = turn("same-second-first", "hello", 1_000)
   const original: ChatMessage = { ...turn("archived-human", "original", 0), text: "A fictional archived statement.", historical: true }
   const second = turn("same-second-question", "what did you just say?", 1_000, humanQuote ? original.id : undefined)
-  const contexts: { messages: readonly { id?: string; text: string; role: string }[] }[] = []
+  const contexts: { messages: readonly { id?: string; text: string; role: string; replyToPosition?: number }[] }[] = []
+  const generalRequests: { question: string; subject?: { speaker: string; text: string } }[] = []
   let firstDelivered!: () => void
   const delivered = new Promise<void>(resolve => { firstDelivered = resolve })
   try {
@@ -276,16 +277,24 @@ for (const humanQuote of [false, true]) for (const deliveredAt of [1_450, 2_450]
       planIntent: () => Effect.succeed({ kind: "chat", window: null, text: null }),
       planQuotedTask: input => Effect.succeed(input.phase === "authorize"
         ? { kind: "respond" as const } : { kind: "general" as const, question: "what did you just say?" }),
-      answerGeneral: (_question, _language, _subject, context) => Effect.sync(() => {
+      answerGeneral: (question, _language, subject, context) => Effect.sync(() => {
+        generalRequests.push({ question, ...(subject && { subject }) })
         contexts.push(context as typeof contexts[number])
         return { status: "answered", answer: "A short answer." }
       })
     }, { botName: "Gokai" }))
   } finally { Date.now = originalNow }
   assert.equal(contexts.length, 2)
+  assert.equal(generalRequests[1]?.question, second.text)
+  if (humanQuote) {
+    assert.equal(generalRequests[1]?.subject?.speaker, "Ravi")
+    assert.equal(generalRequests[1]?.subject?.text, original.text)
+  }
   const rows = contexts[1]!.messages
   assert.equal(rows.some(row => row.text === first.text && row.role === "human"), deliveredAt < 2_000)
   assert.equal(rows.some(row => row.text === "A short answer." && row.role === "assistant"), deliveredAt < 2_000, JSON.stringify(rows))
+  assert.equal(rows.at(-1)?.text, second.text, "the admitted current turn remains last across native second and owned millisecond timestamps")
+  assert.ok(rows.every(row => row.replyToPosition === undefined || row.replyToPosition >= 1 && row.replyToPosition <= rows.length))
 })
 
 test("an incoming question admitted during an inflight send cannot acquire its same-second reply while queued", async () => {

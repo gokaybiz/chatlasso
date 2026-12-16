@@ -31,12 +31,12 @@ test("review withholds a wake-up inference, an unrelated complaint and a diagnos
   }
   const provider = makeModelProvider(req => Effect.sync(() => {
     assert.equal(req.operation, "answer")
-    const data = JSON.parse(req.input), f = cases.find(c => c.q === data.question)!
+    const data = JSON.parse(req.input), f = cases.find(c => addressed(c.q) === data.question)!
     assert.equal(data.messages[0].text, f.source)
     return JSON.stringify({ refused:false, found:true, language:"en", answer:f.proposed, evidence:[{ message:1, quote:f.source }] })
   }), {
     generateAnswerReviewText: req => Effect.sync(() => {
-      const data = JSON.parse(req.input), f = cases.find(c => c.q === data.question)!
+      const data = JSON.parse(req.input), f = cases.find(c => addressed(c.q) === data.question)!
       assert.equal(data.evidence[0].text, f.source); assert.equal(data.answer, f.proposed)
       assert.match(req.instructions, /posting timestamp is evidence of posting, not waking up/)
       assert.match(req.instructions, /Do not rank members by an inferred diagnosis/)
@@ -44,7 +44,7 @@ test("review withholds a wake-up inference, an unrelated complaint and a diagnos
       reviewed.push(f.q); return JSON.stringify({ verdict:f.valid ? "answer" : "insufficient", quotes:[] })
     }),
     generateGeneralText: req => Effect.sync(() => {
-      const input = JSON.parse(req.input); assert.equal(input.question,banter); assert.ok(input.ambientContext)
+      const input = JSON.parse(req.input); assert.equal(input.question,addressed(banter)); assert.ok(input.ambientContext)
       assert.match(req.instructions, /Only edit spelling when asked or when ambiguity prevents an answer/)
       return JSON.stringify({ status:"answered", answer:punchline })
     })

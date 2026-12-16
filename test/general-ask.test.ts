@@ -25,12 +25,12 @@ test("admitted standalone answers include ambient context but degrade when histo
   const received: string[] = [], languages: string[] = []
   const provider: SummaryProvider = { summarize: () => Effect.die("unexpected"), answerGeneral: (question, language) => Effect.sync(() => {
     received.push(question); languages.push(language!.language)
-    return question === "5*5=?" ? { status: "answered", answer: "  25  " } : { status: "unknown", answer: "" }
+    return question.endsWith("5*5=?") ? { status: "answered", answer: "  25  " } : { status: "unknown", answer: "" }
   }) }
   const boundary = "1".repeat(2_000)
   const questions = ["5*5=?", "trump nerenin baskani?", "isvec'te kim iktidar?", boundary]
   const { replies, calls } = await run(questions, provider, Object.fromEntries(questions.map(q => [q, { kind: "chat", window: null, text: null }])) )
-  assert.deepEqual(received, ["5*5=?", "trump nerenin baskani?", "isvec'te kim iktidar?", boundary])
+  assert.deepEqual(received, questions.map(question => `@Gokai ${question}`))
   assert.deepEqual(languages, ["en", "tr", "tr", "en"])
   assert.deepEqual(replies, ["25", replyText("tr").generalUnknown, replyText("tr").generalUnknown, replyText("en").generalUnknown])
   assert.deepEqual(calls, ["history", "history", "history", "history"])
@@ -55,7 +55,7 @@ test("model intent discards bounded unused chat text and reaches general answeri
   const memory = { list: () => Effect.succeed([{ text: "Kaydedilen not", savedByLabel: "Ari" }]), add: () => Effect.succeed("added" as const), forget: () => Effect.succeed(false) }
   await Effect.runPromise(runBot(driver, provider, { botName: "Gokai", memory }))
   assert.deepEqual(replies, ["Ben Fenerbahçeliyim."])
-  assert.deepEqual(generalInput, { question: "hangi takımlısın?", ambientContext: {
+  assert.deepEqual(generalInput, { question: "@Gokai hangi takımlısın?", ambientContext: {
     messages: [{ role: "human", speaker: "Fixture", text: "@Gokai hangi takımlısın?" }], coverage: "complete",
     notes: [{ text: "Kaydedilen not", savedByLabel: "Ari" }]
   } })
@@ -94,7 +94,7 @@ test("general model requests retain a named near-event and confirmed reply-linke
     latestUtterance: string
     ambientContext?: { messages: readonly { role: string; speaker: string; text: string; replyToPosition?: number }[] }
   }
-  assert.equal(packet.latestUtterance, "What practical advice would help her next time?")
+  assert.equal(packet.latestUtterance, "@Gokai What practical advice would help her next time?")
   const messages = packet.ambientContext!.messages
   assert.ok(messages.some(row => row.role === "human" && row.text.includes("Rana nearly missed the train, but caught it before departure.")), JSON.stringify(messages))
   assert.ok(messages.some(row => row.role === "assistant" && row.text.includes("Plan an earlier train")))
@@ -120,7 +120,7 @@ test("addressed natural questions are planned; unaddressed and unpinged messages
   const driver: ChatDriver = { run: emit => Effect.sync(() => rows.forEach(emit)), history: () => Effect.sync(() => { historyCalls++; return { complete: true, messages: [] } }), reply: (_, text) => Effect.sync(() => { replies.push(text) }) }
   await Effect.runPromise(runBot(driver, withIntentPlans(provider, { [question]: { kind: "chat", window: null, text: null } }), { botName: "Gokai" }))
   assert.equal(generalCalls, 1)
-  assert.deepEqual(seen, [question])
+  assert.deepEqual(seen, [`@Gokai ${question}`])
   assert.equal(historyCalls, 1)
   assert.equal(replies.length, 1)
   assert.ok(/don't know/.test(replies[0]!))
@@ -166,6 +166,11 @@ test("general model hook is optional, separate and strict while legacy operation
   assert.match(requests[0]!.instructions, /Resolve a person or pronoun from a clear supplied name or reply-linked context when unambiguous/)
   assert.match(requests[0]!.instructions, /replyToPosition is a 1-based reference to another message in that same supplied array/)
   assert.match(requests[0]!.instructions, /use that public label at first mention to make the referent clear/)
+  assert.match(requests[0]!.instructions, /reply-linked conversation to tell who is speaking to whom and respond from your own role naturally/)
+  assert.match(requests[0]!.instructions, /Supplied human\/assistant roles and verified human quote context establish conversational roles/)
+  assert.match(requests[0]!.instructions, /BotName defines your own bot perspective/)
+  assert.doesNotMatch(requests[0]!.instructions, /alias ending in/)
+  assert.doesNotMatch(requests[0]!.instructions, /answer the user's question about what the named person said/)
   assert.match(requests[0]!.instructions, /Do not guess among ambiguous people, introduce unrelated names/)
   assert.match(requests[0]!.instructions, /Give practical advice proportionate to the stated situation/)
   assert.doesNotMatch(requests[0]!.instructions, /Rana|nearly missed the train|chat-only summarizer|TRANSCRIPT|5\*5/)
@@ -193,7 +198,7 @@ test("standalone Turkish nbr greeting routes to Turkish without misclassifying E
   const question = "nbr?"
   const { replies } = await run([question], provider, { [question]: { kind: "chat", window: null, text: null } })
   assert.deepEqual(replies, ["Merhaba!"])
-  assert.equal((JSON.parse(captured!.input) as { question: string }).question, question)
+  assert.equal((JSON.parse(captured!.input) as { question: string }).question, `@Gokai ${question}`)
   assert.match(captured!.instructions, /selected reply language identified by this trusted ISO language tag: tr/)
   assert.match(captured!.instructions, /do not expand, translate or define them unless the user explicitly asks for their meaning or translation/)
   assert.match(captured!.instructions, /or the context is technical/)

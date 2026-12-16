@@ -38,8 +38,8 @@ test("only explicit mentions are planned; scoped summary/ask reuse history, othe
   const provider: SummaryProvider = {
     planIntent:(q,ctx)=>Effect.sync(()=>{assert.equal(ctx?.mood,undefined);planned.push(q);return cases.find(c=>c[0]===q)![1]}),
     summarize:input=>Effect.sync(()=>{assert.deepEqual(JSON.parse(input).map((x:{text:string})=>x.text),rows.slice(0,2).map(x=>x.text));return summary}),
-    answer:input=>Effect.sync(()=>{assert.equal(input.question,cases[1]![0]);return {found:true,language:"en",answer:"Friday.",evidence:[{message:1,quote:"Friday"}]}}),
-    verifyAnswer:()=>Effect.succeed(true), answerGeneral:q=>Effect.sync(()=>{assert.equal(q,cases[2]![0]);return {status:"answered" as const,answer:"Rain taps the roof."}})
+    answer:input=>Effect.sync(()=>{assert.equal(input.question,"@gOkAi "+cases[1]![0]);return {found:true,language:"en",answer:"Friday.",evidence:[{message:1,quote:"Friday"}]}}),
+    verifyAnswer:()=>Effect.succeed(true), answerGeneral:q=>Effect.sync(()=>{assert.equal(q,"@gOkAi "+cases[2]![0]);return {status:"answered" as const,answer:"Rain taps the roof."}})
   }
   await Effect.runPromise(runBot(driver,provider,{botName:"Gokai",mood:"playful"}))
   assert.deepEqual(planned,cases.map(c=>c[0]));assert.deepEqual(read,[["p0",20001,end-7*86400_000],["p1",50,undefined],["p1",2,undefined],["p2",50,undefined]])
@@ -208,7 +208,7 @@ test("on quoted turns a checked chat revision does not fetch again; a new explic
   const send=(i:number)=>emit(row("q"+i,texts[i]!,{timestamp:end+i*1000,replyToId:i?"out-"+(i-1):undefined}))
   const provider:SummaryProvider={summarize:unused,planIntent:q=>Effect.sync(()=>{
     planCalls.push(q);return q.startsWith("Revise") || q.startsWith("Describe") ? plan("chat") : plan("ask",q.startsWith("Check")?"2":"1 week")}),
-    planFollowUp:i=>Effect.succeed(i.latestUtterance.startsWith("Check")?{kind:"search",question:i.latestUtterance}:{kind:"context",answer:"A shorter draft."}),
+    planFollowUp:i=>Effect.succeed(i.latestUtterance.startsWith("@Gokai Check")?{kind:"search",question:i.latestUtterance}:{kind:"context",answer:"A shorter draft."}),
     verifyFollowUp:()=>Effect.succeed(true),answer:i=>Effect.sync(()=>{answers.push(i.windowEnd!);return {found:true,answer:"Friday.",language:"en",evidence:[{message:1,quote:"Friday"}]}}),
     verifyAnswer:()=>Effect.succeed(true)}
   await Effect.runPromise(runBot({run:push=>Effect.promise(async()=>{emit=push;send(0);await done}),

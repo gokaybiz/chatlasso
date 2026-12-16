@@ -116,14 +116,14 @@ for (const direct of [false, true]) for (const firstEdited of [false, true]) tes
   await f.push(50, direct ? "six" : "Gokai six", { edited: true, pts: 14 }); await completions[1].promise
   assert.equal(f.sends.length, 1)
   assert.deepEqual(f.edits.map(request => request.id), [f.sends[0].id, f.sends[0].id])
-  assert.deepEqual(f.edits.map(request => request.message), ["🤖 Five.", "🤖 Six."])
+  assert.deepEqual(f.edits.map(request => request.message), direct ? ["🤖 Five.", "🤖 Six."] : ["🤖 Gokai five.", "🤖 Gokai six."])
   for (const request of f.edits) { assert.equal(request.noWebpage, true); assert.deepEqual(request.entities, []) }
-  await f.push(700, "🤖 Six.", { out: true })
+  await f.push(700, f.edits.at(-1).message, { out: true })
   await f.push(51, "quote manual copy", { parent: 700 })
   await f.push(52, "what now?", { parent: f.sends[0].id })
   await followed.promise
   assert.deepEqual(plans, ["four", "five", "six", "what now?"])
-  assert.deepEqual(contexts, [["six"]])
+  assert.deepEqual(contexts, [[direct ? "six" : "Gokai six"]])
   assert.equal(f.sends[1].params.message, "🤖 Only six is current.")
   assert.equal(interrupted, direct && firstEdited ? 1 : 0)
   for (const native of [f.chat, String(f.sends[0].id), "user:711", "supergroup:6100"]) assert.equal(JSON.stringify(visible).includes(native), false)
@@ -151,7 +151,7 @@ for (const direct of [false, true]) test(`actual Teleproto ${direct ? "DM" : "gr
   await replied.promise
   assert.deepEqual(inputs[0], { phase: "authorize", utterance: "answer her question" })
   assert.deepEqual(inputs[1], { phase: "resolve", utterance: "answer her question", subject: { speaker: "Speaker", time: "1970-01-01T00:08:20.000Z", text: "What is 2+2?", provenance: "authorized-archive" }, permission: "respond" })
-  assert.deepEqual(inputs[2], { answer: "What is 2+2?", subject: inputs[1].subject })
+  assert.deepEqual(inputs[2], { answer: "Gokai answer her question", subject: inputs[1].subject })
   assert.equal(f.sends.length, 1)
   assert.equal(f.sends[0].params.message, "🤖 2+2 is 4.")
   assert.equal(f.sends[0].params.replyTo, 52)

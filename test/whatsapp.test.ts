@@ -1142,7 +1142,7 @@ test("a bare configured-name greeting reaches the standalone answer and actual q
   } })
   const bot = runBot(driver, {
     planIntent: utterance => Effect.sync(() => { plans++; assert.equal(utterance, "selam"); return {kind:"chat",window:null,text:null} }),
-    answerGeneral: utterance => Effect.sync(() => { answers++; assert.equal(utterance, "selam"); return {status:"answered" as const,answer:"Selam!" } }),
+    answerGeneral: utterance => Effect.sync(() => { answers++; assert.equal(utterance, "gOkAi selam"); return {status:"answered" as const,answer:"Selam!" } }),
     summarize: () => Effect.die("Standalone chat must not summarize")
   }, {botName:"Gokai"})
   await assert.rejects(Effect.runPromise(bot, { signal: AbortSignal.any([stop.signal, t.signal]) }))
@@ -1462,10 +1462,10 @@ test("an addressed history question posts one quoted fallback or grounded answer
     planIntent: q => Effect.succeed({kind:"ask",window:q===question?"50":"100",text:null}),
     summarize: () => Effect.die("Q&A must not call summarize"),
     answer: input => Effect.sync(() => {
-      assert.equal(input.question, inputs.length ? "Son 100 mesaja bak: "+question : question)
+      assert.equal(input.question, inputs.length ? "@Gokai Son 100 mesaja bak: "+question : command)
       const texts = input.messages.map(m => m.text), index = texts.indexOf(explanation)
       inputs.push(texts)
-      return index < 0 ? { found: false, language: "tr", answer: "UNSUPPORTED GUESS", evidence: [] } :
+      return index < 0 ? { found: false, language: "tr", answer: "", evidence: [] } :
         { found: true, language: "tr", answer: explanation, evidence: [{ message: index + 1, quote: explanation }] }
     })
   }, {botName:"Gokai"})
@@ -1527,7 +1527,7 @@ test("a linked owner can quote a delivered grounded answer and continue the orig
   assert.equal(sends[0]![2].quoted,command)
   assert.deepEqual(sends.slice(1).map(s=>s[2].quoted.key.id),["peer-followup","owner-followup"])
   assert.match(observedQuestions[1]!, /Follow-up: please clarify/)
-  assert.doesNotMatch(observedQuestions[1]!, /Gokai/)
+  assert.equal(observedQuestions[1], "@Gokai what was agreed?\nFollow-up: please clarify", "the original addressed task remains intact")
   const cache = new HistoryStore(join(root,"whatsapp-account-default"),me.lid)
   try { assert.deepEqual(cache.select({...cmdForHistory(), timestamp:400_000},{limit:10}).map(r=>r.id),["source"]) }
   finally { cache.close() }

@@ -79,7 +79,7 @@ for (const sameSecond of [false, true]) for (const continuationKind of ["chat", 
     })
   }
   await Effect.runPromise(runBot(driver, provider, { botName: "Gokai" }), { signal: AbortSignal.timeout(4_000) })
-  assert.deepEqual(generalQuestions, [root.text.replace("@Gokai ", ""), followup.text])
+  assert.deepEqual(generalQuestions, [root.text, followup.text])
   assert.ok(JSON.stringify(contexts[1]).includes("Will it rain tomorrow?"))
   assert.ok(JSON.stringify(contexts[1]).includes(replies[0]!.text))
   assert.match(replies[1]!.text, /could not verify/)

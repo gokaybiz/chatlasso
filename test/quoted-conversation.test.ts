@@ -29,7 +29,7 @@ test("verified standalone quotes chain through natural chat and scoped contextua
     reply: (_request, text, delivered) => Effect.sync(() => { replies.push(text); delivered?.(`bot-${++sent}`) })
   }
   await Effect.runPromise(fx.run(driver, provider))
-  assert.deepEqual(replies, ["Picnic plan: bring sandwiches.", "Revision 1: Make it cheaper", "Revision 2: Make this version rainproof"])
+  assert.deepEqual(replies, ["Picnic plan: bring sandwiches.", "Revision 1: @Gokai Make it cheaper", "Revision 2: @Gokai Make this version rainproof"])
   assert.equal(history, 2) // Recent ambient reads do not become scoped transcript searches.
   assert.equal(inputs.length, 2)
   const dialogue = (inputs[1] as { dialogue: { turns: unknown[]; standalone?: true; currentRequester: string } }).dialogue
@@ -133,6 +133,6 @@ test("after a quoted search, the next plain reply uses its new grounded window; 
   await Effect.runPromise(fx.run(driver,provider,{botName:"Gokai"}), { signal: t.signal })
   assert.deepEqual(searches.filter(([,limit])=>limit !== 50),[["11",5],["11",5],["13",2],["13",2]])
   assert.deepEqual(searches.filter(([,limit])=>limit === 50).map(([id])=>id),["10","11","12","13","14","15","16"])
-  assert.deepEqual(fresh,["Draw a boat","Create a fresh painting"])
+  assert.deepEqual(fresh,["@Gokai Draw a boat","@Gokai Create a fresh painting"])
   assert.equal(deliveries.length,7);assert.match(deliveries[6]!,/silver frame/)
 })

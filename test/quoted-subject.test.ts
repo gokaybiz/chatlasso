@@ -41,7 +41,7 @@ test("runBot authorizes with only the current utterance, then answers with a ver
       return input.phase === "authorize" ? { kind: "respond" } : { kind: "general", question: "What is the answer to the quoted question?" }
     }),
     answerGeneral: (question, _language, subject) => Effect.sync(() => {
-      assert.equal(question, "What is the answer to the quoted question?")
+      assert.equal(question, "@Gokai answer her question")
       assert.deepEqual(subject, { speaker: "Mira", time: "2023-11-14T22:13:20.000Z", text: "What is 2+2?", provenance: "authorized-archive" })
       assert.equal("id" in (subject ?? {}), false)
       assert.equal("speakerKey" in (subject ?? {}), false)
@@ -348,7 +348,7 @@ for (const phase of ["authorize", "lookup", "resolve"] as const) test(`a request
       input.phase === "authorize" ? { kind: "respond" } : { kind: "general", question: input.utterance }),
     answerGeneral: question => Effect.succeed({ status: "answered", answer: question }) }
   await Effect.runPromise(runBot(driver, provider, { botName: "Gokai" }), { signal: t.signal })
-  assert.deepEqual(outputs, ["second"])
+  assert.deepEqual(outputs, ["Gokai second"])
   assert.equal(interrupted, 1)
 })
 
@@ -371,8 +371,8 @@ test("a revision does not interrupt an already dispatched quoted reply and repla
     planQuotedTask: input => Effect.succeed(input.phase === "authorize" ? { kind: "respond" } : { kind: "general", question: input.utterance }),
     answerGeneral: question => Effect.succeed({ status: "answered", answer: question }) }
   await Effect.runPromise(runBot(driver, provider, { botName: "Gokai" }), { signal: t.signal })
-  assert.deepEqual(sends, ["first"])
-  assert.deepEqual(edits, ["second"])
+  assert.deepEqual(sends, ["Gokai first"])
+  assert.deepEqual(edits, ["Gokai second"])
   assert.equal(acknowledged, 1)
   assert.equal(interrupted, 0)
 })

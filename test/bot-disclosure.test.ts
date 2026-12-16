@@ -28,7 +28,7 @@ test("direct identity inquiries do no history, model, or delivery work; an ordin
       emit({ text, id: String(i), chatId:"fixture", threadId:"room", timestamp:i+1, speaker:"Nora", fromSelf:false,isDirect:false,mentionsSelf:false,historical:false }))),
     history: () => Effect.die("must not access history"), reply: (_,text) => Effect.sync(() => {sent.push(text)}) }
   await Effect.runPromise(fx.run(driver, { summarize: () => Effect.die("unexpected"),
-    answerGeneral:q => Effect.sync(() => { calls.push(q); return {status:"answered" as const, answer:q.startsWith("How")?"It learns patterns.":q.startsWith("Kendini")?"Ben GPT-6 tabanlı bir asistanım.":"I'm ChatGPT, an unverified self-description."} })
+    answerGeneral:q => Effect.sync(() => { calls.push(q); return {status:"answered" as const, answer:q.startsWith("@Gokai How")?"It learns patterns.":q.startsWith("@Gokai Kendini")?"Ben GPT-6 tabanlı bir asistanım.":"I'm ChatGPT, an unverified self-description."} })
   }, {botName:"Gokai"}))
-  assert.deepEqual(calls, ["How does a language model work?","Introduce yourself.","Kendini tanıtır mısın?"]); assert.deepEqual(sent, ["It learns patterns."])
+  assert.deepEqual(calls, ["@Gokai How does a language model work?","@Gokai Introduce yourself.","@Gokai Kendini tanıtır mısın?"]); assert.deepEqual(sent, ["It learns patterns."])
 })

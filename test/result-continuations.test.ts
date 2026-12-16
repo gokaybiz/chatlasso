@@ -179,7 +179,7 @@ for (const addressed of [true, false]) test(`${addressed ? "addressed new task" 
   }
   await Effect.runPromise(runBot(driver, provider, { botName: "Gokai" }), { signal: AbortSignal.timeout(4_000) })
   assert.deepEqual(replies, ["root", "fresh", "scope"])
-  assert.deepEqual(questions, addressed ? [creative] : [])
+  assert.deepEqual(questions, addressed ? [`@Gokai ${creative}`] : [])
   assert.equal(summaries, 1) // Only the later genuine scope answer completed the old summary.
   assert.deepEqual(reads.filter(r => r.limit === 10), [...(addressed ? [{ id: "fresh", limit: 10 }] : []), { id: "root", limit: 10 }])
 })

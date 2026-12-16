@@ -191,12 +191,12 @@ export const runBot = Effect.fn("ChatLasso.run")(function*(driver: ChatDriver, p
     if (result.kind === "refuse") { yield* sendReply(message, replyText(language).generalRefused); return true }
     if (!(yield* stillCurrent()) || !current()) { yield* sendReply(message, ui.quotedUnavailable); return true }
     if (result.kind === "general") {
-      if (JSON.stringify({ question: result.question, subject }).length > maxChars) { yield* sendReply(message, ui.quotedTooLarge); return true }
-      yield* handleTask({ message, task: { kind: "general", question: result.question, subject }, quotedCurrent: stillCurrent, quoted: quoteContext, deliveryCheckpoint })
+      if (JSON.stringify({ question: message.text, subject }).length > maxChars) { yield* sendReply(message, ui.quotedTooLarge); return true }
+      yield* handleTask({ message, task: { kind: "general", question: message.text, subject }, quotedCurrent: stillCurrent, quoted: quoteContext, deliveryCheckpoint })
       return true
     }
     if (result.kind !== "ask") { yield* sendReply(message, ui.clarify); return true }
-    if (JSON.stringify({ question: result.question, subject }).length > maxChars) { yield* sendReply(message, ui.quotedTooLarge); return true }
+    if (JSON.stringify({ question: message.text, subject }).length > maxChars) { yield* sendReply(message, ui.quotedTooLarge); return true }
     const sourceTime = original.timestamp
     const neighborhood: QuotedNeighborhood | undefined = result.window === null ? {
       kind: "quoted-neighborhood", sourceTime, since: sourceTime - 30 * 60_000, until: sourceTime + 30 * 60_000,
@@ -205,7 +205,7 @@ export const runBot = Effect.fn("ChatLasso.run")(function*(driver: ChatDriver, p
     const window = result.window === null ? { kind: "count" as const, count: Math.min(50, max) } :
       parseWindow(result.window, max) ?? parseCalendarWindow(result.window, message.timestamp)
     if (!window) { yield* sendReply(message, ui.clarify); return true }
-    yield* handleTask({ message, task: { kind: "ask", question: result.question, window, ...(neighborhood && { neighborhood }), subject }, quotedCurrent: stillCurrent, quoted: quoteContext, deliveryCheckpoint })
+    yield* handleTask({ message, task: { kind: "ask", question: message.text, window, ...(neighborhood && { neighborhood }), subject }, quotedCurrent: stillCurrent, quoted: quoteContext, deliveryCheckpoint })
     return true
   })
 
@@ -244,18 +244,19 @@ export const runBot = Effect.fn("ChatLasso.run")(function*(driver: ChatDriver, p
       ? () => current() && parentConfirmed(conversationalParent, message) ? replies.ownedParent(conversationalParent, message) : undefined
       : undefined
     if (action.kind === "clarify") {
-      if (target?.kind === "grounded") return yield* groundedJob(target, utterance)
+      if (target?.kind === "grounded") return yield* groundedJob(target, message.text)
       if (!ambientParent) return yield* sendReply(message, mentionText(language).clarify)
-      return yield* handleTask({ message, task: { kind: "general", question: utterance }, ambientParent, deliveryCheckpoint })
+      return yield* handleTask({ message, task: { kind: "general", question: message.text }, ambientParent, deliveryCheckpoint })
     }
     if (action.kind === "chat") {
       if (message.isDirect && !message.revision && driver.recordDirectOriginal) yield* driver.recordDirectOriginal(message)
-      if (target?.kind === "grounded") return yield* groundedJob(target, utterance)
-      return yield* handleTask({ message, task: { kind: "general", question: utterance }, followup: target?.kind === "standalone" ? target : undefined, ambientParent, deliveryCheckpoint })
+      if (target?.kind === "grounded") return yield* groundedJob(target, message.text)
+      return yield* handleTask({ message, task: { kind: "general", question: message.text }, followup: target?.kind === "standalone" ? target : undefined, ambientParent, deliveryCheckpoint })
     }
     const inherit = !action.explicitWindow && target?.kind === "grounded" ? target : undefined
-    if (inherit) return yield* groundedJob(inherit, utterance)
-    return yield* handleTask({ message, task: { kind: "ask", window: action.window, question: utterance }, followup: target, deliveryCheckpoint })
+    if (inherit) return yield* groundedJob(inherit, message.text)
+    return yield* handleTask({ message, task: { kind: "ask", window: action.window, question: message.text }, followup: target, deliveryCheckpoint,
+      ...(!action.explicitWindow && { autoSearch: true as const }) })
   })
 
   const handle = Effect.fnUntraced(function*({ message, route, retryAt, current, deliveryCheckpoint }: Incoming) {

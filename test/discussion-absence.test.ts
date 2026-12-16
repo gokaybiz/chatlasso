@@ -14,13 +14,17 @@ test("only a clean explicit full-window miss gets a scoped negative in the chat 
   const one = rows.slice(0,1)
   const answer = () => Effect.succeed(absent)
   const en = await run({answer}, one)
-  assert.deepEqual(en, { text:"I found no discussion of this topic in the 1 message I checked.", followUp:null })
+  assert.deepEqual(en, { text:"I found no discussion of this topic in the 1 message I checked.", followUp:null, retryableMissing:true })
   assert.match((await run({answer}, one, "fr")).text, /aucune mention de ce sujet.*1 💬/)
-  for (const result of [miss, {...absent, answer:"Never discussed anywhere."}, {...absent, discussionAbsent:false}]) {
+  for (const result of [miss, {...absent, discussionAbsent:false}]) {
     const reply = await run({answer:() => Effect.succeed(result)}, one)
     assert.match(reply.text,/couldn't find an answer/); assert.match(reply.text, /Try a longer time range: 8 days$/)
     assert.doesNotMatch(reply.text,/no discussion|Never discussed|\/ask/)
   }
+  const unsupportedNegative = await run({answer:() => Effect.succeed({...absent, answer:"Never discussed anywhere."})}, one)
+  assert.match(unsupportedNegative.text,/couldn’t verify|couldn\x27t verify/)
+  assert.equal(unsupportedNegative.retryableMissing, undefined)
+  assert.doesNotMatch(unsupportedNegative.text,/Never discussed|Try a longer/)
   assert.match((await run({answer:() => Effect.die("no history")}, [])).text,/0 messages/)
   assert.match((await run({answer}, rows, "en", {positions:[1],referenceOnly:true})).text,/couldn't verify/)
 })

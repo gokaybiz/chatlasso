@@ -32,6 +32,8 @@ interface Job {
   inheritWindow?: boolean
   /** A chat intent may edit a quoted grounded draft but never authorizes reading its archive. */
   dialogueOnly?: true
+  /** Host-only opt-in for geometrically widening a fresh, unscoped historical question. */
+  autoSearch?: true
   isCurrent?: () => boolean
   generate?: <A, E, R>(effect: Effect.Effect<A, E, R>) => Effect.Effect<Option.Option<A>, E, R>
   quotedCurrent?: () => Effect.Effect<boolean, Error>
@@ -48,7 +50,7 @@ function referenceFor(job: Job): AskOrigin | undefined {
   return { kind: "grounded", root: job.message, window: job.task.window, question: job.task.question,
     language: prior.language, turns: prior.turns.map(t => ({ ...t, sources: [] })), ...(prior.quoted && { quoted: prior.quoted }) }
 }
-interface ReportReply extends BotReply { readonly standalone?: true; readonly sources?: readonly SourceRef[]; readonly activity?: ActivitySnapshot; readonly language?: string }
+interface ReportReply extends BotReply { readonly standalone?: true; readonly sources?: readonly SourceRef[]; readonly activity?: ActivitySnapshot; readonly language?: string; readonly retryableMissing?: true; readonly inspected?: number; readonly exhausted?: true; readonly effectiveWindow?: HistoryWindow }
 const MemoryIdentitySchema = Schema.Struct({ namespace: Schema.String, author: Schema.String })
 
 interface TaskContext {
@@ -63,7 +65,7 @@ interface TaskContext {
 }
 
 const report = Effect.fn("ChatLasso.report")(function*(
-  { driver, provider, memory, ambientReplies, max, monthMax, maxChars, persona }: TaskContext, { message, task, dialogueOnly, quotedCurrent, ambientParent, deliveryCheckpoint }: Job,
+  { driver, provider, memory, ambientReplies, max, monthMax, maxChars, persona }: TaskContext, { message, task, dialogueOnly, autoSearch, quotedCurrent, ambientParent, deliveryCheckpoint }: Job,
   followup: AskOrigin | undefined, fallback: string, privateTags: Set<string>
 ): Effect.fn.Return<ReportReply, Error> {
   const anchorMessage = task.kind === "summary" ? task.root : followup?.kind === "grounded" ? followup.root : message
@@ -113,13 +115,15 @@ const report = Effect.fn("ChatLasso.report")(function*(
         speaker: row.speaker, role: "human" as const, text: row.text }))
     const bots = owned.map(row => ({ id: row.id, replyToId: row.replyToId, timestamp: row.timestamp,
       speaker: persona.botName, role: "assistant" as const, text: row.text }))
-    const allRecent = [...humans, ...bots].sort((a, b) => a.timestamp - b.timestamp)
+    const chronological = (a: (typeof humans)[number] | (typeof bots)[number], b: (typeof humans)[number] | (typeof bots)[number]) =>
+      a.id === message.id ? (b.id === message.id ? 0 : 1) : b.id === message.id ? -1 : a.timestamp - b.timestamp
+    const allRecent = [...humans, ...bots].sort(chronological)
     let boundedRecent = allRecent.slice(-50)
     if (causalParent) {
       const causalIds = new Set([causalParent.id, causalParent.initiator.id])
       const present = new Set(boundedRecent.map(row => row.id))
       boundedRecent = [...boundedRecent, ...allRecent.filter(row => causalIds.has(row.id) && !present.has(row.id))]
-        .sort((a, b) => a.timestamp - b.timestamp)
+        .sort(chronological)
       while (boundedRecent.length > 50) {
         const index = boundedRecent.findIndex(row => !causalIds.has(row.id))
         if (index < 0) break
@@ -256,9 +260,14 @@ const report = Effect.fn("ChatLasso.report")(function*(
       verify: !provider.reviewAnswer && provider.verifyAnswer ? check => provider.verifyAnswer!(check, context) : undefined,
       review: provider.reviewAnswer ? check => provider.reviewAnswer!(check, context) : undefined,
       select: provider.selectEvidence ? input => provider.selectEvidence!(input, context) : undefined
-    }, input, { kind: task.window.kind === "dates" ? "time" : task.window.kind, max,
-      next: neighborhood || timeTruncated || task.window.kind === "dates" ? undefined : largerWindow(task.window, max, anchor.value) }, maxChars, language, prior).pipe(
+    }, input, { kind: task.window.kind === "dates" ? "time" : task.window.kind,
+      max: autoSearch && task.window.kind === "count" ? Math.min(500, max) : max,
+      next: neighborhood || timeTruncated || task.window.kind === "dates" ? undefined : autoSearch && task.window.kind === "count"
+        ? (task.window.count < Math.min(500, max) ? String(Math.min(task.window.count * 2, 500, max)) : undefined)
+        : largerWindow(task.window, max, anchor.value) }, maxChars, language, prior).pipe(
       Effect.map(reply => ({ ...reply, language, sources: sourceRefs(reply.sourcePositions ?? [], eligible),
+        ...(reply.retryableMissing && { retryableMissing: true as const }), inspected: eligible.length,
+        ...(task.window.kind === "count" && complete && eligible.length < task.window.count && { exhausted: true as const }), effectiveWindow: task.window,
         text: coverage && reply.text !== ui.refused && reply.text !== ui.askFailed ? `${coverage} ${reply.text}` : reply.text })),
       Effect.catch(() => Effect.succeed(botReply(ui.askFailed)))
     )
@@ -292,7 +301,9 @@ export function makeTaskRunner(context: TaskContext, replies: AskReplies, defaul
     const branch = referenceFor(job)
     const send = (text: string, origin?: Parameters<AskReplies["send"]>[3]) =>
       replies.send(driver, job.message, text, origin, job.isCurrent)
-    const fallback = job.followup?.language ?? (job.task.kind === "summary" ? job.task.language : questionLanguage(job.task.question, defaultLanguage))
+    const taskUtterance = addressedText(context.persona.botName, job.task.kind === "summary" ? job.task.root.text : job.task.question) ??
+      (job.task.kind === "summary" ? job.task.root.text : job.task.question)
+    const fallback = job.followup?.language ?? (job.task.kind === "summary" ? job.task.language : questionLanguage(taskUtterance, defaultLanguage))
     // The branch can answer without a history read. Protect its exact tags until *this* send,
     // independently of other traffic, driver caches or whether this outcome registers a new turn.
     const privateTags = new Set<string>()
@@ -302,7 +313,20 @@ export function makeTaskRunner(context: TaskContext, replies: AskReplies, defaul
       ...(job.followup?.turns.map(t => t.authorSenderHash) ?? [])]) {
       const hash = canonicalHash(value); if (hash) privateTags.add(hash)
     }
-    const generated = report(context, job, branch, fallback, privateTags).pipe(
+    const runBoundedSearch = () => Effect.gen(function*() {
+      let currentJob = job
+      let previousInspected: number | undefined
+      while (true) {
+        const reply = yield* report(context, currentJob, branch, fallback, privateTags)
+        if (!job.autoSearch || !reply.retryableMissing || reply.exhausted || currentJob.task.kind !== "ask" || currentJob.task.window.kind !== "count") return reply
+        const cap = Math.min(500, context.max)
+        const nextCount = Math.min(currentJob.task.window.count * 2, cap)
+        if (nextCount <= currentJob.task.window.count || previousInspected !== undefined && reply.inspected !== undefined && reply.inspected <= previousInspected) return reply
+        previousInspected = reply.inspected
+        currentJob = { ...currentJob, task: { ...currentJob.task, window: { kind: "count", count: nextCount } } }
+      }
+    })
+    const generated = runBoundedSearch().pipe(
       Effect.catch(() => {
         const ui = replyText(fallback)
         return Effect.succeed(botReply(job.task.kind === "general" ? ui.generalFailed : job.task.kind === "ask" ? ui.askFailed : ui.summaryFailed))
@@ -319,6 +343,7 @@ export function makeTaskRunner(context: TaskContext, replies: AskReplies, defaul
         if ((job.task.kind === "general" || reply.standalone) && assertsBotIdentity(text)) return
         if (reply.followUp === null) return yield* send(text)
         const language = reply.language ?? fallback
+        const effectiveWindow = reply.effectiveWindow ?? (job.task.kind === "ask" ? job.task.window : undefined)
         if (reply.standalone && (job.task.kind === "general" || job.task.kind === "ask")) {
           const prior = branch?.kind === "standalone" ? branch.turns : []
           return yield* send(text, { kind: "standalone", language,
@@ -328,10 +353,10 @@ export function makeTaskRunner(context: TaskContext, replies: AskReplies, defaul
           return yield* send(text, { kind: "grounded", root: job.task.root, window: job.task.window,
             question: job.task.root.text, language, turns: appendTurn([], job.task.root, job.task.root.text, text, []) })
         }
-        if (job.task.kind !== "ask") return yield* send(text)
+        if (job.task.kind !== "ask" || !effectiveWindow) return yield* send(text)
         const origin = branch?.kind === "grounded" ? branch : undefined
         return yield* send(text, { kind: "grounded", root: origin?.root ?? job.message,
-          window: job.task.window, question: origin?.question ?? job.task.question, language,
+          window: effectiveWindow, question: origin?.question ?? job.task.question, language,
           ...(job.task.neighborhood && { neighborhood: job.task.neighborhood }),
           turns: appendTurn(branch?.turns ?? [], job.message, job.task.question, text, reply.sources ?? []),
           activity: reply.activity ?? origin?.activity, ...(job.quoted && { quoted: job.quoted }) })

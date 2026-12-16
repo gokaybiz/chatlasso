@@ -35,7 +35,7 @@ test("adapters without native replacement ignore revisions before body access an
     answerGeneral: text => Effect.succeed({ status: "answered", answer: text }), summarize: unused
   }, { botName: "Gokai" }), { signal: t.signal })
   assert.deepEqual(plans, ["one", "two"])
-  assert.deepEqual(sends, ["one", "two"])
+  assert.deepEqual(sends, ["@Gokai one", "@Gokai two"])
 })
 
 test("runBot handles a first edited trigger, replacing the same owned reply; duplicate/out-of-order revisions are inert", { timeout: 5000 }, async t => {
@@ -73,7 +73,7 @@ test("runBot handles a first edited trigger, replacing the same owned reply; dup
   }
   await Effect.runPromise(runBot(driver, provider, { botName: "Gokai" }), { signal: t.signal })
   assert.deepEqual(plans, ["tell me a short poem", "tell me a short poem about rain"])
-  assert.deepEqual(answers, ["tell me a short poem", "tell me a short poem about rain"])
+  assert.deepEqual(answers, ["@Gokai tell me a short poem", "@Gokai tell me a short poem about rain"])
   assert.equal(sends.length, 1)
   assert.equal(edits.length, 1)
   assert.match(edits[0]!, /rain/)
@@ -108,13 +108,13 @@ test("removing group addressing invalidates an owned response revision; re-addin
   edit(2, "unaddressed revision")
   await new Promise(resolve => setTimeout(resolve, 20))
   assert.deepEqual(plans, ["first addressed revision"], "removal performs no new semantic work")
-  assert.deepEqual(sends, ["Answer: first addressed revision"], "the delivered reply stays unchanged")
+  assert.deepEqual(sends, ["Answer: @Gokai first addressed revision"], "the delivered reply stays unchanged")
   assert.deepEqual(edits, [])
   edit(3, "@Gokai addressed again")
   await edited.promise
   assert.deepEqual(plans, ["first addressed revision", "addressed again"])
-  assert.deepEqual(sends, ["Answer: first addressed revision"])
-  assert.deepEqual(edits, ["Answer: addressed again"], "re-adding addressing replaces the retained owned reply")
+  assert.deepEqual(sends, ["Answer: @Gokai first addressed revision"])
+  assert.deepEqual(edits, ["Answer: @Gokai addressed again"], "re-adding addressing replaces the retained owned reply")
 })
 
 test("removing addressing during planning cancels stale work and permits a later addressed edit", { timeout: 5000 }, async t => {
@@ -145,7 +145,7 @@ test("removing addressing during planning cancels stale work and permits a later
   emit(message(3, "@Gokai restored request"))
   for (let i = 0; i < 50 && sends.length === 0; i++) await new Promise(resolve => setTimeout(resolve, 10))
   assert.deepEqual(plans, ["blocked addressed request", "restored request"])
-  assert.deepEqual(sends, ["Answer: restored request"])
+  assert.deepEqual(sends, ["Answer: @Gokai restored request"])
 })
 
 test("removal during dispatched native send preserves its receipt for a later addressed revision", { timeout: 5000 }, async t => {
@@ -177,13 +177,13 @@ test("removal during dispatched native send preserves its receipt for a later ad
   await sent.promise
   await new Promise(resolve => setTimeout(resolve, 20))
   assert.deepEqual(plans, ["first addressed revision"])
-  assert.deepEqual(sends, ["Answer: first addressed revision"], "dispatched native I/O settles despite route removal")
+  assert.deepEqual(sends, ["Answer: @Gokai first addressed revision"], "dispatched native I/O settles despite route removal")
   assert.deepEqual(edits, [])
   emit(message(3, "@Gokai addressed again"))
   for (let i = 0; i < 50 && edits.length === 0; i++) await new Promise(resolve => setTimeout(resolve, 10))
   assert.deepEqual(plans, ["first addressed revision", "addressed again"])
-  assert.deepEqual(sends, ["Answer: first addressed revision"])
-  assert.deepEqual(edits, ["Answer: addressed again"], "later edit reuses dispatched send receipt")
+  assert.deepEqual(sends, ["Answer: @Gokai first addressed revision"])
+  assert.deepEqual(edits, ["Answer: @Gokai addressed again"], "later edit reuses dispatched send receipt")
 })
 
 test("a revision arriving during native send retains the issued receipt and edits only after send completion", { timeout: 5000 }, async t => {
@@ -249,7 +249,7 @@ test("a quoted follow-up inherits the edited answer context on the same outgoing
   }
   await Effect.runPromise(runBot(driver, provider, { botName: "Gokai" }), { signal: t.signal })
   assert.deepEqual(replacements, ["Rain-ready picnic plan."])
-  assert.deepEqual(turns, [["draft a picnic plan for rain"]])
+  assert.deepEqual(turns, [["@Gokai draft a picnic plan for rain"]])
 })
 
 test("an edited summary-scope argument reuses only its consumed prompt and original root cutoff", { timeout: 5000 }, async t => {
@@ -337,7 +337,7 @@ test("superseded planning and generation are interrupted without interrupting th
       editReply: unused } // The old work must be interrupted before its first native send.
     const provider: SummaryProvider = { summarize: unused,
       planIntent: text => phase === "plan" && text === "old request" ? stalled : Effect.succeed({ kind: "chat", window: null, text: null }),
-      answerGeneral: text => phase === "answer" && text === "old request" ? stalled : Effect.succeed({ status: "answered" as const, answer: "Current answer." }) }
+      answerGeneral: text => phase === "answer" && text === "@Gokai old request" ? stalled : Effect.succeed({ status: "answered" as const, answer: "Current answer." }) }
     await Effect.runPromise(runBot(driver, provider, { botName: "Gokai" }), { signal: t.signal })
     assert.deepEqual(sent, ["Current answer."])
     assert.equal(cancelled, 1, phase)
@@ -370,8 +370,8 @@ test("an explicitly addressed operator request can be revised without making man
   const provider: SummaryProvider = { summarize: unused, planIntent: () => Effect.succeed({ kind: "chat", window: null, text: null }),
     answerGeneral: text => Effect.succeed({ status: "answered" as const, answer: text }) }
   await Effect.runPromise(runBot(driver, provider, { botName: "Gokai" }), { signal: t.signal })
-  assert.deepEqual(sent, ["first request"])
-  assert.deepEqual(edited, ["updated request"])
+  assert.deepEqual(sent, ["@Gokai first request"])
+  assert.deepEqual(edited, ["@Gokai updated request"])
 })
 
 test("a failed acknowledgement retains ownership but never confirms the old continuation or retries a fresh send", async () => {

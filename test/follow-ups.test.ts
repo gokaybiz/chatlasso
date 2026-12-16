@@ -49,7 +49,7 @@ test("a real clarification uses the original anchor, clarified speaker, previous
     assert.deepEqual(x.participantHints?.map(h=>h.speaker), ["Ayşe Demir"])
     assert.ok(x.dialogue); assert.match(x.question, /Follow-up: Ayşe Demir/)
     if (x.dialogue.latestUtterance === "Peki bunu kim söyledi?") {
-      assert.deepEqual(x.dialogue.turns.map(t => t.utterance), ["Ayşe neden ayrıldı?", "Ayşe Demir"])
+      assert.deepEqual(x.dialogue.turns.map(t => t.utterance), [ask.text, "Ayşe Demir"])
       assert.deepEqual(x.messages.map(m => [m.text, m.citedInPreviousAnswer]), [["Tatil için ayrıldım.", true], ["Yarın yola çıkacağım.", undefined]])
       assert.match(x.previousReply!, /Tatil/)
     } else {

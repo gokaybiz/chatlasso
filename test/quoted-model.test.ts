@@ -19,6 +19,7 @@ test("default quoted-task phases use distinct strict planIntent schemas without 
   const rewritePermission = await Effect.runPromise(provider.planQuotedTask!({ phase: "authorize", utterance: "Rewrite that in simpler words" }))
   assert.deepEqual(permission, { kind: "respond" })
   assert.deepEqual(rewritePermission, { kind: "respond" })
+  assert.match(requests[0]!.instructions, /quote-dependent casual social reaction authorizes respond/)
   assert.match(requests[2]!.instructions, /translates, simplifies, rewrites, or otherwise transforms the indicated quote/)
   assert.deepEqual(resolution, { kind: "general", question: "What was asked?" })
   assert.equal(requests.length, 3)
@@ -30,6 +31,7 @@ test("default quoted-task phases use distinct strict planIntent schemas without 
   assert.match(requests[1]!.instructions, /why someone said something.*grounded chat-history asks/s)
   assert.match(requests[1]!.instructions, /Normalize calendar scopes as YYYY-MM-DD or YYYY-MM-DD\.\.YYYY-MM-DD/)
   assert.match(requests[1]!.instructions, /host supplies a bounded quote-centered neighborhood/)
+  assert.match(requests[1]!.instructions, /quoted subject is an archived human message or context, not a required analysis task/)
   const schema = requests[1]!.schema as { type: string; required: string[]; anyOf?: unknown }
   assert.equal(schema.type, "object")
   assert.equal(schema.anyOf, undefined)

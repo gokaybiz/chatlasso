@@ -89,7 +89,7 @@ test("shared count and UTC time windows clamp calendar units and preserve exact 
   const ordinaryWords = await check([cmd({ text: intents.ask('3', 'monthly plans?\nPlease confirm.') })],
     { complete: true, messages: [entry("b", 1, "Yes")] }, undefined, answering)
   assert.equal(ordinaryWords.queries.at(-1)?.limit, 3)
-  assert.deepEqual(received, ["Ne oldu?", "monthly plans?\nPlease confirm."])
+  assert.deepEqual(received, ["@Gokai Ne oldu?", "@Gokai monthly plans?\nPlease confirm."])
   const oversized = await check([askStart], { complete: true, messages: [entry("a", yearStart, "a"), entry("b", yearStart + 1, "b")] }, { maxMonthMessages: 1 }, answering)
   assert.match(oversized.replies[0]!.text, /son 1 mesaj kapsamda/)
   assert.doesNotMatch(oversized.replies[0]!.text, /\/ask/)
@@ -290,7 +290,7 @@ test("A scoped question grounds answers in the shared chronological filtered his
   }
   const { replies, queries } = await check([request], { complete: true, messages: rows }, undefined, provider)
   assert.equal(queries.at(-1)?.limit, 3)
-  assert.deepEqual(received, { question: "Why did Ayşe leave?", windowEnd: "2025-03-31T12:00:00.000Z", ambientContext: {
+  assert.deepEqual(received, { question: "@Gokai Why did Ayşe leave?", windowEnd: "2025-03-31T12:00:00.000Z", ambientContext: {
     coverage: "partial/unknown", notes: [], messages: [
       { role: "human", speaker: "Alice", text: "Ayşe left the group." },
       { role: "human", speaker: "Bob", text: "Ayşe said she left because she is moving to İzmir." },
@@ -316,7 +316,7 @@ test("A scoped question grounds answers in the shared chronological filtered his
 test("A translated answer needs an original quote; protocol text is not evidence", async () => {
   const request = cmd({ text: intents.ask('1', 'Hangi gün?\nKısaca yanıtla.') })
   const provider: SummaryProvider = { summarize: () => Effect.die("unexpected summary"), answer: input => Effect.sync(() => {
-    assert.equal(input.question, "Hangi gün?\nKısaca yanıtla.")
+    assert.equal(input.question, "@Gokai Hangi gün?\nKısaca yanıtla.")
     return { found: true, language: "tr", answer: "Cuma.", evidence: [{ message: 1, quote: "Friday" }] }
   }), verifyAnswer: check => Effect.succeed(check.answer === "Cuma." && check.evidence[0]?.text === "Friday") }
   const ask = (text: string) => check([request], { complete: true, messages: [entry("a", 1, text)] }, undefined, provider)
@@ -333,7 +333,7 @@ test("a real departure quote alone does not certify a proposed reason", async ()
   }) }
   let checks = 0
   for (const service of [provider, { ...provider, verifyAnswer: (check) => Effect.sync(() => {
-    checks++; assert.equal(check.answer, invented); assert.equal(check.question, "why did Ayşe leave?")
+    checks++; assert.equal(check.answer, invented); assert.equal(check.question, "@Gokai why did Ayşe leave?")
     assert.equal(check.evidence[0]?.text, fact); return false
   }) } satisfies SummaryProvider]) {
     const { replies } = await check([request], page, undefined, service)
@@ -353,13 +353,13 @@ test("malformed JavaScript answer results don't send raw diagnostics or stop lat
 
 test("Grounded questions handle not-found, empty windows, limits, unsupported plugins and invalid requests distinctly", async () => {
   let calls = 0
-  const answering: SummaryProvider = { summarize: () => Effect.succeed({ participants: [], events: [], discussions: [] }), answer: () => Effect.sync(() => { calls++; return { found: false, language: "tr", answer: "untrusted", evidence: [] } }) }
+  const answering: SummaryProvider = { summarize: () => Effect.succeed({ participants: [], events: [], discussions: [] }), answer: () => Effect.sync(() => { calls++; return { found: false, language: "tr", answer: "", evidence: [] } }) }
   const request = cmd({ text: intents.ask('2', 'neden ayrıldı') })
   const missing = await check([request], { complete: true, messages: [entry("a", 1, "Ayşe ayrıldı")] }, undefined, answering)
-  assert.match(missing.replies[0]!.text, /İncelediğim 1 mesajda/)
+  assert.match(missing.replies[0]!.text, /@Gokai neden ayrıldı/); assert.match(missing.replies[0]!.text, /Daha fazla mesajla tekrar deneyin: 4$/)
   assert.match(missing.replies[0]!.text, /Daha fazla mesajla tekrar deneyin: 4$/); assert.doesNotMatch(missing.replies[0]!.text, /untrusted|\/ask/)
   const empty = await check([request], { complete: true, messages: [] }, undefined, answering)
-  assert.match(empty.replies[0]!.text, /İncelediğim 0 mesajda/)
+  assert.match(empty.replies[0]!.text, /@Gokai neden ayrıldı/)
   assert.equal(calls, 1)
   const partialLimit = await check([cmd({ text:intents.ask('500', 'neden ayrıldı') })], { complete:true, messages:[entry("a",1,"Ayşe ayrıldı")] }, { maxMessages:500 }, answering)
   assert.match(partialLimit.replies[0]!.text, /İncelediğim 1 mesajda/); assert.doesNotMatch(partialLimit.replies[0]!.text, /Mesaj sınırına \(500\)|\/ask/)
@@ -457,7 +457,7 @@ test("explicit chat-only refusal is fixed, localized and distinct from unsupport
     summarize: () => Effect.die("unexpected"),
     answer: (input, language) => Effect.sync(() => {
       assert.equal(language?.language, "tr")
-      assert.equal(input.question, "Bu dosyayı aç ve içeriğini düzenle")
+      assert.equal(input.question, "@Gokai Bu dosyayı aç ve içeriğini düzenle")
       return { found: false, refused: true, language: "tr", answer: "Untrusted generated refusal text", evidence: [] }
     }),
     verifyAnswer: () => Effect.sync(() => { verifications++; return true })
@@ -482,7 +482,7 @@ test("a mixed-language question is answered in the group's language but keeps th
   const { replies, queries } = await check([request], { complete: false, messages: rows }, undefined, {
     summarize: () => Effect.die("not a summary"),
     answer: (input, ctx) => Effect.sync(() => {
-      assert.equal(ctx?.language, "tr"); assert.equal(input.question, "Which day did we choose?")
+      assert.equal(ctx?.language, "tr"); assert.equal(input.question, "@Gokai Which day did we choose?")
       assert.deepEqual(input.messages.map(m => m.text), rows.slice(1).map(m => m.text))
       return { found: true, refused: false, language: "tr", answer: "Toplantı cuma günü.", evidence: [{ message: 3, quote }] }
     }),
@@ -594,7 +594,7 @@ test("batch-boundary question and first-person reply are retained and verified t
     entry("b", 2, "Ayşe, neden ayrılıyorsun?", { speaker: "Bob" }), entry("c", 3, "Yeni vardiyam yüzünden.", { speaker: name, speakerName: "Ayşe Yılmaz" }),
     entry("d", 4, "Konuşma kaydı " + "d".repeat(200), { speaker: "Bob" })]
   const hints = [{ name: "Ayşe Yılmaz", speaker: name }]
-  const maxTranscriptChars = JSON.stringify({ question, windowEnd: new Date(request.timestamp).toISOString(), participantHints: hints, messages: rows.slice(0, 2).map((r, i) => ({
+  const maxTranscriptChars = JSON.stringify({ question: `@Gokai ${question}`, windowEnd: new Date(request.timestamp).toISOString(), participantHints: hints, messages: rows.slice(0, 2).map((r, i) => ({
     time: new Date(r.timestamp).toISOString(), speaker: r.speaker, text: r.text, index: i + 1
   })) }).length
   const selected: string[][] = []

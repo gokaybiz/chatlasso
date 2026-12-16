@@ -26,7 +26,7 @@ test("four-day discussion search: silence, a mention without a view, and an attr
     const provider = makeModelProvider(req => Effect.sync(() => {
       ops.push(req.operation)
       const data = JSON.parse(req.input) as { question:string; windowEnd:string; messages:{index:number; text:string}[] }
-      assert.equal(data.question, question); assert.equal(data.windowEnd, new Date(end).toISOString())
+      assert.equal(data.question, root.text); assert.equal(data.windowEnd, new Date(end).toISOString())
       const hits = data.messages.filter(m => relevant(m.text))
       if (req.operation === "selectEvidence") {
         seen.push(...data.messages.map(m => m.text))

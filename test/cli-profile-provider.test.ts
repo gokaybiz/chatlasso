@@ -88,7 +88,7 @@ test("CLI passes the configured persona to a name-addressed standalone chat, rej
     planIntent:()=>Effect.succeed({kind:"chat",window:null,text:null}), answerGeneral:(q,ctx)=>Effect.succeed({status:"answered",answer:[ctx.botName,ctx.mood,q].join(" | ")})}`)
   const env = {AI_BOT_NAME:"@Gokai",MOOD:"playful",...await selectedFixture(cwd,driver,"room"),CHAT_PROVIDER_MODULE:provider,CODEX_BIN:"no-real-model"}
   const active = await cli(cwd,[],env)
-  assert.deepEqual(JSON.parse(active.stdout),{replyTo:"q",text:"Gokai | playful | 4+4=?"})
+  assert.deepEqual(JSON.parse(active.stdout),{replyTo:"q",text:"Gokai | playful | @gOkAi 4+4=?"})
   const invalid = {...env,CHAT_DRIVER_PLUGINS:JSON.stringify({fixture:join(cwd,"must-not-load.mjs")})}
   await assert.rejects(cli(cwd,[],{...invalid,MOOD:"invented"}),{code:1,stderr:/MOOD must be one of/})
   await assert.rejects(cli(cwd,[],{...invalid,AI_BOT_NAME:"@not a handle"}),{code:1,stderr:/AI_BOT_NAME/})

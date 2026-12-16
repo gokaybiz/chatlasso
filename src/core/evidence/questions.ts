@@ -194,7 +194,7 @@ interface QuestionService {
   windowReasoner?: WindowReasoner
   groupReport?: { intent: ActivityIntent; render(): Effect.Effect<QuestionReply, Error> }
 }
-interface QuestionReply extends BotReply { readonly sourcePositions?: readonly number[]; readonly activity?: ActivitySnapshot }
+interface QuestionReply extends BotReply { readonly sourcePositions?: readonly number[]; readonly activity?: ActivitySnapshot; readonly retryableMissing?: true }
 function windowFrame(fields: Omit<AnswerInput, "messages">, scope: WindowScope, max: number, groupReport?: ActivityIntent): WindowFrame {
   const frame = (value: typeof fields): WindowFrame => ({ question: value.question, scope,
     ...(value.subject && { subject: value.subject }), ...(value.dialogue && { dialogue: value.dialogue }), ...(value.ambientContext && { ambientContext: value.ambientContext }), ...(value.previousReply && { previousReply: value.previousReply }),
@@ -207,7 +207,7 @@ export const answerQuestion = Effect.fn("ChatLasso.answer")(function*(
   service: QuestionService, input: AnswerInput, window: RetryWindow, maxChars: number, language: string, prior?: PriorEvidence
 ): Effect.fn.Return<QuestionReply, Error> {
   const ui = replyText(language)
-  const missing = (discussionAbsent = false) => botReply(notFound(input, window, language, discussionAbsent))
+  const missing = (discussionAbsent = false) => ({ ...botReply(notFound(input, window, language, discussionAbsent)), retryableMissing: true as const })
   const records = input.messages
   // The addressed answer is about these specific originals. Never silently substitute a different
   // message (even an identical body) for a missing citation, or claim to have searched the whole window.
@@ -297,7 +297,7 @@ export const answerQuestion = Effect.fn("ChatLasso.answer")(function*(
   if (result.refused === true) return botReply(ui.refused)
   const cited = citedSources(result, context, service.verify || service.review ? records : undefined)
   if (!cited) {
-    if (result.found || result.evidence.length || unboundCandidate || prior?.referenceOnly) return unverified()
+    if (result.found || result.evidence.length || result.answer.trim() || unboundCandidate || prior?.referenceOnly) return unverified()
     if (exampleScope) return botReply(ui.exampleInsufficient, "clarification")
     return missing(canReportAbsence && confirmsNoDiscussion(result))
   }

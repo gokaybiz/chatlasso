@@ -60,7 +60,7 @@ test("a genuine miss names the question and actual coverage in the context langu
   await Effect.runPromise(fx.run({run:e=>Effect.sync(()=>e(root)),history:()=>Effect.succeed({messages:rows,complete:true}),
     reply:(_,s,register)=>Effect.sync(()=>{assert.equal(typeof register,"function");text=s})},{summarize:()=>Effect.die("unexpected"),
     selectEvidence:()=>Effect.succeed({refused:false,messages:[]}), answer:()=>Effect.succeed({found:false,language:"fr",answer:"invented claim",evidence:[]})}))
-  assert.match(text,/İncelediğim 600 mesajda “Asya bugün neler anlattı\?” sorusunun yanıtını bulamadım\./)
+  assert.match(text,/İncelediğim 600 mesajda “@Gokai Asya bugün neler anlattı\?” sorusunun yanıtını bulamadım\./)
   assert.doesNotMatch(text,/Olası bir yanıt|invented claim|\/ask/); assert.match(text, /Daha fazla mesajla tekrar deneyin: 1200$/)
   assert.match(groundedNotice("missing","Que disait Alice ?",4,"fr"),/Je n’ai pas trouvé de réponse.*4 💬/)
   assert.match(groundedNotice("unverified","何を話した？",3,"ja"),/確認できませんでした。.*3 💬/)
@@ -87,7 +87,7 @@ test("a 600-message question about a person's day can report a plan without clai
     await Effect.runPromise(fx.run(driver,provider,{maxTranscriptChars:9000}))
     assert.equal(n,600);assert.equal(selects,600);assert.equal(answers,1);assert.equal(verifies,mode === "bad quote" ? 0 : 1)
     if(mode === "supported"){assert.match(outgoing,/planladığını yazdı/);assert.match(outgoing,/“Akşam sergiye gitmeyi planlıyorum\.” \(Deniz\)/)}
-    else { assert.match(outgoing,/600 mesajdan “Deniz bugün neler yaptı\?” sorusuna doğrulanabilir bir yanıt çıkaramadım/)
+    else { assert.match(outgoing,/600 mesajdan “@Gokai Deniz bugün neler yaptı\?” sorusuna doğrulanabilir bir yanıt çıkaramadım/)
       assert.doesNotMatch(outgoing,/Olası bir yanıt buldum|Deniz sergiye gitti/) }
   }
 })

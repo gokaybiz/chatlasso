@@ -74,7 +74,7 @@ for (const own of [false, true]) for (const sameId of [false, true]) for (const 
   }, tracked, addressed) }
   const provider = { summarize: () => Effect.die("No summary expected"),
     planIntent: text => Effect.sync(() => { plans.push(text); return { kind: "chat", window: null, text: null } }),
-    answerGeneral: text => Effect.succeed({ status: "answered", answer: text === "naber" ? "İyiyim, sen nasılsın?" : "Yeniden selam!" }) }
+    answerGeneral: text => Effect.succeed({ status: "answered", answer: text === "@gokai naber" ? "İyiyim, sen nasılsın?" : "Yeniden selam!" }) }
   const running = Effect.runPromise(runBot(observed, provider, { botName: "Gokai", defaultLanguage: "tr" }), { signal: AbortSignal.any([stop.signal, t.signal]) })
   const settled = running.catch(() => {})
   t.after(async () => { stop.abort(); ev.flush(); await settled; await rm(root, { recursive: true, force: true }) })

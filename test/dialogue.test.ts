@@ -67,13 +67,13 @@ test("branch dialogue reaches selection, answering and verification; ‘that’ 
       messages?: (TranscriptRecord & { index: number })[]; evidence?: (TranscriptRecord & { quote: string })[] }
     const latest = d.dialogue?.latestUtterance ?? d.question
     const order = operations.get(latest) ?? []; order.push(op.operation); operations.set(latest, order)
-    if (latest !== q) {
+    if (latest !== root.text) {
       assert.equal(d.dialogue?.currentRequester, "Robin") // both members use this exact display name
-      const expected = latest === reference ? [q, change] : latest === unsupported ? [q, firstPerson] : [q]
+      const expected = latest === reference ? [root.text, change] : latest === unsupported ? [root.text, firstPerson] : [root.text]
       assert.deepEqual(d.dialogue.turns.map(t => t.utterance), expected)
       assert.deepEqual(d.dialogue.turns.map(t => t.authorIsCurrent), latest === reference ? [true, false] : latest === unsupported ? [false, true] : [false])
     }
-    const relevant = (r: TranscriptRecord) => latest === q ? r.text === orange : latest === change ? r.text === violet :
+    const relevant = (r: TranscriptRecord) => latest === root.text ? r.text === orange : latest === change ? r.text === violet :
       latest === reference ? r.citedInPreviousAnswer === true : !!r.byCurrentRequester && r.text.includes("tram")
     if (op.operation === "verifyAnswer") {
       assert.ok(d.evidence?.length === 1 && relevant(d.evidence[0]!))
@@ -99,7 +99,7 @@ test("branch dialogue reaches selection, answering and verification; ‘that’ 
   const { sent, anchors } = await play(root, turns, () => [...rows, member("later", "after the cutoff", actor)], provider, budget)
   assert.equal(anchors.length, 5); assert.match(sent.get("who")!.text, /Jules announced it/); assert.match(sent.get("self")!.text, /Friday/)
   assert.deepEqual(operations.get(reference), ["answer", "verifyAnswer"])
-  for (const newQuestion of [q, change, firstPerson, unsupported]) assert.equal(scanned.get(newQuestion), 90)
+  for (const newQuestion of [root.text, change, firstPerson, unsupported]) assert.equal(scanned.get(newQuestion), 90)
   assert.match(sent.get("premise")!.text, /couldn't verify/); assert.equal(sent.get("premise")!.registered, true) // Native IDs also identify delivered ambient replies, not continuation authority.
 })
 

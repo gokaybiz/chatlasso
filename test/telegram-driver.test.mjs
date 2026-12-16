@@ -616,7 +616,7 @@ test("mid-edit native delivery really completes its Effect, native-ID callback a
     await w.push(123, "follow current", { header: topic(7, current.id) })
     assert.equal((await sent(w, 3)).params.message, "🤖 Valid continuation.")
     assert.deepEqual(questions, ["old request", "current request", "follow current"])
-    assert.deepEqual(contexts, [["current request"]])
+    assert.deepEqual(contexts, [["@Kordon current request"]])
   }, t)
 })
 
