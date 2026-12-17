@@ -42,6 +42,59 @@ test("verified standalone quotes chain through natural chat and scoped contextua
   assert.equal(verifications.length, 2)
 })
 
+test("a quoted clarification of an ordinary answer searches the group archive instead of reusing the draft", { timeout: 8_000 }, async t => {
+  const topic = "The group chose enamel badges for the spring fair."
+  const requests = [message("1", fx.chat("What is this conversation?")),
+    message("2", fx.ask(null, "I mean the discussion in the group—what is it about?"), "native:1")]
+  const replies: string[] = [], searched: number[] = []
+  let citedRemoteSource = false
+  let release!: () => void
+  const firstSent = new Promise<void>(resolve => { release = resolve })
+  let historyCall = 0, followups = 0
+  const provider: SummaryProvider = {
+    summarize: () => Effect.die("unexpected"),
+    answerGeneral: () => Effect.succeed({ status: "answered", answer: "This is a conversation about the bot." }),
+    planFollowUp: () => Effect.sync(() => { followups++; return { kind: "context", answer: "The conversation is about the bot." } }),
+    verifyFollowUp: () => Effect.succeed(true),
+    answer: input => Effect.sync(() => {
+      assert.equal(input.question, requests[1]!.text)
+      const position = input.messages.findIndex(row => row.text === topic)
+      citedRemoteSource ||= position >= 0
+      return position >= 0
+        ? { found: true, language: "en", answer: topic, evidence: [{ message: position + 1, quote: topic }] }
+        : { found: false, language: "en", answer: "", evidence: [] }
+    }),
+    verifyAnswer: check => Effect.succeed(check.evidence.some(row => row.text === topic))
+  }
+  const driver: ChatDriver = {
+    run: emit => Effect.promise(async () => { emit(requests[0]!); await firstSent; emit(requests[1]!) }),
+    history: (anchor, query) => Effect.sync(() => {
+      historyCall++
+      if (anchor.id === requests[0]!.id) return { complete: true, messages: [] }
+      // Each search pass has a bounded ambient read followed by its actual evidence window.
+      if (historyCall % 2 === 0) return { complete: true, messages: [] }
+      searched.push(query.limit)
+      const messages = Array.from({ length: query.limit }, (_, index) => ({
+        ...requests[0]!, id: `archive-${index}`, timestamp: requests[1]!.timestamp - 1_000 - (query.limit - index),
+        text: index === query.limit - 1 && query.limit >= 200 ? topic : `Unrelated filler ${index}`,
+        speaker: index === query.limit - 1 && query.limit >= 200 ? "Mira" : "Filler", historical: true, mentionsSelf: false
+      }))
+      return { complete: false, messages }
+    }),
+    reply: (request, text, nativeId) => Effect.sync(() => {
+      replies.push(text); nativeId?.(`native:${request.id}`)
+      if (request.id === requests[0]!.id) release()
+    })
+  }
+  await Effect.runPromise(fx.run(driver, provider, { maxMessages: 500 }), { signal: t.signal })
+  assert.deepEqual(searched, [100, 200])
+  assert.equal(followups, 0, "the prior ordinary answer cannot redirect an admitted fresh history task")
+  assert.equal(citedRemoteSource, true, "the answer provider received the remote archive hit")
+  assert.equal(replies.length, 2)
+  assert.match(replies[1]!, /enamel badges/)
+  assert.doesNotMatch(replies[1]!, /conversation is about the bot/)
+})
+
 test("switching from a draft to a factual question searches the new window and binds ‘I’ only to actual originals", async () => {
   const fact = "I suggested the garden venue.", decoy = "I suggested the river venue.", q = "Which venue did I suggest?"
   const root = message("1", fx.chat("Plan a picnic")), current = message("2", fx.ask("5", q), "bot-1")

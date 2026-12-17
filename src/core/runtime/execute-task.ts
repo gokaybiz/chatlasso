@@ -175,7 +175,10 @@ const report = Effect.fn("ChatLasso.report")(function*(
   const identity = { botName: persona.botName }
   const snapshot = followup?.kind === "grounded" ? followup.activity : undefined
   let plan: FollowUpPlan | undefined
-  if ((task.kind === "ask" || task.kind === "general") && followup && provider.planFollowUp) {
+  // A standalone answer is only conversational context for a newly admitted history ask; it cannot
+  // veto that task or replace the originals the user requested. Draft revisions are classified as chat.
+  const freshHistoryAsk = autoSearch === true && task.kind === "ask" && followup?.kind === "standalone" && !dialogueOnly
+  if ((task.kind === "ask" || task.kind === "general") && followup && provider.planFollowUp && !freshHistoryAsk) {
     const input = prepareFollowUpInput(followup, message, task.question, maxChars, subject, ambientContext)
     const language = followup.language
     if (input) {
