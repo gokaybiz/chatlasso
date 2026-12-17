@@ -144,10 +144,18 @@ test("semantic continuation hooks are distinct, bounded, and strictly decode the
   assert.deepEqual(await Effect.runPromise(provider.planFollowUp!(input)), { kind: "context", answer: "That earlier note was a correction.", focus: 1 })
   assert.equal(await Effect.runPromise(provider.verifyFollowUp!({ kind: "context", question: "🌀", answer: "That earlier note was a correction.", dialogue: input.dialogue })), true)
   assert.deepEqual(requests.map(r => r.operation), ["planFollowUp", "verifyFollowUp"])
-  const plannerSchema = requests[0]!.schema as { type?: string; required?: readonly string[]; additionalProperties?: boolean }
+  const plannerSchema = requests[0]!.schema as { type?: string; required?: readonly string[]; additionalProperties?: boolean; properties?: { decision?: { anyOf?: readonly { properties?: Record<string, { type?: string; const?: string; enum?: readonly string[] }>; required?: readonly string[] }[] } } }
   assert.equal(plannerSchema.type, "object", "Codex strict mode requires an object root")
   assert.deepEqual(plannerSchema.required, ["decision"])
   assert.equal(plannerSchema.additionalProperties, false)
+  const variants = plannerSchema.properties?.decision?.anyOf
+  assert.ok(variants?.length === 5, "decision schema has one disjoint nested variant per kind")
+  const searchVariant = variants.find(variant => variant.properties?.kind?.const === "search" || variant.properties?.kind?.enum?.includes("search"))
+  assert.ok(searchVariant)
+  assert.deepEqual(new Set(searchVariant.required), new Set(["kind", "answer", "focus", "question", "top", "topics"]))
+  assert.equal(searchVariant.properties?.answer?.type, "null")
+  assert.equal(searchVariant.properties?.question?.type, "string")
+  assert.equal(searchVariant.properties?.top?.type, "null")
   const checkStrictObjects = (value: unknown): void => {
     if (!value || typeof value !== "object") return
     if (Array.isArray(value)) { value.forEach(checkStrictObjects); return }
@@ -162,6 +170,14 @@ test("semantic continuation hooks are distinct, bounded, and strictly decode the
   assert.ok(requests.every(r => !/speakerKey|chatId|threadId|native-id/.test(r.input)))
   const invalid = makeModelProvider(() => Effect.die("default hook unused"), { generateFollowUpText: () => Effect.succeed('{"decision":{"kind":"context","answer":"ok","focus":null,"question":null,"top":null,"topics":null,"unexpected":true}}') })
   await assert.rejects(Effect.runPromise(invalid.planFollowUp!(input)), /valid follow-up plan/)
+  const search = makeModelProvider(() => Effect.die("default hook unused"), { generateFollowUpText: () => Effect.succeed(JSON.stringify({
+    decision: { kind: "search", answer: null, focus: null, question: "Which member took the key?", top: null, topics: null }
+  })) })
+  assert.deepEqual(await Effect.runPromise(search.planFollowUp!(input)), { kind: "search", question: "Which member took the key?" })
+  const swappedSearch = makeModelProvider(() => Effect.die("default hook unused"), { generateFollowUpText: () => Effect.succeed(JSON.stringify({
+    decision: { kind: "search", answer: "Which member took the key?", focus: null, question: null, top: null, topics: null }
+  })) })
+  await assert.rejects(Effect.runPromise(swappedSearch.planFollowUp!(input)), /valid follow-up plan/)
   for (const fields of [{kind:"activity", top:11, topics:true}, {kind:"search", question:"  "}, {kind:"reuse", answer:"do not print this"},
     {kind:"context", focus:0, answer:"guess"}, {kind:"context", answer:"x".repeat(1_001)}]) {
     const bad = makeModelProvider(() => Effect.die("unexpected default hook"), { generateFollowUpText: () => Effect.succeed(JSON.stringify({
