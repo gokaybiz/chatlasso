@@ -131,8 +131,8 @@ test("after a quoted search, the next plain reply uses its new grounded window; 
     verifyAnswer: () => Effect.succeed(true)
   }
   await Effect.runPromise(fx.run(driver,provider,{botName:"Gokai"}), { signal: t.signal })
-  assert.deepEqual(searches.filter(([,limit])=>limit !== 50),[["11",5],["11",5],["13",2],["13",2]])
-  assert.deepEqual(searches.filter(([,limit])=>limit === 50).map(([id])=>id),["10","11","12","13","14","15","16"])
+  assert.deepEqual(searches.filter(([,limit])=>limit !== 100),[["11",5],["11",5],["13",2],["13",2]])
+  assert.deepEqual(searches.filter(([,limit])=>limit === 100).map(([id])=>id),["10","11","12","13","14","15","16"])
   assert.deepEqual(fresh,["@Gokai Draw a boat","@Gokai Create a fresh painting"])
   assert.equal(deliveries.length,7);assert.match(deliveries[6]!,/silver frame/)
 })

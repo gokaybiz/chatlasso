@@ -2,6 +2,8 @@ import { DateTime } from "effect"
 import type { ChatMessage } from "../message.js"
 
 export const MAX_MESSAGES = 20_000
+export const DEFAULT_HISTORY_MESSAGES = 100
+export const MAX_AUTOMATIC_HISTORY_MESSAGES = 500
 const units = ["seconds", "minutes", "hours", "days", "weeks", "months", "years"] as const
 type Unit = typeof units[number]
 type TimeWindow = { readonly kind: "time"; readonly amount: number; readonly unit: Unit }

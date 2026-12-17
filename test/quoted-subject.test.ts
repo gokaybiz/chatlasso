@@ -108,7 +108,7 @@ test("unscoped quoted context reads the source neighborhood before answering and
     } }
   await Effect.runPromise(runBot(driver, provider, { botName: "Gokai" }), { signal: t.signal })
   assert.equal(events.length, 4)
-  assert.equal(events[0], "read:undefined:undefined:50", "ambient context is a separate recent read")
+  assert.equal(events[0], "read:undefined:undefined:100", "ambient context is a separate recent read")
   assert.match(events[1]!, /1599998200000:1600000000000:25$/)
   assert.match(events[2]!, /1600000000000:1600001800000:25$/)
   assert.equal(events[3], "answer")

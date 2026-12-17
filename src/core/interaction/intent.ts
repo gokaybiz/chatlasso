@@ -3,7 +3,7 @@ import { MAX_NOTE_CHARS } from "../ports/memory.js"
 import { MAX_UTTERANCE_CHARS } from "../message.js"
 import { hasLetterOperands } from "./count-text.js"
 import { decideSummaryScope, type SummaryDecision, type SummarySlot } from "../summary/scope.js"
-import { parseCalendarWindow, parseWindow, timeSince, type HistoryWindow } from "../conversation/windows.js"
+import { DEFAULT_HISTORY_MESSAGES, parseCalendarWindow, parseWindow, timeSince, type HistoryWindow } from "../conversation/windows.js"
 
 export const IntentPlanSchema = Schema.Struct({
   kind: Schema.Literals(["chat", "summary", "ask", "remember", "recall", "forget", "countCharacters", "countWords", "countLetter", "readLink", "weather", "help", "clarify", "refuse"]),
@@ -51,7 +51,7 @@ export function resolveIntent(plan: unknown, utterance: string, max: number, anc
   if (decoded.kind === "ask") {
     if (decoded.text !== null) return
     const window: HistoryWindow | undefined = decoded.window === null
-      ? { kind: "count", count: Math.min(50, max) } : parseWindow(decoded.window, max) ?? parseCalendarWindow(decoded.window, anchor)
+      ? { kind: "count", count: Math.min(DEFAULT_HISTORY_MESSAGES, max) } : parseWindow(decoded.window, max) ?? parseCalendarWindow(decoded.window, anchor)
     if (window?.kind === "time") {
       const cutoff = DateTime.make(anchor)
       if (Option.isNone(cutoff) || timeSince(cutoff.value, window) === undefined) return

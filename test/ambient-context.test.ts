@@ -142,7 +142,7 @@ test("admitted ordinary answers receive shared notes, bounded originals and deli
   }
   t.after(() => firstDelivered())
   await Effect.runPromise(runBot(driver, provider, { botName: "Gokai", memory }))
-  assert.deepEqual(historyQueries.map(row => (row as { query: unknown }).query), [{ limit: 50 }, { limit: 50 }])
+  assert.deepEqual(historyQueries.map(row => (row as { query: unknown }).query), [{ limit: 100 }, { limit: 100 }])
   assert.deepEqual(listed, [
     { namespace: "verified-account", chatId: "same-room", threadId: "same-thread" },
     { namespace: "verified-account", chatId: "same-room", threadId: "same-thread" }
@@ -157,6 +157,27 @@ test("admitted ordinary answers receive shared notes, bounded originals and deli
   assert.ok(secondContext.messages.some(row => row.text === "Fenerbahçe" && row.replyToPosition === 1))
   assert.deepEqual(secondContext.notes, [{ text: "Gokai supports Fenerbahçe", savedByLabel: "Mira", sourceLabel: "Ravi" }])
   assert.equal(deliveries.length, 2)
+})
+
+test("ambient projection keeps the newest 100 of 101 authorized rows and enforces the request limit", async () => {
+  const request = turn("latest-ambient", "what happened?", Date.now() + 1_000)
+  const archive = Array.from({ length: 101 }, (_, index) => ({ ...turn(`ambient-${index}`, `ambient record ${index}`, request.timestamp - 200_000 + index * 1_000), text: `r${index}` }))
+  let received: { messages: readonly { text: string }[]; coverage: string } | undefined
+  const provider: SummaryProvider = {
+    summarize: () => Effect.die("unused"), planIntent: () => Effect.succeed({ kind: "chat", window: null, text: null }),
+    answerGeneral: (_question, _language, _subject, context) => Effect.sync(() => {
+      received = context as typeof received
+      return { status: "answered", answer: "A short answer." }
+    })
+  }
+  await Effect.runPromise(runBot({ run: emit => Effect.sync(() => emit(request)), history: (_message, query) => Effect.sync(() => {
+    assert.deepEqual(query, { limit: 100 })
+    return { messages: archive, complete: true }
+  }), reply: () => Effect.void }, provider, { botName: "Gokai", maxTranscriptChars: 20_000 }))
+  assert.equal(received?.messages.length, 100)
+  assert.equal(received?.messages[0]?.text, "r2")
+  assert.equal(received?.messages.at(-1)?.text, request.text)
+  assert.equal(received?.coverage, "partial/unknown")
 })
 
 test("delivered native reply chains stay linked across continuation turns; copied text cannot forge a parent", async () => {

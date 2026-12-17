@@ -45,7 +45,7 @@ async function ask({ hit, near = false, explicit = false, scope, max = 500, cont
       if (calls % 2 === 1) return Effect.succeed({ complete: true, messages: [] })
       taskReads.push(query.limit)
       if (historyMode === "unavailable") return Effect.fail(new Error("offline history unavailable"))
-      const rows = historyMode === "stagnant" ? rowsForChat.slice(-50) : historyMode === "short" ? rowsForChat.slice(-10) : rowsForChat.slice(-query.limit)
+      const rows = historyMode === "stagnant" ? rowsForChat.slice(-100) : historyMode === "short" ? rowsForChat.slice(-10) : rowsForChat.slice(-query.limit)
       return Effect.succeed({ complete: historyMode !== "partial", messages: rows })
     }),
     reply: (request, text, nativeId) => Effect.sync(() => {
@@ -60,33 +60,34 @@ async function ask({ hit, near = false, explicit = false, scope, max = 500, cont
 
 test("unscoped historical asks widen to the verified original and retain the final window for native follow-up", async () => {
   const result = await ask({ hit: true, continuation: true })
-  assert.deepEqual(result.taskReads, [50, 100, 200, 400, 500, 500])
+  assert.deepEqual(result.taskReads, [100, 200, 400, 500, 500])
   assert.equal(result.replies.length, 2)
   assert.match(result.replies[0]!, /blue cabinet/)
 })
 
 test("a recent match stops immediately; explicit scopes and configured caps are never widened", async () => {
-  assert.deepEqual((await ask({ hit: true, near: true })).taskReads, [50])
+  assert.deepEqual((await ask({ hit: true, near: true })).taskReads, [100])
   assert.deepEqual((await ask({ hit: false, explicit: true })).taskReads, [50])
+  assert.deepEqual((await ask({ hit: false, scope: "12" })).taskReads, [12], "a fresh explicit 12-message evidence scope is not widened to the 100-message default")
   assert.deepEqual((await ask({ hit: false, scope: "1 hour" })).taskReads, [501])
   assert.deepEqual((await ask({ hit: false, scope: "2025-01-10" })).taskReads, [501])
-  assert.deepEqual((await ask({ hit: true, near: true, rejectSupport: true })).taskReads, [50])
-  assert.deepEqual((await ask({ hit: false, refused: true })).taskReads, [50])
-  assert.deepEqual((await ask({ hit: false, max: 120 })).taskReads, [50, 100, 120])
+  assert.deepEqual((await ask({ hit: true, near: true, rejectSupport: true })).taskReads, [100])
+  assert.deepEqual((await ask({ hit: false, refused: true })).taskReads, [100])
+  assert.deepEqual((await ask({ hit: false, max: 120 })).taskReads, [100, 120])
 })
 
 test("partial pages can grow to verified evidence, but no-progress, exhaustion, and unavailable history stop safely", async () => {
   const partial = await ask({ hit: true, historyMode: "partial" })
-  assert.deepEqual(partial.taskReads, [50, 100, 200, 400, 500])
+  assert.deepEqual(partial.taskReads, [100, 200, 400, 500])
   assert.match(partial.replies[0]!, /blue cabinet/)
   const stagnant = await ask({ hit: true, historyMode: "stagnant" })
-  assert.deepEqual(stagnant.taskReads, [50, 100])
+  assert.deepEqual(stagnant.taskReads, [100, 200])
   assert.doesNotMatch(stagnant.replies[0]!, /blue cabinet/)
   const exhausted = await ask({ hit: false, historyMode: "short" })
-  assert.deepEqual(exhausted.taskReads, [50])
+  assert.deepEqual(exhausted.taskReads, [100])
   assert.doesNotMatch(exhausted.replies[0]!, /blue cabinet/)
   const unavailable = await ask({ hit: true, historyMode: "unavailable" })
-  assert.deepEqual(unavailable.taskReads, [50])
+  assert.deepEqual(unavailable.taskReads, [100])
   assert.deepEqual(unavailable.replies, [replyText("en").askFailed])
 })
 
@@ -110,7 +111,7 @@ test("an unscoped ambiguous participant clarifies once without answering or expa
     planIntent: () => Effect.succeed({ kind: "ask", window: null, text: null }),
     answer: () => Effect.sync(() => { answers++; return { found: false, language: "en", answer: "", evidence: [] } })
   }, { botName: "Gokai", maxMessages: 2_000 }))
-  assert.deepEqual(reads, [50])
+  assert.deepEqual(reads, [100])
   assert.equal(answers, 0)
   assert.equal(replies.length, 1)
   assert.match(replies[0]!, /Which participant/)
@@ -150,14 +151,14 @@ test("failed history delivers one safe notice and its native reply is conversati
     planFollowUp: () => Effect.sync(() => { followups++; return { kind: "reuse" as const } }),
     answerGeneral: () => Effect.sync(() => { general++; return { status: "answered" as const, answer: "The history read failed; no historical answer was established." } })
   }, { botName: "Gokai", maxMessages: 2_000 }))
-  assert.deepEqual(reads, [{ id: user.id, limit: 50 }, { id: user.id, limit: 50 }, { id: "notice-followup", limit: 50 }])
+  assert.deepEqual(reads, [{ id: user.id, limit: 100 }, { id: user.id, limit: 100 }, { id: "notice-followup", limit: 100 }])
   assert.deepEqual(replies, [replyText("en").askFailed, "The history read failed; no historical answer was established."])
   assert.deepEqual({ answers, followups, general }, { answers: 0, followups: 0, general: 1 })
 })
 
 test("a no-match search stops at the independent automatic 500-message cap", async () => {
   const result = await ask({ hit: false, max: 2_000 })
-  assert.deepEqual(result.taskReads, [50, 100, 200, 400, 500])
+  assert.deepEqual(result.taskReads, [100, 200, 400, 500])
   assert.equal(result.replies.length, 1)
   assert.match(result.replies[0]!, /500/, "the final response identifies the inspected-window cap")
   assert.deepEqual((await ask({ hit: false, max: 2_000, scope: "700" })).taskReads, [700], "the automatic cap does not reduce supported explicit counts")
@@ -182,11 +183,11 @@ test("a request revision interrupts an in-flight expansion and only the replacem
       await searchStarted
       emit({ ...user, text: "@Gokai replacement", revision: { sequence: 1, editedAt: now + 1 } })
     }),
-    history: (_anchor, query) => {
+    history: (_anchor, _query) => {
       historyCall++
-      if (query.limit === 100) return Effect.andThen(Effect.sync(searching), Effect.never).pipe(
+      if (historyCall === 2) return Effect.andThen(Effect.sync(searching), Effect.never).pipe(
         Effect.onInterrupt(() => Effect.sync(() => { interrupted++ })))
-      if (historyCall === 2) return Effect.succeed({ complete: true, messages: archive.slice(-50) })
+      return Effect.succeed({ complete: true, messages: archive.slice(-100) })
       return Effect.succeed({ complete: true, messages: [] })
     },
     reply: (request, text) => Effect.sync(() => results.push({ id: request.id,
@@ -194,7 +195,7 @@ test("a request revision interrupts an in-flight expansion and only the replacem
     editReply: () => Effect.die("no original result should need editing")
   }
   await Effect.runPromise(runBot(driver, provider, { botName: "Gokai" }))
-  assert.equal(historyCall >= 4, true)
+  assert.equal(historyCall >= 3, true)
   assert.equal(interrupted, 1)
   assert.deepEqual(results, [{ id: user.id, revision: 1, text: "Replacement only." }])
 })

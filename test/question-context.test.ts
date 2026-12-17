@@ -48,6 +48,37 @@ test("a late third-party account reaches the answer even if selection only finds
   }
 })
 
+test("the grounded model packet attributes first-person facts to the linked speaker, not the reply author or requester", async () => {
+  const received = "They called me yesterday", reply = "Did you answer?"
+  const seen: string[] = []
+  const generated = makeModelProvider(request => Effect.sync(() => {
+    seen.push(request.operation)
+    const input = JSON.parse(request.input) as { messages?: (TranscriptRecord & { index: number })[]; evidence?: (TranscriptRecord & { quote: string })[] }
+    if (request.operation === "answer") {
+      const messages = input.messages!
+      assert.deepEqual(messages.map(row => [row.index, row.speaker, row.senderHash, row.text, row.replyToPosition]), [
+        [1, "Sam", "aaaaaaaa", received, undefined], [2, "Sam", "bbbbbbbb", reply, 1]
+      ])
+      assert.match(request.instructions, /first-person words/)
+      return JSON.stringify({ found: true, refused: false, language: "en", answer: "Sam received the call.", evidence: [{ message: 1, quote: received }] })
+    }
+    assert.equal(request.operation, "verifyAnswer")
+    assert.equal(input.evidence?.length, 1)
+    assert.deepEqual([input.evidence![0]!.speaker, input.evidence![0]!.senderHash, input.evidence![0]!.text, input.evidence![0]!.quote], ["Sam", "aaaaaaaa", received, received])
+    return JSON.stringify({ supported: true })
+  }))
+  const answer = await Effect.runPromise(answerQuestion({
+    select: input => Effect.succeed({ refused: false, messages: input.messages.map((_, i) => i + 1) }),
+    answer: input => generated.answer!(input),
+    verify: input => generated.verifyAnswer!(input)
+  }, { question: "Who received the call?", requesterSenderHash: "cccccccc", messages: [
+    { time: "t1", speaker: "Sam", senderHash: "aaaaaaaa", sourcePosition: 1, text: received },
+    { time: "t2", speaker: "Sam", senderHash: "bbbbbbbb", sourcePosition: 2, replyToPosition: 1, text: reply }
+  ] }, { kind: "count", max: 2 }, 12_000, "en"))
+  assert.equal(answer.text, `Sam received the call.\n“${received}” (Sam)`)
+  assert.deepEqual(seen, ["answer", "verifyAnswer"])
+})
+
 test("reply metadata cannot pull excluded originals into a count window", async () => {
   const excluded = [row(0, "outside the count"), row(1, "another chat", { chatId: "other" }), row(2, "another thread", { threadId: "other" }),
     row(3, "a DM", { isDirect: true }), row(4, "bot response", { fromSelf: true }), row(5, "/help")]

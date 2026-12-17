@@ -9,12 +9,12 @@ import { scopeHistory } from "../conversation/history.js"
 import { botReply, MAX_ANSWER_CHARS, type BotReply } from "../conversation/reply.js"
 import type { AskOrigin, AskReplies, QuotedContext, OwnedReplyContext } from "../conversation/ask-replies.js"
 import { appendStandaloneTurn, appendTurn, prepareFollowUpInput, prepareQuestion, sourceRefs, type SourceRef } from "../conversation/dialogue.js"
-import { largerWindow, timeSince, type HistoryWindow, type QuotedNeighborhood } from "../conversation/windows.js"
+import { MAX_AUTOMATIC_HISTORY_MESSAGES, largerWindow, timeSince, type HistoryWindow, type QuotedNeighborhood } from "../conversation/windows.js"
 import { activityIntent, activityResult } from "../evidence/activity.js"
 import type { ActivitySnapshot } from "../evidence/activity-reference.js"
 import { canonicalHash, senderHashOf, redactSenderHashes } from "../evidence/sender-privacy.js"
 import { omitInventedOrdinals } from "../evidence/source-markers.js"
-import { answerQuestion, decodeFollowUpPlan, GeneralAnswerSchema, type AmbientContext, type AnswerInput, type FollowUpPlan, type FollowUpVerification } from "../evidence/questions.js"
+import { answerQuestion, decodeFollowUpPlan, GeneralAnswerSchema, MAX_AMBIENT_MESSAGES, type AmbientContext, type AnswerInput, type FollowUpPlan, type FollowUpVerification } from "../evidence/questions.js"
 import type { WindowScope } from "../evidence/window-reasoning.js"
 import { questionLanguage, selectLanguage } from "../i18n/language.js"
 import { mentionText, replyText } from "../i18n/catalog.js"
@@ -83,7 +83,7 @@ const report = Effect.fn("ChatLasso.report")(function*(
     ? !!provider.answerGeneral || followup?.kind === "standalone" && !!provider.planFollowUp
     : task.kind === "ask" && (dialogueOnly ? !!followup && !!provider.planFollowUp : !!provider.answer || !!provider.windowReasoner)
   if (needsAmbient) {
-    const query = { limit: 50 }
+    const query = { limit: MAX_AMBIENT_MESSAGES }
     traceHistory("accepted", undefined, undefined, "ambient", query.limit)
     const page = yield* driver.history(message, query).pipe(Effect.catchCause(cause => {
       if (Cause.hasInterrupts(cause)) return Effect.interrupt
@@ -130,31 +130,34 @@ const report = Effect.fn("ChatLasso.report")(function*(
     const chronological = (a: (typeof humans)[number] | (typeof bots)[number], b: (typeof humans)[number] | (typeof bots)[number]) =>
       a.id === message.id ? (b.id === message.id ? 0 : 1) : b.id === message.id ? -1 : a.timestamp - b.timestamp
     const allRecent = [...humans, ...bots].sort(chronological)
-    let boundedRecent = allRecent.slice(-50)
+    let boundedRecent = allRecent.slice(-MAX_AMBIENT_MESSAGES)
     if (causalParent) {
       const causalIds = new Set([causalParent.id, causalParent.initiator.id])
       const present = new Set(boundedRecent.map(row => row.id))
       boundedRecent = [...boundedRecent, ...allRecent.filter(row => causalIds.has(row.id) && !present.has(row.id))]
         .sort(chronological)
-      while (boundedRecent.length > 50) {
+      while (boundedRecent.length > MAX_AMBIENT_MESSAGES) {
         const index = boundedRecent.findIndex(row => !causalIds.has(row.id))
         if (index < 0) break
         boundedRecent.splice(index, 1)
       }
     }
     let boundedNotes = notes
-    let trimmed = allRecent.length > 50
+    let trimmed = allRecent.length > MAX_AMBIENT_MESSAGES
     const budget = Math.min(8_000, Math.max(256, Math.floor(maxChars / 3)))
-    const serialized = () => JSON.stringify({ messages: boundedRecent.map(({ id: _id, replyToId: _parent, ...row }) => row), notes: boundedNotes })
+    const projectRecent = (rows: typeof boundedRecent) => {
+      const unique = [...new Map(rows.map(row => [row.id, row])).values()]
+      const positions = new Map(unique.map((row, i) => [row.id, i + 1]))
+      return unique.map(row => ({ speaker: row.speaker, role: row.role, text: row.text,
+        ...(row.replyToId && positions.has(row.replyToId) && { replyToPosition: positions.get(row.replyToId) }) }))
+    }
+    const serialized = () => JSON.stringify({ messages: projectRecent(boundedRecent), notes: boundedNotes })
     while (serialized().length > budget && (boundedRecent.length || boundedNotes.length)) {
       if (boundedRecent.length) boundedRecent = boundedRecent.slice(1)
       else boundedNotes = boundedNotes.slice(1)
       trimmed = true
     }
-    const uniqueRecent = [...new Map(boundedRecent.map(row => [row.id, row])).values()]
-    const positions = new Map(uniqueRecent.map((row, i) => [row.id, i + 1]))
-    const projected = uniqueRecent.map(row => ({ speaker: row.speaker, role: row.role, text: row.text,
-      ...(row.replyToId && positions.has(row.replyToId) && { replyToPosition: positions.get(row.replyToId) }) }))
+    const projected = projectRecent(boundedRecent)
     const coverage = trimmed ? "partial/unknown" : page && scoped?.complete ? "complete" : page ? "partial/unknown" : "unavailable"
     ambientContext = { messages: projected, coverage, notes: boundedNotes }
   }
@@ -289,9 +292,9 @@ const report = Effect.fn("ChatLasso.report")(function*(
       review: provider.reviewAnswer ? check => provider.reviewAnswer!(check, context) : undefined,
       select: provider.selectEvidence ? input => provider.selectEvidence!(input, context) : undefined
     }, input, { kind: task.window.kind === "dates" ? "time" : task.window.kind,
-      max: autoSearch && task.window.kind === "count" ? Math.min(500, max) : max,
+      max: autoSearch && task.window.kind === "count" ? Math.min(MAX_AUTOMATIC_HISTORY_MESSAGES, max) : max,
       next: neighborhood || timeTruncated || task.window.kind === "dates" ? undefined : autoSearch && task.window.kind === "count"
-        ? (task.window.count < Math.min(500, max) ? String(Math.min(task.window.count * 2, 500, max)) : undefined)
+        ? (task.window.count < Math.min(MAX_AUTOMATIC_HISTORY_MESSAGES, max) ? String(Math.min(task.window.count * 2, MAX_AUTOMATIC_HISTORY_MESSAGES, max)) : undefined)
         : largerWindow(task.window, max, anchor.value) }, maxChars, language, prior).pipe(
       Effect.map(reply => ({ ...reply, language, sources: sourceRefs(reply.sourcePositions ?? [], eligible),
         ...(reply.retryableMissing && { retryableMissing: true as const }), inspected: eligible.length,
@@ -347,7 +350,7 @@ export function makeTaskRunner(context: TaskContext, replies: AskReplies, defaul
       while (true) {
         const reply = yield* report(context, currentJob, branch, fallback, privateTags)
         if (!job.autoSearch || !reply.retryableMissing || reply.exhausted || currentJob.task.kind !== "ask" || currentJob.task.window.kind !== "count") return reply
-        const cap = Math.min(500, context.max)
+        const cap = Math.min(MAX_AUTOMATIC_HISTORY_MESSAGES, context.max)
         const nextCount = Math.min(currentJob.task.window.count * 2, cap)
         if (nextCount <= currentJob.task.window.count || previousInspected !== undefined && reply.inspected !== undefined && reply.inspected <= previousInspected) return reply
         previousInspected = reply.inspected

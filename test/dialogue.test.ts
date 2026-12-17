@@ -3,6 +3,7 @@ import { test } from "node:test"
 import assert from "node:assert/strict"
 import { Effect } from "effect"
 import { type ChatDriver, type ChatMessage, type DialogueContext, type SummaryProvider } from "../src/core/bot.js"
+import { appendStandaloneTurn } from "../src/core/conversation/dialogue.js"
 import { makeChatDriver } from "../src/core/driver.js"
 import { makeModelProvider } from "../src/core/model.js"
 import type { TranscriptRecord } from "../src/core/evidence/questions.js"
@@ -18,6 +19,14 @@ const follow = (id: string, text: string, key: string | null, parent: string) =>
 const photo = "key:photographer", actor = "key:actor"
 const noSummary = () => Effect.die("unexpected summary")
 
+test("a branch retains the newest ten exchanges and drops the eleventh", () => {
+  const turns = Array.from({ length: 11 }, (_, i) => ({ utterance: `question ${i + 1}`, author: "user", reply: `answer ${i + 1}`, sources: [] }))
+  const retained = appendStandaloneTurn(turns, "question 12", "answer 12")
+  assert.equal(retained.length, 10)
+  assert.equal(retained[0]!.utterance, "question 3")
+  assert.equal(retained.at(-1)!.utterance, "question 12")
+})
+
 /** A finite native-driver exchange: only an actual send can create the next incoming quote. */
 async function play(root: ChatMessage, turns: readonly ChatMessage[], rows: (read: number) => ChatMessage[], provider: SummaryProvider, budget = 60_000) {
   // These scripted native continuations use their inherited branch; new explicit scopes are tested separately.
@@ -31,8 +40,8 @@ async function play(root: ChatMessage, turns: readonly ChatMessage[], rows: (rea
     history: { kind: "platform", read: (native, _request, query) => Effect.sync(() => {
       // Ambient context is a separate current-message read; keep fixture evidence pages
       // indexed only by the explicit root-scoped search so arrival order cannot swap them.
-      if (query.limit === 50 && query.since === undefined && query.until === undefined) {
-        return { complete: true, messages: rows(Math.max(evidenceReads, 1)).slice(-50) }
+      if (query.limit === 100 && query.since === undefined && query.until === undefined) {
+        return { complete: true, messages: rows(Math.max(evidenceReads, 1)).slice(-100) }
       }
       assert.equal(native, root); anchors.push(native.id)
       evidenceReads++
@@ -322,9 +331,11 @@ test("a bounded branch retains the latest question even when it consumes the who
   const turns = Array.from({ length: 6 }, (_, i) => follow(String(i), i === 5 ? latest : `Round ${i} ` + "detail ".repeat(90), actor, i ? String(i - 1) : "root"))
   let checked = false
   const { sent } = await play(root, turns, () => [source], { summarize: noSummary, answer: input => Effect.sync(() => {
-    if (input.dialogue?.latestUtterance === latest) {
-      assert.equal(input.question, latest); assert.equal(input.dialogue.turns.length, 4)
-      assert.ok(input.dialogue.turns[0]!.utterance.startsWith("Round 1")); assert.doesNotMatch(JSON.stringify(input), /Round 0/)
+    if (input.question === latest) {
+      assert.equal(input.dialogue!.turns.length, 6)
+      assert.ok(input.dialogue!.turns[0]!.utterance.includes("Why did we choose this room?"))
+      assert.ok(input.dialogue!.turns[1]!.utterance.startsWith("Round 0"))
+      assert.match(JSON.stringify(input), /Round 4/)
       checked = true
     }
     return { found:true, language:"en", answer:source.text, evidence:[{message:1,quote:source.text}] }

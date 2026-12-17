@@ -15,7 +15,7 @@ test("intent plans are closed, bounded semantic proposals reduced to determinist
   assert.equal(resolveIntent(plan("summary", "3", "junk"), "summarize the chat", 20_000), undefined)
   assert.equal(resolveIntent(plan("summary", null, "x".repeat(2001)), "summarize the chat", 20_000), undefined)
   assert.equal(resolveIntent({ ...plan("summary", null, "son 80 mesaj"), injected: true }, "summarize the chat", 20_000), undefined)
-  assert.deepEqual(resolveIntent(plan("ask", null), "what happened?", 200), { kind: "ask", window: { kind: "count", count: 50 }, explicitWindow: false })
+  assert.deepEqual(resolveIntent(plan("ask", null), "what happened?", 200), { kind: "ask", window: { kind: "count", count: 100 }, explicitWindow: false })
   assert.deepEqual(resolveIntent(plan("ask", "50"), "the last 50", 200), { kind: "ask", window: { kind: "count", count: 50 }, explicitWindow: true })
   assert.deepEqual(resolveIntent(plan("ask", "12"), "12", 100), { kind: "ask", window: { kind: "count", count: 12 }, explicitWindow: true })
   assert.deepEqual(resolveIntent(plan("remember", null, "launch is Friday"), "Remember: launch is Friday", 100), { kind: "remember", text: "launch is Friday" })

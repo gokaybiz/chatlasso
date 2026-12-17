@@ -44,7 +44,7 @@ test("four-day discussion search: silence, a mention without a view, and an attr
     }) })
     let sent = "", deliveries = 0
     await Effect.runPromise(runBot({ run:emit => Effect.sync(() => emit(root)), history:(anchor,query) => Effect.sync(() => {
-      assert.equal(anchor,root); assert.equal(query.since,query.limit === 50 ? undefined : since)
+      assert.equal(anchor,root); assert.equal(query.since,query.limit === 100 ? undefined : since)
       return { complete:false, messages:[...originals, root, {...rows[0]!, id:"early", timestamp:since-1, text:mention},
         {...rows[0]!, id:"other", threadId:"elsewhere", text:opinion}] }
     }), reply:(request,text,register) => Effect.sync(() => {

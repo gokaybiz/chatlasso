@@ -499,7 +499,7 @@ test("Turkish no-history fallback keeps the exact two-day question and does not 
     { complete: false, messages: [] }, { defaultLanguage: "tr-TR" }, {
       summarize: () => Effect.die("unexpected summary"), answer: () => Effect.die("unexpected empty-window call")
     })
-  assert.equal(queries.filter(query => query.limit !== 50).length, 1)
+  assert.equal(queries.filter(query => query.limit !== 100).length, 1)
   assert.ok(replies[0]!.text.includes(question)); assert.match(replies[0]!.text, /İncelediğim 0 mesajda[\s\S]*Daha geniş bir zaman aralığıyla tekrar deneyin: 4 days$/)
   assert.doesNotMatch(replies[0]!.text, /\/ask/); assert.match(replies[1]!.text, /Bu grupta @Gokai diye seslen/)
 })

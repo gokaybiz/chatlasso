@@ -269,7 +269,7 @@ test("native WhatsApp group quote keeps the archived subject separate from one a
   }] })
   await sendMarker.promise
   await delivered.promise
-  assert.deepEqual(queries.map(query => [query.request.id, query.options.limit]), [["request", 50], ["request", 1]])
+  assert.deepEqual(queries.map(query => [query.request.id, query.options.limit]), [["request", 100], ["request", 1]])
   assert.equal(inputs[1].subject.text, "What is the result?")
   assert.deepEqual(inputs[2].messages.map(message => message.text), ["The answer is 42."])
   assert.ok(!JSON.stringify(inputs).includes("source"))

@@ -18,7 +18,7 @@ test("a delivered uncertainty reply can address a fresh unaddressed historical c
   const done = new Promise<void>(resolve => { finish = resolve })
   const driver: ChatDriver = {
     run: push => Effect.promise(async () => { emit = push; push(root); await done }),
-    history: (anchor, query) => Effect.sync(() => { history.push(anchor.id); assert.equal(query.limit, 50); return { messages: originals, complete: true } }),
+    history: (anchor, query) => Effect.sync(() => { history.push(anchor.id); assert.equal(query.limit, 100); return { messages: originals, complete: true } }),
     reply: (request, text, id) => Effect.sync(() => {
       replies.push({ source: request.id, text }); id?.("out:" + request.id)
       setImmediate(() => request === root ? emit(quote) : finish())

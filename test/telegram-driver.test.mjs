@@ -110,7 +110,7 @@ async function sent(w, n) {
 test("real SDK dispatch → admission → host-only scope → anchored account history → native topic reply", { timeout: 8000 }, async () => {
   const w = wire(), plans = [], reads = [], ambientReads = [], transcripts = []
   let frozenRoot
-  const driver = { ...w.driver, history: (root, q) => { if(q.limit !== 50) frozenRoot ??= root; return w.driver.history(root, q).pipe(Effect.tap(page => Effect.sync(() => (q.limit === 50 ? ambientReads : reads).push({ root: root.id, page })))) } }
+  const driver = { ...w.driver, history: (root, q) => { if(q.limit !== 100) frozenRoot ??= root; return w.driver.history(root, q).pipe(Effect.tap(page => Effect.sync(() => (q.limit === 100 ? ambientReads : reads).push({ root: root.id, page })))) } }
   const provider = { planIntent: utterance => { plans.push(utterance); return Effect.succeed({ kind: utterance === "recap" ? "summary" : "chat", window: null, text: null }) },
     answerGeneral: () => Effect.succeed({ status: "answered", answer: "Twenty." }),
     summarize: input => { transcripts.push(JSON.parse(input)); return Effect.succeed({ events: ["The room agreed to rehearse."], discussions: [], participants: [] }) } }
@@ -300,7 +300,7 @@ test("a private Telegram scope reply needs the delivered parent in the same DM a
   const w = wire(), peers = [711, 712], chats = peers.map(id => ({ kind: "direct", id: `user:${id}` }))
   const selected = w.driver.withSelection({ account: "telegram:user:801", chats }), reads = [], inputs = []
   const driver = { ...selected, history: (root, q) => selected.history(root, q).pipe(Effect.tap(page => Effect.sync(() => {
-    if(q.limit !== 50) reads.push({ root: root.id, ids: page.messages.map(m => m.id), complete: page.complete })
+    if(q.limit !== 100) reads.push({ root: root.id, ids: page.messages.map(m => m.id), complete: page.complete })
   }))) }
   const provider = { planIntent: text => Effect.succeed({ kind: text.startsWith("recap") ? "summary" : "chat", window: text === "recap last 20" ? "20" : null, text: null }),
     answerGeneral: () => Effect.succeed({status:"answered",answer:"Acknowledged."}),

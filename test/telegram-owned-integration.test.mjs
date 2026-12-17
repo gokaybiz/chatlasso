@@ -177,7 +177,7 @@ test("actual Teleproto contextual quote uses the one-row native history and keep
   await f.push(51, "The answer is 42.", { parent: 50 })
   await f.push(52, "Gokai what did they answer?", { parent: 50 })
   await delivered.promise
-  assert.deepEqual(queries.map(query => [query.request.id, query.options.limit]), [["52", 50], ["52", 1]])
+  assert.deepEqual(queries.map(query => [query.request.id, query.options.limit]), [["52", 100], ["52", 1]])
   assert.equal(models[0].subject.text, "What is the result?")
   assert.deepEqual(models[0].messages.map(message => message.text), ["The answer is 42."])
   assert.equal(seen.some(message => message.id === "50" && message.text.includes("What is the result?")), true)

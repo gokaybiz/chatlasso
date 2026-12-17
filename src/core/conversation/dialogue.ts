@@ -8,7 +8,7 @@ import { withReplyLinks } from "../evidence/question-context.js"
 import type { AmbientContext, AnswerInput, DialogueContext, DialogueTurn, FollowUpInput, FollowUpPlan, PriorEvidence, TranscriptRecord } from "../evidence/questions.js"
 import type { QuotedSubject } from "../interaction/quoted-task.js"
 
-const MAX_TURNS = 4, UTTERANCE_CHARS = 800, REPLY_CHARS = 1800
+const MAX_TURNS = 10, UTTERANCE_CHARS = 800, REPLY_CHARS = 1800
 const clip = (s: string, n: number) => s.length <= n ? s : s.slice(0, Math.floor((n - 1) / 2)) + "…" + s.slice(-Math.ceil((n - 1) / 2))
 const label = (m: ChatMessage) => clip((m.speakerName === undefined ? m.speaker : m.speakerName ?? "").replace(/[\p{C}\s]+/gu, " ").trim(), 80) || "👤"
 const senderKey = (m: ChatMessage) => m.speakerKey && m.speakerKey.length <= 256 ? m.speakerKey : undefined

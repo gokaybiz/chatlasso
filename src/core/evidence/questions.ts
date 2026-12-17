@@ -65,6 +65,7 @@ const FollowUpPlanSchema = Schema.Union([
 export type FollowUpPlan = typeof FollowUpPlanSchema.Type
 export const decodeFollowUpPlan = Schema.decodeUnknownEffect(FollowUpPlanSchema, { onExcessProperty: "error" })
 export interface FollowUpVerification { readonly kind: "context" | "clarify"; readonly question: string; readonly answer: string; readonly dialogue: DialogueContext; readonly ambientContext?: AmbientContext; readonly subject?: QuotedSubject; readonly focus?: number }
+export const MAX_AMBIENT_MESSAGES = 100
 export interface AmbientMessage {
   readonly speaker: string
   readonly role: "human" | "assistant"

@@ -52,7 +52,7 @@ test("fresh DIST contextual quote reads both source bounds before grounding", as
   await Effect.runPromise(runBot(driver, provider, { botName: "Gokai" }))
   assert.deepEqual(phases, ["authorize", "resolve"])
   assert.deepEqual(queries.map(({ since, until, limit }) => [since, until, limit]), [
-    [undefined, undefined, 50],
+    [undefined, undefined, 100],
     [quote.timestamp - 30 * 60_000, quote.timestamp, 25], [quote.timestamp, quote.timestamp + 30 * 60_000, 25]
   ])
   assert.match(replies[0], /Mira was answering/)
