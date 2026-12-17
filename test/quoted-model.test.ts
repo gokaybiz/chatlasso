@@ -1,3 +1,4 @@
+import { intentClockContext } from "../src/core/conversation/windows.js"
 import assert from "node:assert/strict"
 import test from "node:test"
 import { Effect } from "effect"
@@ -55,7 +56,7 @@ test("existing intent transports retain ordinary addressed replies without impli
     quotedOriginal: () => Effect.die("unexpected quote lookup"), reply: (_request, text) => Effect.sync(() => { replies.push(text) })
   }, provider, { botName: "Gokai" }), { signal: t.signal })
   assert.deepEqual(replies, ["Legacy hello."])
-  assert.deepEqual(inputs, [{ utterance: "hello" }])
+  assert.deepEqual(inputs, [{ utterance: "hello", clock: intentClockContext(message.timestamp) }])
   assert.equal(provider.planQuotedTask, undefined)
 })
 

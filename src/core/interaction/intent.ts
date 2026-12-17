@@ -3,7 +3,7 @@ import { MAX_NOTE_CHARS } from "../ports/memory.js"
 import { MAX_UTTERANCE_CHARS } from "../message.js"
 import { hasLetterOperands } from "./count-text.js"
 import { decideSummaryScope, type SummaryDecision, type SummarySlot } from "../summary/scope.js"
-import { DEFAULT_HISTORY_MESSAGES, parseCalendarWindow, parseWindow, timeSince, type HistoryWindow } from "../conversation/windows.js"
+import { DEFAULT_HISTORY_MESSAGES, parseCalendarWindow, parseLocalInterval, parseWindow, timeSince, type HistoryWindow, type IntentClockContext } from "../conversation/windows.js"
 
 export const IntentPlanSchema = Schema.Struct({
   kind: Schema.Literals(["chat", "summary", "ask", "remember", "recall", "forget", "countCharacters", "countWords", "countLetter", "readLink", "weather", "help", "clarify", "refuse"]),
@@ -18,10 +18,11 @@ export interface IntentParentContext {
   readonly question: string
   readonly response: string
 }
-export const intentInput = (utterance: string, missing?: SummarySlot["missing"], parent?: IntentParentContext) => ({
+export const intentInput = (utterance: string, missing?: SummarySlot["missing"], parent?: IntentParentContext, clock?: IntentClockContext) => ({
   utterance,
   ...(missing !== undefined && { missingSummaryArgument: missing }),
-  ...(parent && { parentContext: parent })
+  ...(parent && { parentContext: parent }),
+  ...(clock && { clock })
 })
 
 export interface AskIntent {
@@ -40,7 +41,7 @@ export type ResolvedIntent =
   | { readonly kind: "weather" }
 
 /** Validate an untrusted semantic proposal and reduce it to a closed host-side action. */
-export function resolveIntent(plan: unknown, utterance: string, max: number, anchor: number, pending?: SummarySlot): ResolvedIntent | undefined {
+export function resolveIntent(plan: unknown, utterance: string, max: number, anchor: number, pending?: SummarySlot, clock?: IntentClockContext): ResolvedIntent | undefined {
   if (typeof utterance !== "string" || !utterance.trim() || utterance.length > MAX_UTTERANCE_CHARS || !Number.isSafeInteger(max) || max < 1) return
   const proposal = decodePlan(plan)
   if (Option.isNone(proposal)) return
@@ -53,13 +54,13 @@ export function resolveIntent(plan: unknown, utterance: string, max: number, anc
   if (decoded.kind === "summary") {
     // Unused bounded text on an unscoped proposal cannot supply or authorize a summary window.
     if (decoded.window === null) return decideSummaryScope(null, max, anchor, pending)
-    return decoded.text === null ? decideSummaryScope(decoded.window, max, anchor, pending) : undefined
+    return decoded.text === null ? decideSummaryScope(decoded.window, max, anchor, pending, clock) : undefined
   }
   if (pending) return // an argument reply can never switch operations
   if (decoded.kind === "ask") {
     if (decoded.text !== null) return
     const window: HistoryWindow | undefined = decoded.window === null
-      ? { kind: "count", count: Math.min(DEFAULT_HISTORY_MESSAGES, max) } : parseWindow(decoded.window, max) ?? parseCalendarWindow(decoded.window, anchor)
+      ? { kind: "count", count: Math.min(DEFAULT_HISTORY_MESSAGES, max) } : parseWindow(decoded.window, max) ?? parseCalendarWindow(decoded.window, anchor) ?? (clock ? parseLocalInterval(decoded.window, anchor, clock.timeZone) : undefined)
     if (window?.kind === "time") {
       const cutoff = DateTime.make(anchor)
       if (Option.isNone(cutoff) || timeSince(cutoff.value, window) === undefined) return

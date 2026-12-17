@@ -14,9 +14,15 @@ test("a whole public name prefix or @handle outside quoted text addresses the as
   assert.equal(addressedText("Gokai", "Gokai\nselam"), "selam")
   assert.equal(addressedText("Gokai", "Gokai"), "")
   assert.equal(addressedText("Gokai", "Where are we meeting, @Gokai?"), "Where are we meeting?")
+  assert.equal(addressedText("Gokai", "Selam @Gokai, nasılsın?"), "Selam, nasılsın?")
+  assert.equal(addressedText("Gokai", "Hello Gokai."), "Hello.")
+  assert.equal(addressedText("Gokai", "Please help, Gokai, with this."), "Please help with this.")
+  assert.equal(addressedText("Gokai", "How are you, Gokai?"), "How are you?")
+  assert.equal(addressedText("Gokai", "First line\nGokai: summarize this"), "First line\nsummarize this")
   assert.equal(addressedText("Gokai", "@Gokai"), "")
-  for (const text of ["How are you, Gokai?", "I talked to Gokai yesterday", "Tomorrow, Gokai is playing.",
+  for (const text of [
     "Gokaix selam", "Gokai_suffix selam", "Gokai@example.com", "gokai.example selam", "https://gokai.example",
+    "https://a.test/?x=Gokai",
     "She wrote: “Gokai selam”", "They said 'Gokai selam'", "Example:\n> Gokai selam", "Try typing `Gokai ping`",
     "She wrote: “go ask @Gokai tomorrow”", "They said 'Please ask @Gokai'", "Example:\n> @Gokai tell me a joke",
     "Try typing `@Gokai ping`", "@Gokai2", "me@Gokai.com", "https://example.test/@Gokai", "https://example.test/?q=@Gokai", "@other hi"])

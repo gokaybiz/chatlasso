@@ -41,5 +41,6 @@ test("routing depends on normalized data, not the native event format", () => {
     messageTimestamp: 1, message: { extendedTextMessage: { text: "@1111 Gokai selam", contextInfo: { mentionedJid: ["1111@s.whatsapp.net"] } } }
   })
   assert.ok(prefixedNative)
-  assert.equal(routeMessage(prefixedNative, "Gokai"), undefined, "cleaned native text cannot invent a bare public-name prefix")
+  assert.deepEqual(routeMessage(prefixedNative, "Gokai"), { kind: "addressed", utterance: "selam", target: undefined },
+    "the literal standalone public name in the original text may address the bot")
 })

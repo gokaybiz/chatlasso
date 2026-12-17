@@ -1,3 +1,4 @@
+import { intentClockContext } from "../src/core/conversation/windows.js"
 import { test } from "node:test"
 import assert from "node:assert/strict"
 import { Effect } from "effect"
@@ -91,7 +92,7 @@ test("implicit history follow-up gets only confirmed parent context while preser
     })
   }, provider, { botName: "Gokai", maxMessages: 1_000 }))
   const plannerPacket = JSON.parse(intentInputs[1]!) as { utterance: string; parentContext: { question: string; response: string } }
-  assert.deepEqual(plannerPacket, { utterance: "check last 1000 and answer", parentContext: {
+  assert.deepEqual(plannerPacket, { utterance: "check last 1000 and answer", clock: intentClockContext(second.timestamp), parentContext: {
     question: "@Gokai Who has the key?", response: replyText("en").generalUnknown
   } })
   assert.equal(answerInputs.length, 1)

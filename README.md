@@ -75,11 +75,11 @@ Setup, selection and listen-only mode do not require a model or public handle. S
 
 ## Talking to the assistant
 
-In a group, start a request with the configured whole bot name (for example, `Gokai selam`) or its visible `@handle` (for example, `@Gokai selam`). The bare name is case-insensitive and must be the first word; mentioning it in passing does not summon the bot. In an authorized incoming DM, a new turn needs no mention.
+In a group, a standalone configured bot name (for example, `Gokai`) anywhere in a message, or its visible `@handle` (for example, `@Gokai`), addresses the bot. Matching is case-insensitive; quoted examples, code, URLs, email addresses, longer words and other handles do not summon it. In an authorized incoming DM, a new turn needs no mention.
 
 | Example | Behavior |
 | --- | --- |
-| `Gokai summarize the chat` | Bare configured-name prefix; asks which messages before reading history. |
+| `Please summarize this, Gokai` | Standalone configured name anywhere in the message; asks which messages before reading history. |
 | `@Gokai summarize the chat` | Explicit-handle form; asks which messages before reading history. Reply to the scope prompt with a count or duration. |
 | `@Gokai catch me up on the last week` | Summarizes eligible originals from the same conversation and thread. |
 | `@Gokai what did we decide in the last 80 messages?` | Answers from up to 80 eligible originals. |
@@ -127,7 +127,7 @@ WhatsApp and Telegram support authenticated edits of recently observed requests 
 
 A native ping of the linked number is not the public handle. Unselected peers, slash commands, replayed events and bot echoes cannot start requests. Native replies carry `🤖 `; the marker alone proves nothing about their origin.
 
-Summaries need a count, rolling duration or inclusive UTC date range. For example, `from 2025-03-01 to 2025-03-03` includes all three days, up to the request cutoff. Rolling months and years use UTC calendar arithmetic. Clarifying the scope does not add messages that arrived after the original request. Grounded questions without a window default to 100 eligible originals. When an unscoped historical question lacks supported evidence, the host may expand geometrically (100→200→400→500 originals, capped by the configured maximum) until evidence is found; unavailable history, no additional eligible rows, or exhaustion stops expansion. Explicit count, duration and date scopes are not widened and may exceed 500 up to the supported manual maximum. The separate ambient conversation context is also bounded to 100 authorized messages. Historical evidence is sent to the model as bounded records with local positions, speaker attribution and reply-parent links where verified; quotes are accepted only against the corresponding local records. Summaries have no implicit default window.
+Summaries need a count, rolling duration, inclusive UTC date range, or a semantically clear bounded local-time interval. Local intervals use the host process IANA time zone and the original request timestamp; the host reports the resolved UTC boundaries. Nonexistent or ambiguous daylight-saving wall times are rejected. An interval ending at the request's present is anchored to that request, never clarification time. Rolling months and years retain calendar arithmetic. Clarifying the scope does not add messages that arrived after the original request. Grounded questions without a window default to 100 eligible originals. When an unscoped historical question lacks supported evidence, the host may expand geometrically (100→200→400→500 originals, capped by the configured maximum) until evidence is found; unavailable history, no additional eligible rows, or exhaustion stops expansion. Explicit count, duration and date scopes are not widened and may exceed 500 up to the supported manual maximum. The separate ambient conversation context is also bounded to 100 authorized messages. Historical evidence is sent to the model as bounded records with local positions, speaker attribution and reply-parent links where verified; quotes are accepted only against the corresponding local records. Summaries have no implicit default window.
 
 Chat-grounded responses use the majority language of eligible originals. Standalone responses use the question's language. UI copy is available in English, Turkish, Swedish and Spanish, with `CHAT_DEFAULT_LANGUAGE` as fallback. Model checks and citations can still be wrong.
 
@@ -147,7 +147,7 @@ Weather results credit [Open-Meteo](https://open-meteo.com/) under [CC BY 4.0](h
 
 | Setting | Purpose |
 | --- | --- |
-| `AI_BOT_NAME` | Required public bot name for active listeners: ASCII letter first, then letters, digits or underscores; at most 32 characters. Its whole name at the start of a message or its explicit `@name` form addresses the bot. |
+| `AI_BOT_NAME` | Required public bot name for active listeners: ASCII letter first, then letters, digits or underscores; at most 32 characters. Its standalone whole name anywhere in a message or explicit `@name` form addresses the bot. |
 | `CHAT_SUMMARIZER_STATE_DIR` | State root; defaults to `~/.chat-summarizer`. Use an absolute path when starting from different directories. |
 | `TELEGRAM_API_ID`, `TELEGRAM_API_HASH` | Telegram application credentials; needed only for Telegram. |
 | `WHATSAPP_PAIRING_PHONE` | Optional private setup-only alternative to the QR. |

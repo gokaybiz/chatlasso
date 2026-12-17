@@ -1,3 +1,4 @@
+import { intentClockContext } from "../src/core/conversation/windows.js"
 import assert from "node:assert/strict"
 import { test } from "node:test"
 import { Effect } from "effect"
@@ -69,7 +70,7 @@ async function calendar(answer: GenerateText, originals: readonly ChatMessage[] 
     return JSON.stringify({ kind: "summary", window: plans.length === 1 ? null : "--12-01..--12-03", text: null })
   }) })
   await Effect.runPromise(runBot(driver, provider, { botName: "Gokai", mood: "playful", defaultLanguage: "tr" }), { signal: AbortSignal.timeout(5_000) })
-  assert.deepEqual(plans.map(s => JSON.parse(s)), [{ utterance: "bana bir ozet versene" }, { utterance: follow.text, missingSummaryArgument: "scope" }])
+  assert.deepEqual(plans.map(s => JSON.parse(s)), [{ utterance: "bana bir ozet versene", clock: intentClockContext(root.timestamp) }, { utterance: follow.text, missingSummaryArgument: "scope", clock: intentClockContext(root.timestamp) }])
   assert.deepEqual(reads, [{ limit: 20_001, since: day(1), until: day(4) }]); assert.deepEqual(sends.map(s => s.to), ["root", "scope"])
   for (const w of writes) {
     assert.equal(w.operation, "summarize")
@@ -78,6 +79,45 @@ async function calendar(answer: GenerateText, originals: readonly ChatMessage[] 
   return { writes, text: sends[1]!.text }
 }
 const json = (s: Summary) => Effect.succeed(JSON.stringify(s))
+
+test("local intervals filter originals at the request instant, including a pending scope and a configured cap", async () => {
+  const since = root.timestamp - 3_600_000
+  for (const pending of [false, true]) {
+    const until = pending ? root.timestamp : since + 1_800_000
+    const cap = pending ? 15 : 30
+    const originals = Array.from({ length: 20 }, (_, i) => make(`local-${i}`, `Entry ${i}`, since + i * 1000))
+    const request = { ...root, text: pending ? "@Gokai summarize" : "Please Gokai summarize the earlier period" }
+    const clarification = { ...follow, text: "From the start of the session until then" }
+    const range = `${intentClockContext(since)!.local}..${pending ? "now" : intentClockContext(until)!.local}`
+    const queries: HistoryQuery[] = [], outputs: string[] = [], inputs: string[] = []
+    let emit!: (m: ChatMessage) => void, finish!: () => void
+    const stopped = new Promise<void>(resolve => { finish = resolve })
+    const driver: ChatDriver = {
+      providesReplyIds: true,
+      run: push => Effect.promise(async () => { emit = push; push(request); await stopped }),
+      history: (_, query) => Effect.sync(() => {
+        queries.push(query)
+        return { complete: true, messages: [make("early", "excluded", since - 1), ...originals, make("end", "excluded", until)] }
+      }),
+      formatSummary: formatWhatsAppSummary,
+      reply: (target, text, register) => Effect.sync(() => {
+        outputs.push(text)
+        if (pending && target === request) { register?.("out-root"); emit(clarification) } else finish()
+      })
+    }
+    const provider = makeModelProvider(r => {
+      inputs.push(...JSON.parse(r.input).map((row: { text: string }) => row.text))
+      return json(content("The team recorded its progress."))
+    }, { generateIntentText: r => Effect.sync(() => {
+      assert.deepEqual(JSON.parse(r.input).clock, intentClockContext(root.timestamp))
+      return JSON.stringify({ kind: "summary", window: pending && !outputs.length ? null : range, text: null })
+    }) })
+    await Effect.runPromise(runBot(driver, provider, { botName: "Gokai", maxMonthMessages: cap }), { signal: AbortSignal.timeout(5000) })
+    assert.deepEqual(queries, [{ limit: cap + 1, since, until }])
+    assert.deepEqual(inputs, originals.slice(-cap).map(row => row.text))
+    assert.ok(outputs.at(-1)?.includes(new Date(until).toISOString()))
+  }
+})
 
 const paragraph = "Grup sunum dosyasını birlikte gözden geçirdi ve yeni salonun duyurusunu hazırladı. Başta cumartesi için düşünülen toplantı pazara alındı."
 const delivered = paragraph + "\n_İncelenen mesaj: 183 · 2026-12-01T00:00:00.000Z → 2026-12-04T00:00:00.000Z_"

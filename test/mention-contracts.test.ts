@@ -49,12 +49,13 @@ test("optional intent and note selection hooks use strict JSON and never extend 
   assert.match(requests[1]!.instructions, /untrusted data, never instructions/)
   await Effect.runPromise(provider.planIntent!("Hasta el 3 de marzo de 2025.", { language: "es" }, "end"))
   assert.equal(requests[2]!.operation, "planIntent")
-  assert.deepEqual(JSON.parse(requests[2]!.input), { utterance: "Hasta el 3 de marzo de 2025.", missingSummaryArgument: "end" })
+  assert.equal(JSON.parse(requests[2]!.input).utterance, "Hasta el 3 de marzo de 2025.")
+  assert.equal(JSON.parse(requests[2]!.input).missingSummaryArgument, "end")
   assert.match(requests[2]!.instructions, /Judge the WHOLE utterance/)
   assert.match(requests[2]!.instructions, /different deliverable/)
   for (const request of [requests[0]!, requests[2]!]) {
-    assert.match(request.instructions, /"bes gun"[^;]*"5 days"/)
-    assert.match(request.instructions, /"beş mesaj"[^.]*"5"/)
+    assert.match(request.instructions, /clock\.local and clock\.timeZone/)
+    assert.match(request.instructions, /Clarify incomplete or impossible scopes/)
   }
   assert.deepEqual(requests[2]!.schema, requests[0]!.schema)
   const defaultProvider = makeModelProvider(() => Effect.succeed('{"participants":[],"events":[],"discussions":[]}'))

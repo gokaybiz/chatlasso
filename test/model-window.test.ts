@@ -5,12 +5,26 @@ import { Effect } from "effect"
 import { makeModelProvider } from "../src/core/model.js"
 import { type ChatMessage, type SummaryProvider } from "../src/core/bot.js"
 import type { WindowFrame, WindowPacket } from "../src/core/evidence/window-reasoning.js"
+import { resolveIntent } from "../src/core/interaction/intent.js"
+import { parseLocalInterval } from "../src/core/conversation/windows.js"
 
 const fx = intentFixture()
 
 const from = Date.UTC(2025, 5, 2, 14), until = from + 7 * 86_400_000, iso = (ms: number) => new Date(ms).toISOString()
 const scope = { window: { kind: "time" as const, amount: 1, unit: "weeks" as const }, start: iso(from), end: iso(until), available: 3, complete: false }
 const unused = () => Effect.die("not a passage lookup")
+
+test("strict local intervals resolve in the supplied zone and reject daylight-saving gaps and folds", () => {
+  const anchor = Date.parse("2025-03-10T20:40:00Z"), zone = "America/New_York"
+  const clock = { instant: new Date(anchor).toISOString(), timeZone: zone, local: "2025-03-10T16:40" }
+  const window = parseLocalInterval("2025-03-10T10:12..2025-03-10T11:21", anchor, zone)
+  assert.deepEqual(window, { kind: "dates", since: Date.parse("2025-03-10T14:12:00Z"), until: Date.parse("2025-03-10T15:21:00Z") })
+  assert.deepEqual(resolveIntent({ kind: "ask", window: "2025-03-10T10:12..2025-03-10T11:21", text: null }, "history question", 500, anchor, undefined, clock),
+    { kind: "ask", window, explicitWindow: true })
+  assert.equal(parseLocalInterval("2025-03-09T02:30..2025-03-09T03:30", anchor, zone), undefined)
+  assert.equal(parseLocalInterval("2025-11-02T01:30..2025-11-02T02:30", anchor, zone), undefined)
+  assert.equal(parseLocalInterval("2025-03-10T17:00..now", anchor, zone), undefined)
+})
 
 test("whole-window transport is optional and its planner, writer and independent check have strict separate contracts", async () => {
   assert.equal(makeModelProvider(unused).windowReasoner, undefined)

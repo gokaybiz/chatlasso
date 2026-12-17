@@ -7,6 +7,7 @@ import { Effect } from "effect"
 import { runBot, type ChatDriver, type ChatMessage, type IntentPlan, type SummaryProvider } from "../src/core/bot.js"
 import { makeChatDriver } from "../src/core/driver.js"
 import { makeSqliteMemory } from "../src/adapters/storage/sqlite-note-store.js"
+import { routeMessage } from "../src/core/routing.js"
 
 const end = Date.UTC(2025, 6, 8, 12)
 const row = (id: string, text: string, extra: Partial<ChatMessage> = {}): ChatMessage => ({
@@ -24,9 +25,9 @@ test("only explicit mentions are planned; scoped summary/ask reuse history, othe
     ["How do you work?",plan("help")], ["A malformed scope",plan("summary","1 week and earlier")]
   ]
   const planned: string[] = [], read: [string,number,number|undefined][] = [], sent = new Map<string,string>()
-  const rows = [row("a","The rehearsal is Friday.",{timestamp:end-2}),row("b","I said hello to Gokai.",{timestamp:end-1}),
+  const rows = [row("a","The rehearsal is Friday.",{timestamp:end-2}),row("b","I said hello to Gokaix.",{timestamp:end-1}),
     row("bad","@Gokai earlier request",{timestamp:end-5}),row("future","Out of range",{timestamp:end+1})]
-  const muted = [row("c","I met Gokai, hello"),row("d","/summarize 50"),row("e","A quote: “@Gokai help”"),row("f","test@Gokai.example"),
+  const muted = [row("c","I met Gokaix, hello"),row("d","/summarize 50"),row("e","A quote: “@Gokai help”"),row("f","test@Gokai.example"),
     row("g","@other hello"),row("h","@Gokai hi",{historical:true}),row("i","@Gokai hi",{isDirect:true}),
     row("j","@Gokai hi",{fromSelf:true,selfOrigin:"bot"}),row("k","@111 hi",{textWithoutSelfMention:"hi",mentionsSelf:true}),
     row("l","@Gokai what model do you use?")]
@@ -45,6 +46,12 @@ test("only explicit mentions are planned; scoped summary/ask reuse history, othe
   assert.deepEqual(planned,cases.map(c=>c[0]));assert.deepEqual(read,[["p0",20001,end-7*86400_000],["p1",100,undefined],["p1",2,undefined],["p2",100,undefined]])
   assert.equal(sent.size,cases.length+1);assert.match(sent.get("p0")!,/rehearsal/);assert.match(sent.get("p1")!,/Friday/)
   assert.equal(sent.get("p2"),"Rain taps the roof.");assert.match(sent.get("usage")!,/@Gokai/);assert.equal(sent.has("slash"),false)
+})
+
+test("a bare configured name in the middle of a message routes as an address", () => {
+  assert.deepEqual(routeMessage(row("middle", "I met Gokai, hello"), "Gokai"), {
+    kind: "addressed", utterance: "I met hello", target: undefined
+  })
 })
 
 test("an unscoped summary asks before any archive or synthesis operation", async () => {

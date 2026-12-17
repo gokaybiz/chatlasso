@@ -19,6 +19,47 @@ export interface QuotedNeighborhood {
 export type MessageWindow = { readonly kind: "count"; readonly count: number } | TimeWindow
 export type HistoryWindow = MessageWindow | CalendarWindow
 
+export interface IntentClockContext {
+  readonly instant: string
+  readonly timeZone: string
+  readonly local: string
+}
+
+export const intentClockContext = (anchor: number): IntentClockContext | undefined => {
+  if (!Number.isFinite(anchor)) return
+  const date = new Date(anchor)
+  if (!Number.isFinite(date.getTime())) return
+  const timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone
+  if (!timeZone) return
+  const parts = new Intl.DateTimeFormat("en-CA", { timeZone, year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).formatToParts(date)
+  const fields = Object.fromEntries(parts.map(part => [part.type, part.value]))
+  return { instant: date.toISOString(), timeZone, local: `${fields.year}-${fields.month}-${fields.day}T${fields.hour}:${fields.minute}` }
+}
+
+/** Resolve strict local wall-clock bounds, rejecting gaps, folds, invalid dates and future endpoints. */
+export function parseLocalInterval(input: string, anchor: number, timeZone: string): CalendarWindow | undefined {
+  const match = /^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2})\.\.(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}|now)$/u.exec(input)
+  if (!match || !Number.isFinite(anchor)) return
+  const resolve = (text: string): number | undefined => {
+    if (!/^\d{4}-\d{2}-\d{2}T(?:[01]\d|2[0-3]):[0-5]\d$/u.test(text)) return
+    const [day, clock] = text.split("T") as [string, string]
+    const [year, month, date] = day.split("-").map(Number), [hour, minute] = clock.split(":").map(Number)
+    const nominal = Date.UTC(year!, month! - 1, date!, hour!, minute!)
+    if (new Date(nominal).toISOString().slice(0, 16) !== text) return
+    const format = new Intl.DateTimeFormat("en-CA", { timeZone, year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", hourCycle: "h23" })
+    const matches: number[] = []
+    for (let candidate = nominal - 16 * 60 * 60_000; candidate <= nominal + 16 * 60 * 60_000; candidate += 60_000) {
+      const p = Object.fromEntries(format.formatToParts(new Date(candidate)).map(part => [part.type, part.value]))
+      if (`${p.year}-${p.month}-${p.day}T${p.hour}:${p.minute}` === text) matches.push(candidate)
+    }
+    return matches.length === 1 ? matches[0] : undefined
+  }
+  const since = resolve(match[1]!)
+  const until = match[2] === "now" ? anchor : resolve(match[2]!)
+  if (since === undefined || until === undefined || since >= until || since > anchor || until > anchor) return
+  return { kind: "dates", since, until }
+}
+
 /** Parse a complete normalized UTC date or inclusive range; the returned upper bound is exclusive. */
 export function parseCalendarWindow(input: string, anchor: number): CalendarWindow | undefined {
   const value = input.trim()

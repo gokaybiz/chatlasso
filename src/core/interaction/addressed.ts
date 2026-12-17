@@ -8,6 +8,7 @@ import { MAX_NOTE_CHARS, MAX_NOTES, publicMemoryLabel, selectedNotes, type Memor
 import { copyFor, mentionText, replyText } from "../i18n/catalog.js"
 import { countText, hasLetterOperands } from "./count-text.js"
 import { decideSummaryScope, needsScope, numericScopeLiteral, type SummarySlot, type SummaryDecision } from "../summary/scope.js"
+import { intentClockContext } from "../conversation/windows.js"
 
 type Action = AskIntent | SummaryDecision | { readonly kind: "chat" } | { readonly kind: "weather" } | { readonly kind: "clarify" } | { readonly kind: "reply"; readonly text: string; readonly followUp?: "answer" }
 const reply = (text: string, followUp?: "answer"): Action => ({ kind: "reply", text, ...(followUp && { followUp }) })
@@ -22,13 +23,15 @@ interface Services {
 /** Interpret a pending argument without granting authority to execute a different task. */
 export const fillSummaryScope = Effect.fn("ChatLasso.fillSummaryScope")(function*(planner: Pick<SummaryProvider, "planIntent">, slot: SummarySlot,
   utterance: string, context: LanguageContext, anchor: number, max: number, maxChars: number): Effect.fn.Return<SummaryDecision | { readonly kind: "not-argument" }> {
-  const literal = decideSummaryScope(utterance, max, anchor, slot)
+  let clock = intentClockContext(anchor)
+  const literal = decideSummaryScope(utterance, max, anchor, slot, clock)
   if (literal) return literal
+  if (clock && JSON.stringify(intentInput(utterance, slot.missing, undefined, clock)).length > maxChars) clock = undefined
   if (numericScopeLiteral(utterance) || !planner.planIntent || JSON.stringify(intentInput(utterance, slot.missing)).length > maxChars) return needsScope(slot)
-  const raw = yield* planner.planIntent(utterance, context, slot.missing).pipe(Effect.catch(() => Effect.succeed(undefined)))
-  const result = resolveIntent(raw, utterance, max, anchor, slot)
+  const raw = yield* planner.planIntent(utterance, context, slot.missing, undefined, clock).pipe(Effect.catch(() => Effect.succeed(undefined)))
+  const result = resolveIntent(raw, utterance, max, anchor, slot, clock)
   if (result?.kind === "summary" || result?.kind === "summary-needs-input") return result
-  const independent = resolveIntent(raw, utterance, max, anchor)
+  const independent = resolveIntent(raw, utterance, max, anchor, undefined, clock)
   return independent && independent.kind !== "summary" && independent.kind !== "summary-needs-input" && independent.kind !== "clarify" && independent.kind !== "refuse"
     ? { kind: "not-argument" } : needsScope(slot)
 })
@@ -38,13 +41,15 @@ export const addressedAction = Effect.fn("ChatLasso.addressedAction")(function*(
   utterance: string, context: LanguageContext, max: number, maxChars: number, isCurrent?: () => boolean, parentContext?: IntentParentContext): Effect.fn.Return<Action, Error> {
   const ui = mentionText(context.language), { planner, memory } = services
   // Optional context must not crowd out an otherwise valid current request.
-  if (parentContext && JSON.stringify(intentInput(utterance, undefined, parentContext)).length > maxChars) parentContext = undefined
-  if (!planner.planIntent || JSON.stringify(intentInput(utterance)).length > maxChars) {
+  let clock = intentClockContext(message.timestamp)
+  if (parentContext && JSON.stringify(intentInput(utterance, undefined, parentContext, clock)).length > maxChars) parentContext = undefined
+  if (clock && JSON.stringify(intentInput(utterance, undefined, parentContext, clock)).length > maxChars) clock = undefined
+  if (!planner.planIntent || JSON.stringify(intentInput(utterance, undefined, parentContext)).length > maxChars) {
     emitRoutingTrace(services.routingTrace, { stage: "intent", outcome: "invalid", kind: "unknown", chatId: message.chatId, threadId: message.threadId, sourceId: message.id })
     return reply(ui.failed)
   }
-  const raw = yield* planner.planIntent(utterance, context, undefined, parentContext)
-  const intent = resolveIntent(raw, utterance, max, message.timestamp)
+  const raw = yield* planner.planIntent(utterance, context, undefined, parentContext, clock)
+  const intent = resolveIntent(raw, utterance, max, message.timestamp, undefined, clock)
   const kind = intent?.kind === "clarify" ? "clarify" : intent?.kind === "ask" ? "ask" : intent?.kind === "summary" || intent?.kind === "summary-needs-input" ? "summary" : intent?.kind === "weather" ? "weather" : intent?.kind === "chat" ? "general" : intent?.kind === "refuse" ? "refuse" : intent?.kind === "remember" ? "remember" : "unknown"
   emitRoutingTrace(services.routingTrace, { stage: "intent", outcome: intent ? "valid" : "invalid", kind, chatId: message.chatId, threadId: message.threadId, sourceId: message.id })
   if (!intent) return reply(ui.clarify)

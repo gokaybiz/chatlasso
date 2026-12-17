@@ -1,5 +1,5 @@
 import { DateTime, Option } from "effect"
-import { parseCalendarWindow, parseWindow, timeSince, type CalendarWindow, type MessageWindow } from "../conversation/windows.js"
+import { parseCalendarWindow, parseLocalInterval, parseWindow, timeSince, type CalendarWindow, type IntentClockContext, type MessageWindow } from "../conversation/windows.js"
 
 export type SummaryWindow = MessageWindow | CalendarWindow
 export type SummarySlot =
@@ -18,9 +18,12 @@ export const numericScopeLiteral = (text: string) => /^(?:[+\d.-][\d.\s+-]*(?:s(
 
 /** Validate the entire scope; undefined means invalid or not canonical, never a default. */
 export function decideSummaryScope(value: string | null, max: number, anchor: number,
-  slot: SummarySlot = { missing: "scope" }): SummaryDecision | undefined {
+  slot: SummarySlot = { missing: "scope" }, clock?: IntentClockContext): SummaryDecision | undefined {
   if (value === null) return needsScope(slot)
   let input = value.trim()
+  const local = clock ? parseLocalInterval(input, anchor, clock.timeZone) : undefined
+  if (local) return { kind: "summary", window: local }
+  if (/^\d{4}-\d{2}-\d{2}T/u.test(input)) return
   const relative = parseWindow(input, max)
   if (relative) {
     if (relative.kind === "time") {

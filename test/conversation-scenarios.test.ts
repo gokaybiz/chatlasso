@@ -1,3 +1,4 @@
+import { intentClockContext } from "../src/core/conversation/windows.js"
 import assert from "node:assert/strict"
 import { mkdtemp, rm } from "node:fs/promises"
 import { tmpdir } from "node:os"
@@ -52,7 +53,7 @@ test("offline conversation traverses native routing, pending summary scope, cuto
   const scopeReply = at("scope-answer", "3", { replyToId: "native:request", timestamp: root.timestamp + 1, sequence: 11 })
   const script: Step[] = [
     { properties: ["kind", "window", "text", "needle"], value: { kind: "summary", window: null, text: "last 80 messages", needle: null },
-      check: input => { assert.equal(input, JSON.stringify({ utterance: "bana bir özet versene" })); } },
+      check: input => { assert.equal(input, JSON.stringify({ utterance: "bana bir özet versene", clock: intentClockContext(root.timestamp) })); } },
     { properties: ["participants", "events", "discussions"], value: { participants: [], events: ["Lea corrected the plan to Monday; Mina will deploy after tests pass."], discussions: [] },
       check: input => { assert.match(input, /Lea corrects the deploy date to Monday/); assert.doesNotMatch(input, /OTHER ROOM CANARY|AFTER CUTOFF CANARY|\/ignore/); } }
   ]
@@ -158,7 +159,7 @@ test("grounded questions bind citations to the chronological originals; missing 
     }
     const script: Step[] = [
       { properties: ["kind", "needle", "text", "window"], value: { kind: "ask", window: "3", text: null, needle: null },
-        check: input => assert.equal(input, JSON.stringify({ utterance: question })) },
+        check: input => assert.equal(input, JSON.stringify({ utterance: question, clock: intentClockContext(initial.timestamp) })) },
       { properties: ["route"], value: { route: "passages" }, check: input => {
         assert.ok(input.includes(question))
         assert.equal((JSON.parse(input) as { scope: { complete: boolean } }).scope.complete, false)
@@ -206,7 +207,7 @@ test("a pending summary scope reply cannot switch into note authorization", asyn
   const script: Step[] = [
     { properties: ["kind", "needle", "text", "window"], value: { kind: "summary", window: null, text: null, needle: null } },
     { properties: ["kind", "needle", "text", "window"], value: { kind: "remember", window: null, text: "green ink", needle: null },
-      check: input => assert.deepEqual(JSON.parse(input), { utterance: "remember green ink", missingSummaryArgument: "scope" }) }
+      check: input => assert.deepEqual(JSON.parse(input), { utterance: "remember green ink", missingSummaryArgument: "scope", clock: intentClockContext(root.timestamp) }) }
   ]
   const { provider, requests, errors, finish } = openAI(script)
   const delivered: Array<{ native: string; text: string }> = [], historyAnchors: string[] = []
