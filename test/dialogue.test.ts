@@ -19,12 +19,12 @@ const follow = (id: string, text: string, key: string | null, parent: string) =>
 const photo = "key:photographer", actor = "key:actor"
 const noSummary = () => Effect.die("unexpected summary")
 
-test("a branch retains the newest ten exchanges and drops the eleventh", () => {
-  const turns = Array.from({ length: 11 }, (_, i) => ({ utterance: `question ${i + 1}`, author: "user", reply: `answer ${i + 1}`, sources: [] }))
-  const retained = appendStandaloneTurn(turns, "question 12", "answer 12")
-  assert.equal(retained.length, 10)
-  assert.equal(retained[0]!.utterance, "question 3")
-  assert.equal(retained.at(-1)!.utterance, "question 12")
+test("a branch drops the oldest exchange when the twenty-first is added", () => {
+  const turns = Array.from({ length: 20 }, (_, i) => ({ utterance: `question ${i + 1}`, author: "user", reply: `answer ${i + 1}`, sources: [] }))
+  const retained = appendStandaloneTurn(turns, "question 21", "answer 21")
+  assert.equal(retained.length, 20)
+  assert.equal(retained[0]!.utterance, "question 2")
+  assert.equal(retained.at(-1)!.utterance, "question 21")
 })
 
 /** A finite native-driver exchange: only an actual send can create the next incoming quote. */
