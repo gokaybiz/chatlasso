@@ -12,6 +12,15 @@ function groupUsername(value: string | undefined) {
   return name && name.length <= 64 && /\p{L}/u.test(name) && /^[\p{L}\p{M}\p{N}_.-]+$/u.test(name) ? name : undefined
 }
 
+/** A Baileys contact label is public only when it is a native notify or username value. */
+export function publicContactLabel(contact: { readonly notify?: string; readonly username?: string }) {
+  for (const candidate of [contact.notify, contact.username]) {
+    const value = candidate?.trim()
+    if (value && value.length <= 64 && /\p{L}/u.test(value) && /^[\p{L}\p{M}\p{N}_. -]+$/u.test(value)) return value
+  }
+  return undefined
+}
+
 const protectedTypes = new Set(["ephemeralMessage", "viewOnceMessage", "viewOnceMessageV2", "viewOnceMessageV2Extension"])
 /** Inspect native type headers without opening a protected content container. */
 export function hasProtectedContent(message: NonNullable<WAMessage["message"]>) {

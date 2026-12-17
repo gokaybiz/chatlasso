@@ -1,6 +1,6 @@
 import { Effect } from "effect"
 import { createHash } from "node:crypto"
-import { DisconnectReason, useMultiFileAuthState, type BaileysEventEmitter, type BaileysEventMap, type WAMessage } from "@whiskeysockets/baileys"
+import { DisconnectReason, jidNormalizedUser, useMultiFileAuthState, type BaileysEventEmitter, type BaileysEventMap, type WAMessage } from "@whiskeysockets/baileys"
 import qrcode from "qrcode-terminal"
 import { prepareWhatsAppProfile } from "./profile.js"
 import { setTimeout as delay } from "node:timers/promises"
@@ -14,7 +14,7 @@ import { messageBody, isControlText } from "../../../core/message.js"
 import { readPersona } from "../../../core/interaction/persona.js"
 import { HistoryStore, readHistory } from "./history.js"
 import { WhatsAppLiveEdits } from "./live-edits.js"
-import { makeWhatsAppParser, participantTag, type WhatsAppPublicLabels } from "./messages.js"
+import { makeWhatsAppParser, participantTag, publicContactLabel, type WhatsAppPublicLabels } from "./messages.js"
 export { makeWhatsAppParser } from "./messages.js"
 import { connect, type Socket, type SocketPurpose } from "./transport.js"
 import { directJid, groupJid, isServiceJid, lidJid, pairingPhone, whatsAppGrants, type WhatsAppOptions } from "./config.js"
@@ -50,7 +50,7 @@ function fatalClose(code: number | undefined): string | undefined {
     case DisconnectReason.forbidden: return "WhatsApp refused this account's connection. Check account access before retrying."
   }
 }
-interface Live { socket: Socket; verifiedUser: () => Socket["user"]; store: HistoryStore; signal: AbortSignal; accountId: string; epoch: object }
+interface Live { socket: Socket; verifiedUser: () => Socket["user"]; store: HistoryStore; signal: AbortSignal; accountId: string; epoch: object; applyPublicNames: (chat: string) => void }
 type Mode = "start" | "setup" | "list" | "listen-only" | "lookup"
 interface ContactLookup { readonly phone: string; readonly account: string }
 type Chats = readonly { id: string; name: string }[]
@@ -138,6 +138,47 @@ export function makeWhatsAppDriver(options: WhatsAppOptions = {}, overrides: Par
       while (!signal.aborted) {
         const purpose: SocketPurpose = mode === "start" || mode === "setup" ? "live" : "passive"
         const socket = runtime.connect(state, purpose)
+        // Bounded to this verified socket epoch; keys are exact native JIDs, never PN/LID aliases.
+        const publicNames = new Map<string, string>()
+        const derivedNames = new Map<string, Map<string, string>>()
+        const appliedNameRevision = new Map<string, number>()
+        let publicNameRevision = 0
+        const rememberPublicNames = (contacts: readonly { readonly id?: string; readonly notify?: string; readonly username?: string }[]) => {
+          for (const contact of contacts) {
+            if (typeof contact.id !== "string" || !directJid(contact.id)) continue
+            const name = publicContactLabel(contact)
+            if (!name) continue
+            const jid = jidNormalizedUser(contact.id)
+            if (publicNames.get(jid) === name) continue
+            publicNames.delete(jid); publicNames.set(jid, name)
+            if (publicNames.size > 4096) { publicNames.delete(publicNames.keys().next().value!); publicNameRevision++ }
+            publicNameRevision++
+          }
+          derivedNames.clear()
+        }
+        const namesForChat = (chat: string) => {
+          let names = derivedNames.get(chat)
+          if (!names) {
+            names = new Map()
+            for (const [jid, name] of publicNames) names.set(participantTag(chat, jid), name)
+            derivedNames.set(chat, names)
+            if (derivedNames.size > 128) derivedNames.delete(derivedNames.keys().next().value!)
+          }
+          return names
+        }
+        const publicName = (_chat: string, jid: string) => {
+          try { return publicNames.get(jidNormalizedUser(jid)) }
+          catch { return undefined }
+        }
+        const syncedLabels: WhatsAppPublicLabels = {
+          speakerName: (chat, key) => namesForChat(chat).get(key), mentionedName: publicName
+        }
+        const applySyncedNames = (store: HistoryStore, chat: string) => {
+          if (appliedNameRevision.get(chat) === publicNameRevision) return
+          for (const [key, name] of namesForChat(chat)) store.applyPublicName(chat, key, name)
+          appliedNameRevision.set(chat, publicNameRevision)
+          if (appliedNameRevision.size > 128) appliedNameRevision.delete(appliedNameRevision.keys().next().value!)
+        }
         directs.clear()
         const lifetime = new AbortController()
         let live: Live | undefined
@@ -214,9 +255,9 @@ export function makeWhatsAppDriver(options: WhatsAppOptions = {}, overrides: Par
                 batchLabels.set(labelKey(parsed.chatId, parsed.speakerKey), parsed.speakerName)
             }
             const labels: WhatsAppPublicLabels = {
-              speakerName: (chat, key) => batchLabels.get(labelKey(chat, key)) ?? live?.store.speakerName(chat, key),
+              speakerName: (chat, key) => batchLabels.get(labelKey(chat, key)) ?? syncedLabels.speakerName(chat, key) ?? live?.store.speakerName(chat, key),
               mentionedName: (chat, jid) => {
-                try { return batchLabels.get(labelKey(chat, participantTag(chat, jid))) ?? live?.store.speakerName(chat, participantTag(chat, jid)) }
+                try { return batchLabels.get(labelKey(chat, participantTag(chat, jid))) ?? publicName(chat, jid) ?? live?.store.speakerName(chat, participantTag(chat, jid)) }
                 catch { return undefined }
               }
             }
@@ -294,7 +335,12 @@ export function makeWhatsAppDriver(options: WhatsAppOptions = {}, overrides: Par
           } catch { end({ kind: "fatal", reason: "Could not process WhatsApp history" }) }
         }
         const upsert = (e: BaileysEventMap["messages.upsert"]) => ingest(e.messages, e.type !== "notify" || e.requestId !== undefined)
-        const sync = (e: BaileysEventMap["messaging-history.set"]) => ingest(e.messages, true)
+        const sync = (e: BaileysEventMap["messaging-history.set"]) => {
+          rememberPublicNames(e.contacts)
+          ingest(e.messages, true)
+        }
+        const contactsUpsert = (e: BaileysEventMap["contacts.upsert"]) => rememberPublicNames(e)
+        const contactsUpdate = (e: BaileysEventMap["contacts.update"]) => rememberPublicNames(e)
         const update = (e: BaileysEventMap["connection.update"]) => {
           if (settled) return
           if (e.connection === "close") {
@@ -338,7 +384,7 @@ export function makeWhatsAppDriver(options: WhatsAppOptions = {}, overrides: Par
             else {
               try { store ??= new HistoryStore(accountDir, linked, isNameAddress) }
               catch { end({ kind: "fatal", reason: "Could not open WhatsApp history" }); return }
-              live = { socket, verifiedUser, store, signal: lifetime.signal, accountId: linked, epoch: {} }
+              live = { socket, verifiedUser, store, signal: lifetime.signal, accountId: linked, epoch: {}, applyPublicNames: chat => applySyncedNames(store!, chat) }
               active = live
             }
           } else if (e.qr) {
@@ -366,7 +412,11 @@ export function makeWhatsAppDriver(options: WhatsAppOptions = {}, overrides: Par
         if (interceptEmit) socket.ev.emit = interceptEmit
         socket.ev.on("creds.update", credsUpdated)
         socket.ev.on("connection.update", update)
-        if (mode === "start") socket.ev.on("messaging-history.set", sync)
+        if (mode === "start") {
+          socket.ev.on("messaging-history.set", sync)
+          socket.ev.on("contacts.upsert", contactsUpsert)
+          socket.ev.on("contacts.update", contactsUpdate)
+        }
         signal.addEventListener("abort", abort, { once: true })
         if (signal.aborted) abort()
         let outcome: End
@@ -378,6 +428,8 @@ export function makeWhatsAppDriver(options: WhatsAppOptions = {}, overrides: Par
           socket.ev.off("creds.update", credsUpdated)
           socket.ev.off("connection.update", update)
           socket.ev.off("messaging-history.set", sync)
+          socket.ev.off("contacts.upsert", contactsUpsert)
+          socket.ev.off("contacts.update", contactsUpdate)
           try { await socket.end(undefined) } finally { await saves }
         }
         if (saveFailed) throw new Error("Could not save WhatsApp credentials")
@@ -410,11 +462,13 @@ export function makeWhatsAppDriver(options: WhatsAppOptions = {}, overrides: Par
       const handle = receipt(request)
       if (!request.replyToId || request.threadId !== request.chatId) return undefined
       if (!handle.current()) return undefined
+      if (!request.isDirect) handle.live.applyPublicNames(request.chatId)
       return handle.live.store.quotedOriginal(request)
     }, catch: () => new Error("WhatsApp quoted original unavailable") }),
     history: (request, query) => Effect.tryPromise({
       try: async signal => {
         const { raw, live } = receipt(request)
+        if (!request.isDirect) live.applyPublicNames(request.chatId)
         const key = request.isDirect ? { ...raw.key, remoteJid: request.chatId } : raw.key
         const page = await readHistory(live.store, live.socket, request, key, query, AbortSignal.any([signal, live.signal]), runtime.historyWaitMs, () => { receipt(request) })
         receipt(request) // A backfill may have waited across a disconnect or account change.

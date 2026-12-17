@@ -1499,6 +1499,55 @@ test("the production WhatsApp archive resolves raw.participant history from a la
   await assert.rejects(run)
 })
 
+test("separate public contact sync resolves exact group authors before/after archive rows and survives restart", async t => {
+  const { root } = await profile(t, true), { sock, ev } = fakeSocket(me), stop = new AbortController()
+  const author = "90001@lid"
+  const old = { ...raw("old-contact", 100, "Earlier text."), pushName: undefined, participant: author,
+    key: { remoteJid: room, id: "old-contact", fromMe: false, participantAlt: pn } }
+  const lateAuthor = "90002@lid"
+  const late = { ...raw("late-contact", 150, "A second earlier text."), pushName: undefined, participant: lateAuthor,
+    key: { remoteJid: room, id: "late-contact", fromMe: false, participant: "90002@s.whatsapp.net", participantAlt: "90002@s.whatsapp.net" } }
+  const unrelatedAuthor = "90003@lid"
+  const unrelated = { ...raw("unrelated-contact", 175, "Unrelated LID text."), pushName: undefined, participant: unrelatedAuthor,
+    key: { remoteJid: room, id: "unrelated-contact", fromMe: false, participant: "90003@s.whatsapp.net", participantAlt: "90003@s.whatsapp.net" } }
+  const anchor = raw("contact-anchor", 300, "@Gokai summarize the chat")
+  let ready!: (message: ChatMessage) => void
+  const received = new Promise<ChatMessage>(resolve => { ready = resolve })
+  const driver = selectedGroups({ stateDir: root }, { connect: () => {
+    setImmediate(() => {
+      ev.emit("connection.update", { connection: "open" })
+      // PUSH_NAME in history.set may precede the historical row it names.
+      ev.emit("messaging-history.set", { chats: [], messages: [], contacts: [{ id: author, notify: "Rana" }] })
+      sync(ev, [old, late])
+      // Private address-book name and a PN with coincident digits are not public evidence for this LID.
+      ev.emit("contacts.update", [{ id: "90001@lid", name: "Private address book label" }])
+      ev.emit("contacts.upsert", [{ id: "90001@s.whatsapp.net", notify: "Wrong PN" }, { id: "90003@s.whatsapp.net", notify: "PN only" }])
+      sync(ev, [unrelated])
+      notify(ev, [anchor])
+    })
+    return sock
+  } })
+  const run = Effect.runPromise(driver.run(message => { if (message.id === anchor.key.id) ready(message) }, undefined, () => false), { signal: stop.signal })
+  t.after(async () => { stop.abort(); await run.catch(() => {}) })
+  const request = await received
+  const before = await Effect.runPromise(driver.history(request, { limit: 5 }))
+  assert.equal(before.messages.find(message => message.id === old.key.id)?.speakerName, "Rana")
+  assert.equal(before.messages.find(message => message.id === late.key.id)?.speakerName, null)
+  assert.equal(before.messages.find(message => message.id === unrelated.key.id)?.speakerName, null, "same-number PN metadata never labels a distinct LID author")
+  // A later independent contact event must backfill the already archived unnamed original on history access.
+  ev.emit("contacts.update", [{ id: lateAuthor, notify: "Rana Updated", name: "Private name" }])
+  const after = await Effect.runPromise(driver.history(request, { limit: 5 }))
+  assert.equal(after.messages.find(message => message.id === late.key.id)?.speakerName, "Rana Updated")
+  assert.equal(after.messages.find(message => message.id === late.key.id)?.speaker, "Rana Updated")
+  assert.equal(ev.listenerCount("contacts.update"), 1)
+  stop.abort(); await assert.rejects(run)
+  assert.equal(ev.listenerCount("contacts.update"), 0)
+  assert.equal(ev.listenerCount("contacts.upsert"), 0)
+  const reopened = new HistoryStore(join(root, "whatsapp-account-default"), me.lid)
+  assert.equal(reopened.speakerName(room, after.messages.find(message => message.id === late.key.id)!.speakerKey!), "Rana Updated")
+  reopened.close()
+})
+
 test("an addressed history question posts one quoted fallback or grounded answer in its allowed group", { timeout: 5000 }, async t => {
   const { root } = await profile(t, true), { sock, ev } = fakeSocket(me), stop = new AbortController()
   const question = "neden ayse gruptan ayrildi", command = `@Gokai ${question}`

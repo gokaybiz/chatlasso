@@ -37,6 +37,7 @@ export class HistoryStore {
   private readonly nameMissing: StatementSync
   private readonly labelMissing: StatementSync
   private readonly knownSpeakerName: StatementSync
+  private readonly applyPublicNameStatement: StatementSync
   private readonly newest: StatementSync
   private readonly countMatching: StatementSync
   private readonly oldest: StatementSync
@@ -73,6 +74,8 @@ export class HistoryStore {
         AND body<>'' AND (ts<? OR (ts=? AND rowid<?))`)
       this.knownSpeakerName = this.db.prepare(`SELECT speaker_name FROM messages WHERE chat=? AND speaker_key=? AND speaker_name IS NOT NULL
         ORDER BY ts DESC,rowid DESC LIMIT 1`)
+      this.applyPublicNameStatement = this.db.prepare(`UPDATE messages SET speaker_name=? WHERE chat=? AND speaker_key=?
+        AND speaker_name IS NULL AND body<>''`)
       // Empty bodies are ID receipts, not chat history (including for pagination anchors).
       const prior = "chat=? AND (ts<? OR (ts=? AND rowid<?)) AND body<>''"
       // Old caches may contain peer commands as text. Exclude those before LIMIT, not after paging.
@@ -102,6 +105,11 @@ export class HistoryStore {
     if (!/^[0-9a-f]{64}$/u.test(speakerKey)) return undefined
     const row = this.knownSpeakerName.get(chatId, speakerKey)
     return typeof row?.speaker_name === "string" && row.speaker_name.trim() ? row.speaker_name : undefined
+  }
+  /** Persist a native public name only onto already archived originals for this exact room/author key. */
+  applyPublicName(chatId: string, speakerKey: string, name: string) {
+    if (!/^[0-9a-f]{64}$/u.test(speakerKey) || !name.trim()) return 0
+    return this.applyPublicNameStatement.run(name.trim(), chatId, speakerKey).changes
   }
   remember(m: ChatMessage) {
     const replyToId = m.replyToId && m.text.trim() ? m.replyToId : null
