@@ -130,11 +130,11 @@ for (const own of [false, true]) for (const sameId of [false, true]) for (const 
   await publish("native-edit-1", "@gokai naber", editTimes[0])
   if (sameId) {
     if (!encrypted) {
-      const coalesced = upserts.find(raw => raw.key.id === key.id && raw.message?.editedMessage?.message?.conversation === "@gokai naber")
-      assert.ok(coalesced, "installed SDK emitted the normalized same-ID upsert")
-      assert.equal(coalesced.messageTimestamp, 301)
-      assert.deepEqual(Object.keys(coalesced.message), ["editedMessage"])
-      assert.deepEqual(coalesced.message.editedMessage.message.conversation, "@gokai naber")
+      // Baileys 7.2 deduplicates processMessage by sender and ID; the raw upsert still carries the protocol edit.
+      const carrier = upserts.filter(raw => raw.key.id === key.id).at(-1)
+      assert.equal(carrier.messageTimestamp, 300)
+      assert.deepEqual(carrier.message, codec(wrap({ protocolMessage: { type: proto.Message.ProtocolMessage.Type.MESSAGE_EDIT,
+        key: { ...key, remoteJid: room }, timestampMs: editTimes[0], editedMessage: { conversation: "@gokai naber" } } })))
     }
     await new Promise(resolve => setImmediate(resolve))
     assert.deepEqual(plans, ["naber"], "the SDK's same-ID edit carrier is a live addressed revision")
@@ -176,9 +176,9 @@ for (const own of [false, true]) for (const sameId of [false, true]) for (const 
     ev.buffer()
     try { ev.emit("messages.upsert", { type: "notify", requestId: "fixture-request", messages: [correlated] }) }
     finally { ev.flush() }
-    assert.deepEqual(upsertFlags.at(-1), { type: "notify", requestId: undefined }, "SDK buffer discards request correlation")
+    assert.deepEqual(upsertFlags.at(-1), { type: "notify", requestId: "fixture-request" }, "SDK buffer preserves request correlation")
     await new Promise(resolve => setImmediate(resolve))
-    assert.deepEqual(plans, ["naber", "tekrar selam ver", "tekrar selam ver"], "correlated upserts never become fresh instructions after SDK flag loss")
+    assert.deepEqual(plans, ["naber", "tekrar selam ver", "tekrar selam ver"], "correlated upserts never become fresh instructions")
     assert.equal(sends.length, 1)
     assert.equal(edits.length, 2)
   }

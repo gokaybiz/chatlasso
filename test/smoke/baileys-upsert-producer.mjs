@@ -29,9 +29,12 @@ export function makeInstalledBaileysUpsertProducer({ ev, creds, logger, processM
     ev, authState: { creds }, logger, processMessage, getHistoryMsg,
     shouldSyncHistoryMessage: () => { throw new Error("unexpected history sync decision") },
     PROCESSABLE_HISTORY_TYPES: [], proto: {},
-    signalRepository: new Proxy({}, { get() { throw new Error("unexpected signal repository access") } }),
+    signalRepository: { lidMapping: { getLIDForPN: async () => null, getPNForLID: async () => null } },
     placeholderResendCache: new Proxy({}, { get() { throw new Error("unexpected placeholder resend access") } }),
-    config: { options: {} }, getMessage: async () => { throw new Error("unexpected message fetch") },
+    processedMessageCache: new Map(), downloadOptions: {},
+    messageSecretStore: undefined, // No SDK key store in this synthetic socket; adapter owns edit proof.
+    getMediaHost: () => { throw new Error("unexpected media download") },
+    config: { options: {} }, getMessage: async () => undefined,
     resyncAppState: async () => { throw new Error("unexpected app state sync") },
     ALL_WA_PATCH_NAMES: [], SyncState: { AwaitingInitialSync: 1, Syncing: 2, Online: 3 },
     historySyncStatus: {}, clearTimeout, setTimeout
