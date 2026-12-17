@@ -38,6 +38,7 @@ export class HistoryStore {
   private readonly labelMissing: StatementSync
   private readonly knownSpeakerName: StatementSync
   private readonly applyPublicNameStatement: StatementSync
+  private readonly unresolvedSpeakersStatement: StatementSync
   private readonly newest: StatementSync
   private readonly countMatching: StatementSync
   private readonly oldest: StatementSync
@@ -76,6 +77,7 @@ export class HistoryStore {
         ORDER BY ts DESC,rowid DESC LIMIT 1`)
       this.applyPublicNameStatement = this.db.prepare(`UPDATE messages SET speaker_name=? WHERE chat=? AND speaker_key=?
         AND speaker_name IS NULL AND body<>''`)
+      this.unresolvedSpeakersStatement = this.db.prepare(`SELECT DISTINCT speaker_key FROM messages WHERE chat=? AND speaker_name IS NULL AND speaker_key IS NOT NULL AND body<>''`)
       // Empty bodies are ID receipts, not chat history (including for pagination anchors).
       const prior = "chat=? AND (ts<? OR (ts=? AND rowid<?)) AND body<>''"
       // Old caches may contain peer commands as text. Exclude those before LIMIT, not after paging.
@@ -106,10 +108,18 @@ export class HistoryStore {
     const row = this.knownSpeakerName.get(chatId, speakerKey)
     return typeof row?.speaker_name === "string" && row.speaker_name.trim() ? row.speaker_name : undefined
   }
-  /** Persist a native public name only onto already archived originals for this exact room/author key. */
-  applyPublicName(chatId: string, speakerKey: string, name: string) {
-    if (!/^[0-9a-f]{64}$/u.test(speakerKey) || !name.trim()) return 0
-    return this.applyPublicNameStatement.run(name.trim(), chatId, speakerKey).changes
+  /** Persist native public names only onto archived originals for exact room/author keys. */
+  applyPublicNames(chatId: string, names: ReadonlyMap<string, string>) {
+    let changed = 0
+    for (const [speakerKey, name] of names) {
+      if (!/^[0-9a-f]{64}$/u.test(speakerKey) || !name.trim()) continue
+      changed += Number(this.applyPublicNameStatement.run(name.trim(), chatId, speakerKey).changes)
+    }
+    return changed
+  }
+  unresolvedSpeakers(chatId: string) {
+    return this.unresolvedSpeakersStatement.all(chatId).map(row => row.speaker_key)
+      .filter((key): key is string => typeof key === "string" && /^[0-9a-f]{64}$/u.test(key))
   }
   remember(m: ChatMessage) {
     const replyToId = m.replyToId && m.text.trim() ? m.replyToId : null

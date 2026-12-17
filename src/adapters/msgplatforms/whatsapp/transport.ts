@@ -14,6 +14,7 @@ export interface Socket {
   readonly ev: Pick<BaileysEventEmitter, "on" | "off" | "emit">
   readonly user?: Contact
   groupFetchAllParticipating(): Promise<Record<string, { id: string; subject: string }>>
+  groupMetadata?(jid: string): ReturnType<WASocket["groupMetadata"]>
   onWhatsApp?(phone: string): ReturnType<WASocket["onWhatsApp"]>
   executeUSyncQuery?(query: USyncQuery): ReturnType<WASocket["executeUSyncQuery"]>
   readonly fetchMessageHistory: WASocket["fetchMessageHistory"]
@@ -46,7 +47,7 @@ export function connect(auth: AuthenticationState, purpose: SocketPurpose = "liv
   logger.level = "silent"
   const socket = makeWASocket({ auth, logger, markOnlineOnConnect: false, ...socketHistoryOptions(purpose) })
   return { get user() { return socket.user }, ev: socket.ev, end: socket.end,
-    groupFetchAllParticipating: socket.groupFetchAllParticipating, onWhatsApp: socket.onWhatsApp,
+    groupFetchAllParticipating: socket.groupFetchAllParticipating, groupMetadata: socket.groupMetadata, onWhatsApp: socket.onWhatsApp,
     executeUSyncQuery: socket.executeUSyncQuery, fetchMessageHistory: socket.fetchMessageHistory,
     requestPairingCode: socket.requestPairingCode, sendMessage: checkedTextSender(socket.sendMessage),
     editMessage: checkedEditSender(socket.relayMessage) }

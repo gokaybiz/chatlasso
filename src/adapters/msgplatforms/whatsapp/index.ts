@@ -1,6 +1,6 @@
 import { Effect } from "effect"
 import { createHash } from "node:crypto"
-import { DisconnectReason, jidNormalizedUser, useMultiFileAuthState, type BaileysEventEmitter, type BaileysEventMap, type WAMessage } from "@whiskeysockets/baileys"
+import { DisconnectReason, jidNormalizedUser, useMultiFileAuthState, type BaileysEventEmitter, type BaileysEventMap, type GroupMetadata, type WAMessage } from "@whiskeysockets/baileys"
 import qrcode from "qrcode-terminal"
 import { prepareWhatsAppProfile } from "./profile.js"
 import { setTimeout as delay } from "node:timers/promises"
@@ -13,8 +13,9 @@ import { WhatsAppAttribution } from "./attribution.js"
 import { messageBody, isControlText } from "../../../core/message.js"
 import { readPersona } from "../../../core/interaction/persona.js"
 import { HistoryStore, readHistory } from "./history.js"
+import { groupPublicNames, publicContactNames, readGroupAliases } from "./labels.js"
 import { WhatsAppLiveEdits } from "./live-edits.js"
-import { makeWhatsAppParser, participantTag, publicContactLabel, type WhatsAppPublicLabels } from "./messages.js"
+import { makeWhatsAppParser, participantTag, type WhatsAppPublicLabels } from "./messages.js"
 export { makeWhatsAppParser } from "./messages.js"
 import { connect, type Socket, type SocketPurpose } from "./transport.js"
 import { directJid, groupJid, isServiceJid, lidJid, pairingPhone, whatsAppGrants, type WhatsAppOptions } from "./config.js"
@@ -50,7 +51,7 @@ function fatalClose(code: number | undefined): string | undefined {
     case DisconnectReason.forbidden: return "WhatsApp refused this account's connection. Check account access before retrying."
   }
 }
-interface Live { socket: Socket; verifiedUser: () => Socket["user"]; store: HistoryStore; signal: AbortSignal; accountId: string; epoch: object; applyPublicNames: (chat: string) => void }
+interface Live { socket: Socket; verifiedUser: () => Socket["user"]; store: HistoryStore; signal: AbortSignal; accountId: string; accountKey: string; accountDir: string; epoch: object; applyPublicNames: (chat: string) => void; resolveGroupNames: (chat: string) => Promise<void> }
 type Mode = "start" | "setup" | "list" | "listen-only" | "lookup"
 interface ContactLookup { readonly phone: string; readonly account: string }
 type Chats = readonly { id: string; name: string }[]
@@ -142,13 +143,10 @@ export function makeWhatsAppDriver(options: WhatsAppOptions = {}, overrides: Par
         const publicNames = new Map<string, string>()
         const derivedNames = new Map<string, Map<string, string>>()
         const appliedNameRevision = new Map<string, number>()
+        const groupMetadataCache = new Map<string, Promise<GroupMetadata | undefined>>()
         let publicNameRevision = 0
         const rememberPublicNames = (contacts: readonly { readonly id?: string; readonly notify?: string; readonly username?: string }[]) => {
-          for (const contact of contacts) {
-            if (typeof contact.id !== "string" || !directJid(contact.id)) continue
-            const name = publicContactLabel(contact)
-            if (!name) continue
-            const jid = jidNormalizedUser(contact.id)
+          for (const [jid, name] of publicContactNames(contacts)) {
             if (publicNames.get(jid) === name) continue
             publicNames.delete(jid); publicNames.set(jid, name)
             if (publicNames.size > 4096) { publicNames.delete(publicNames.keys().next().value!); publicNameRevision++ }
@@ -175,7 +173,7 @@ export function makeWhatsAppDriver(options: WhatsAppOptions = {}, overrides: Par
         }
         const applySyncedNames = (store: HistoryStore, chat: string) => {
           if (appliedNameRevision.get(chat) === publicNameRevision) return
-          for (const [key, name] of namesForChat(chat)) store.applyPublicName(chat, key, name)
+          store.applyPublicNames(chat, namesForChat(chat))
           appliedNameRevision.set(chat, publicNameRevision)
           if (appliedNameRevision.size > 128) appliedNameRevision.delete(appliedNameRevision.keys().next().value!)
         }
@@ -192,6 +190,34 @@ export function makeWhatsAppDriver(options: WhatsAppOptions = {}, overrides: Par
         const ended = new Promise<End>(r => { finish = r })
         let settled = false, opened = false, pairing = false, saveFailed = false
         let saves = Promise.resolve()
+        async function resolveGroupNames(store: HistoryStore, chat: string, linked: string) {
+          applySyncedNames(store, chat)
+          if (!groupJid(chat) || !socket.groupMetadata) return
+          const unresolved = new Set(store.unresolvedSpeakers(chat))
+          if (!unresolved.size) return
+          let result = groupMetadataCache.get(chat)
+          if (!result) {
+            result = (async () => {
+              let timer: ReturnType<typeof setTimeout> | undefined
+              try {
+                const metadata = await Promise.race([
+                  socket.groupMetadata!(chat),
+                  new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error("Group metadata timeout")), Math.min(2000, runtime.historyWaitMs)) })
+                ])
+                if (settled || verifiedContactLid(verifiedUser()) !== linked || metadata.id !== chat) return undefined
+                return metadata
+              } catch { return undefined }
+              finally { if (timer) clearTimeout(timer) }
+            })()
+            groupMetadataCache.set(chat, result)
+            if (groupMetadataCache.size > 128) groupMetadataCache.delete(groupMetadataCache.keys().next().value!)
+          }
+          const metadata = await result
+          if (metadata) {
+            const names = groupPublicNames(metadata, chat, publicNames)
+            store.applyPublicNames(chat, new Map([...names].filter(([key]) => unresolved.has(key))))
+          }
+        }
         function end(end: End) {
           if (settled) return
           settled = true
@@ -384,7 +410,7 @@ export function makeWhatsAppDriver(options: WhatsAppOptions = {}, overrides: Par
             else {
               try { store ??= new HistoryStore(accountDir, linked, isNameAddress) }
               catch { end({ kind: "fatal", reason: "Could not open WhatsApp history" }); return }
-              live = { socket, verifiedUser, store, signal: lifetime.signal, accountId: linked, epoch: {}, applyPublicNames: chat => applySyncedNames(store!, chat) }
+              live = { socket, verifiedUser, store, signal: lifetime.signal, accountId: linked, accountKey: account!, accountDir, epoch: {}, applyPublicNames: chat => applySyncedNames(store!, chat), resolveGroupNames: chat => resolveGroupNames(store!, chat, linked) }
               active = live
             }
           } else if (e.qr) {
@@ -468,11 +494,15 @@ export function makeWhatsAppDriver(options: WhatsAppOptions = {}, overrides: Par
     history: (request, query) => Effect.tryPromise({
       try: async signal => {
         const { raw, live } = receipt(request)
-        if (!request.isDirect) live.applyPublicNames(request.chatId)
+        if (!request.isDirect) await live.resolveGroupNames(request.chatId)
         const key = request.isDirect ? { ...raw.key, remoteJid: request.chatId } : raw.key
         const page = await readHistory(live.store, live.socket, request, key, query, AbortSignal.any([signal, live.signal]), runtime.historyWaitMs, () => { receipt(request) })
         receipt(request) // A backfill may have waited across a disconnect or account change.
-        return { ...page, messages: attribution.window(page.messages) }
+        const aliases = request.isDirect ? new Map<string, string>() : await readGroupAliases(live.accountDir, live.accountKey, request.chatId)
+        const messages = page.messages.map(message => message.speakerName || !message.speakerKey || !aliases.has(message.speakerKey) ? message : {
+          ...message, speakerName: aliases.get(message.speakerKey)!, speaker: aliases.get(message.speakerKey)!
+        })
+        return { ...page, messages: attribution.window(messages) }
       }, catch: () => new Error("WhatsApp history unavailable")
     }),
     recordDirectOriginal: request => Effect.try({ try: () => {

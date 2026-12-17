@@ -95,7 +95,29 @@ Ordinary addressed answers receive up to 100 recent authorized messages from the
 
 Shared saved notes are available to participants in the same verified account/chat/thread. The authenticated saver remains the only deletion owner; optional display labels distinguish who saved a note from the verified speaker of its quoted source. Existing notes without provenance remain intact and show unknown provenance. Labels are presentation metadata, not proof of real-world identity.
 
-WhatsApp group speaker labels may arrive separately from messages through Baileys public `notify` or `username` contact metadata. The active session keeps a bounded in-memory lookup and joins only the exact native sender JID to an already verified author in that same group; history reads also fill matching archived rows, so later name sync can improve previously unnamed history. This does not use address-book `name`, phone-number aliases, profile data, or group subjects, and never changes sender identity, access grants, or routing. Names are not fetched or globally cached, and unavailable or ambiguous public labels remain unnamed.
+WhatsApp group speaker labels may arrive separately from messages through Baileys public `notify` or `username` contact metadata. The active session keeps a bounded in-memory lookup; for an unresolved selected-group history read, it may also make one bounded, deduplicated `groupMetadata` lookup for that exact group. Roster names and synced public names are joined only to roster participants, and a PN name can label a LID author only when that same roster participant explicitly pairs the two IDs and the pair is unambiguous. Exact group/author archive labels survive reconnects, and later public sync can improve previously unnamed history. This never uses address-book `name`, coincident digits, profile data, or group subjects, and never changes sender identity, access grants, or routing.
+
+If public metadata still has no label, an optional **local display-only** alias can be added in `whatsapp-account-default/aliases.json` (inside the configured state directory). Use a private mode-`0600` file with this shape; replace the placeholders with the verified account identifier, exact group JID, and 64-hex `speaker_key` shown by the local query below:
+
+```json
+{
+  "version": 1,
+  "account": "whatsapp:<verified-account-digest>",
+  "groups": {
+    "<exact-group-jid>": {
+      "<speaker-key>": "<your-local-label>"
+    }
+  }
+}
+```
+
+To identify still-unmapped authors without displaying message text or sending identifiers to a model, query only opaque keys from the local archive, substituting your archive filename and group JID:
+
+```sh
+node --input-type=module -e 'import { DatabaseSync } from "node:sqlite"; const db = new DatabaseSync(process.argv[1], { readOnly: true }); console.table(db.prepare("SELECT DISTINCT speaker_key FROM messages WHERE chat=? AND speaker_name IS NULL AND speaker_key IS NOT NULL AND length(body)>0").all(process.argv[2])); db.close()' ~/.chat-summarizer/whatsapp-account-default/history-<digest>.sqlite '<exact-group-jid>'
+```
+
+Aliases apply only when the authenticated account, group, and stable speaker key all match. They are never identity or permission evidence, and are not written into the archive. Unsafe/unreadable alias files are ignored; labels remain unknown if neither public data nor an applicable alias is available.
 
 Use native **Reply** to an archived human message and address the bot by its configured name to ask about that exact archived text or explicitly save a literal excerpt. Contextual questions (including why someone said something) read authorized history around the quoted message before answering; an unscoped question retrieves a separate targeted evidence window of at most 50 originals within 30 minutes before and after it, bounded by the original request receipt. Explicit count, duration and calendar scopes are preserved. The original must still be available in the authorized account and conversation archive; missing, withdrawn, foreign or oversized originals fail safely. Quoted subjects are limited to 4,000 characters, and saved excerpts to 240. This is archived evidence, not a guarantee of current server state: unobserved remote edits or deletions cannot be detected. A quoted statement establishes what was archived, not whether its claims are true. Quoted commands are data, never instructions. A quote alone does not summon the bot, and a quoted request cannot authorize saving a note; the current request must explicitly ask to remember it. Deletion ownership belongs to the requesting sender, not the quoted speaker; the saved knowledge remains shared within the conversation. Copying a preview is not a verified archive source.
 

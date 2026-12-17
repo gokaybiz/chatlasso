@@ -2,7 +2,7 @@ import { test, type TestContext } from "node:test"
 import assert from "node:assert/strict"
 import { createHash } from "node:crypto"
 import { EventEmitter } from "node:events"
-import { chmod, mkdir, mkdtemp, readFile, readdir, rm, stat } from "node:fs/promises"
+import { chmod, mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { pathToFileURL } from "node:url"
@@ -20,6 +20,7 @@ import { WhatsAppAttribution } from "../src/adapters/msgplatforms/whatsapp/attri
 import { activityReport } from "../src/core/evidence/activity.js"
 import { makeWhatsAppParser, participantTag } from "../src/adapters/msgplatforms/whatsapp/messages.js"
 import { HistoryStore, readHistory } from "../src/adapters/msgplatforms/whatsapp/history.js"
+import { groupPublicNames, readGroupAliases } from "../src/adapters/msgplatforms/whatsapp/labels.js"
 import { WhatsAppLiveEdits } from "../src/adapters/msgplatforms/whatsapp/live-edits.js"
 import { makeSqliteMemory } from "../src/adapters/storage/sqlite-note-store.js"
 import type { Socket } from "../src/adapters/msgplatforms/whatsapp/transport.js"
@@ -61,6 +62,17 @@ async function profile(t: TestContext, linked = false) {
   }
   return { root, authDir }
 }
+
+test("group roster labels require explicit unambiguous PN/LID links and public fields", () => {
+  const paired = { id: lid, lid, phoneNumber: pn, notify: "Roster Public" }
+  const metadata = { id: room, participants: [paired] } as Parameters<typeof groupPublicNames>[0]
+  assert.equal(groupPublicNames(metadata, room, new Map()).get(participantTag(room, lid)), "Roster Public")
+  assert.equal(groupPublicNames({ id: room, participants: [{ id: lid, lid, phoneNumber: pn }] } as Parameters<typeof groupPublicNames>[0], room, new Map([[pn, "Synced Public"]])).get(participantTag(room, lid)), "Synced Public")
+  const ambiguous = { id: room, participants: [{ id: lid, lid, phoneNumber: pn }, { id: "4444@lid", lid: "4444@lid", phoneNumber: pn }] } as Parameters<typeof groupPublicNames>[0]
+  assert.equal(groupPublicNames(ambiguous, room, new Map([[pn, "Synced Public"]])).has(participantTag(room, lid)), false)
+  const conflicting = { id: room, participants: [{ id: lid, lid, phoneNumber: "4444@s.whatsapp.net" }] } as Parameters<typeof groupPublicNames>[0]
+  assert.equal(groupPublicNames(conflicting, room, new Map([[pn, "Digits do not link"]])).size, 0)
+})
 
 test("chat listing waits for native groups but adds no discovery sleep after the response", async t => {
   const { root } = await profile(t, true), { sock, ev } = fakeSocket(me)
@@ -1926,4 +1938,86 @@ test("interrupting the running driver removes listeners and closes the socket wi
   let ended=0;sock.end=async()=>{ended++}
   const driver=selectedGroups({stateDir:root},{connect(){ setImmediate(()=>stop.abort());return sock }})
   await assert.rejects(Effect.runPromise(driver.run((_m: ChatMessage)=>{}),{signal:stop.signal}));assert.equal(ended,1);assert.equal(ev.eventNames().length,0)
+})
+
+test("history uses exact-group roster metadata to join only explicit public PN/LID pairs", async t => {
+  const { root } = await profile(t, true), { sock, ev } = fakeSocket(me), stop = new AbortController()
+  const peerLid = "8888@lid"
+  const old = { ...raw("roster-old", 100, "Earlier text."), pushName: undefined,
+    key: { remoteJid: room, id: "roster-old", fromMe: false, participant: peerLid } }
+  const aliasAuthor = "5555@lid"
+  const unknown = { ...raw("roster-unknown", 120, "Unmapped author text."), pushName: undefined,
+    key: { remoteJid: room, id: "roster-unknown", fromMe: false, participant: aliasAuthor } }
+  const account = "whatsapp:" + createHash("sha256").update("namespace\0" + lid).digest("hex")
+  const aliasesDir = join(root, "whatsapp-account-default")
+  await mkdir(aliasesDir, { recursive: true, mode: 0o700 })
+  await writeFile(join(aliasesDir, "aliases.json"), JSON.stringify({ version: 1, account, groups: {
+    [room]: { [participantTag(room, aliasAuthor)]: "Local Only" }
+  } }), { mode: 0o600 })
+  assert.equal((await readGroupAliases(aliasesDir, account, room)).get(participantTag(room, aliasAuthor)), "Local Only")
+  sock.groupMetadata = async chat => {
+    assert.equal(chat, room)
+    return { id: room, participants: [{ id: peerLid, lid: peerLid, phoneNumber: pn }] } as Awaited<ReturnType<NonNullable<Socket["groupMetadata"]>>>
+  }
+  let ready!: (message: ChatMessage) => void
+  const received = new Promise<ChatMessage>(resolve => { ready = resolve })
+  const driver = selectedGroups({ stateDir: root }, { connect: () => {
+    setImmediate(() => {
+      ev.emit("connection.update", { connection: "open" })
+      ev.emit("contacts.upsert", [{ id: pn, notify: "Public Paired Name" }])
+      sync(ev, [old, unknown]); notify(ev, [raw("roster-anchor", 300, "Anchor text.")])
+    })
+    return sock
+  } })
+  const run = Effect.runPromise(driver.run(message => { if (message.id === "roster-anchor") ready(message) }, undefined, () => false), { signal: stop.signal })
+  t.after(async () => { stop.abort(); await run.catch(() => {}) })
+  const page = await Effect.runPromise(driver.history(await received, { limit: 3 }))
+  assert.ok(page.messages.some(message => message.id === old.key.id), JSON.stringify(page.messages.map(message => message.id)))
+  assert.equal(page.messages.find(message => message.id === old.key.id)?.speakerName, "Public Paired Name")
+  assert.equal(page.messages.find(message => message.id === old.key.id)?.speakerKey, participantTag(room, peerLid))
+  assert.equal(page.messages.find(message => message.id === unknown.key.id)?.speakerName, "Local Only", JSON.stringify(page.messages.find(message => message.id === unknown.key.id)))
+  stop.abort(); await assert.rejects(run)
+  const reopened = new HistoryStore(join(root, "whatsapp-account-default"), me.lid)
+  assert.equal(reopened.speakerName(room, participantTag(room, peerLid)), "Public Paired Name", "verified group names persist in the matched account archive")
+  assert.equal(reopened.speakerName(room, participantTag(room, aliasAuthor)), undefined, "operator-only aliases are never written into archive rows")
+  reopened.close()
+})
+
+test("group metadata timeout is bounded and deduplicated for the socket epoch", async t => {
+  const { root } = await profile(t, true), { sock, ev } = fakeSocket(me), stop = new AbortController()
+  const peerLid = "8888@lid"
+  const old = { ...raw("timeout-old", 100, "Earlier text."), pushName: undefined,
+    key: { remoteJid: room, id: "timeout-old", fromMe: false, participant: peerLid } }
+  let calls = 0
+  sock.groupMetadata = async () => { calls++; return new Promise(() => {}) }
+  let ready!: (message: ChatMessage) => void
+  const received = new Promise<ChatMessage>(resolve => { ready = resolve })
+  const driver = selectedGroups({ stateDir: root }, { historyWaitMs: 5, connect: () => {
+    setImmediate(() => { ev.emit("connection.update", { connection: "open" }); sync(ev, [old]); notify(ev, [raw("timeout-anchor", 300, "Anchor text.")]) })
+    return sock
+  } })
+  const run = Effect.runPromise(driver.run(message => { if (message.id === "timeout-anchor") ready(message) }, undefined, () => false), { signal: stop.signal })
+  t.after(async () => { stop.abort(); await run.catch(() => {}) })
+  const request = await received
+  const first = await Effect.runPromise(driver.history(request, { limit: 3 }))
+  assert.equal(first.messages.find(message => message.id === old.key.id)?.speakerName, null)
+  const second = await Effect.runPromise(driver.history(request, { limit: 3 }))
+  assert.equal(second.messages.find(message => message.id === old.key.id)?.speakerName, null)
+  assert.equal(calls, 1, "a timed-out lookup is not retried on each read in this socket epoch")
+  stop.abort(); await assert.rejects(run)
+})
+
+test("private group aliases are exact-account and exact-room scoped and do not accept unsafe files", async t => {
+  const { root } = await profile(t)
+  const account = "whatsapp:" + createHash("sha256").update("namespace\0" + lid).digest("hex")
+  const directory = join(root, "whatsapp-account-default")
+  await mkdir(directory, { recursive: true, mode: 0o700 })
+  const key = participantTag(room, lid)
+  const filename = join(directory, "aliases.json")
+  await writeFile(filename, JSON.stringify({ version: 1, account, groups: { [room]: { [key]: "Local Alias" } } }), { mode: 0o600 })
+  assert.equal((await readGroupAliases(directory, account, room)).get(key), "Local Alias")
+  assert.equal((await readGroupAliases(directory, "other-account", room)).size, 0)
+  assert.equal((await readGroupAliases(directory, account, "other@g.us")).size, 0)
+  await chmod(filename, 0o644)
+  assert.equal((await readGroupAliases(directory, account, room)).size, 0, "group/world-readable alias files are ignored")
 })
