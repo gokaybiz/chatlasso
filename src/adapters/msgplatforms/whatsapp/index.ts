@@ -14,7 +14,7 @@ import { messageBody, isControlText } from "../../../core/message.js"
 import { readPersona } from "../../../core/interaction/persona.js"
 import { HistoryStore, readHistory } from "./history.js"
 import { WhatsAppLiveEdits } from "./live-edits.js"
-import { makeWhatsAppParser } from "./messages.js"
+import { makeWhatsAppParser, participantTag, type WhatsAppPublicLabels } from "./messages.js"
 export { makeWhatsAppParser } from "./messages.js"
 import { connect, type Socket, type SocketPurpose } from "./transport.js"
 import { directJid, groupJid, isServiceJid, lidJid, pairingPhone, whatsAppGrants, type WhatsAppOptions } from "./config.js"
@@ -82,7 +82,10 @@ export function makeWhatsAppDriver(options: WhatsAppOptions = {}, overrides: Par
       if (Number(stored.raw.messageTimestamp) * 1000 !== request.timestamp) throw new Error("WhatsApp native request changed")
       return stored // A cancellation has no readable body and cannot authorize a new response.
     }
-    const actual = makeWhatsAppParser(me, false, request.isDirect ? request.chatId : undefined)(stored.raw)
+    const actual = makeWhatsAppParser(me, false, request.isDirect ? request.chatId : undefined, {
+      speakerName: (chat, key) => stored.live.store.speakerName(chat, key),
+      mentionedName: (chat, jid) => { try { return stored.live.store.speakerName(chat, participantTag(chat, jid)) } catch { return undefined } }
+    })(stored.raw)
     if (!actual || actual.text !== request.text || actual.timestamp !== request.timestamp ||
       actual.speakerKey !== request.speakerKey || (actual.replyToId !== undefined && actual.replyToId !== request.replyToId))
       throw new Error("WhatsApp native request changed")
@@ -191,6 +194,32 @@ export function makeWhatsAppDriver(options: WhatsAppOptions = {}, overrides: Par
           const me = verifiedUser()
           if (!me) { end({ kind: "fatal", reason: accountChanged }); return }
           try {
+            // Collect only labels carried by admitted native messages, before row order can matter.
+            // The archive fallback is account-scoped and queried by exact room + verified speaker key.
+            const batchLabels = new Map<string, string>()
+            const labelKey = (chat: string, key: string) => `${chat}\0${key}`
+            for (const candidate of batch) {
+              const chat = candidate.key.remoteJid
+              const direct = typeof chat === "string" && directJid(chat)
+              const canonicalChat = direct ? directPeer(candidate.key) : chat
+              const participantClaims = [candidate.key.participant, candidate.participant, candidate.key.participantAlt]
+              if (!chat || !canonicalChat || !permits(canonicalChat, direct) ||
+                  (direct && [chat, candidate.key.remoteJidAlt].some(isServiceJid)) || participantClaims.some(isServiceJid) ||
+                  (all && !direct && candidate.key.fromMe === false && !participantClaims.some(jid => jid && directJid(jid))) ||
+                  (preOpenKeys.size && candidate.key.id && preOpenKeys.has(memoryDigest(canonicalChat, candidate.key.id)))) continue
+              // Never reopen the body of a replayed or withdrawn live original for presentation.
+              if (!historical && candidate.key.id && liveEdits.hasOriginal(canonicalChat, candidate.key.id)) continue
+              const parsed = makeWhatsAppParser(me, historical, direct ? canonicalChat : undefined)(candidate)
+              if (parsed?.speakerKey && parsed.speakerName && batchLabels.size < 4096)
+                batchLabels.set(labelKey(parsed.chatId, parsed.speakerKey), parsed.speakerName)
+            }
+            const labels: WhatsAppPublicLabels = {
+              speakerName: (chat, key) => batchLabels.get(labelKey(chat, key)) ?? live?.store.speakerName(chat, key),
+              mentionedName: (chat, jid) => {
+                try { return batchLabels.get(labelKey(chat, participantTag(chat, jid))) ?? live?.store.speakerName(chat, participantTag(chat, jid)) }
+                catch { return undefined }
+              }
+            }
             for (const raw of batch) {
               const chat = raw.key.remoteJid
               const direct = typeof chat === "string" && directJid(chat)
@@ -205,7 +234,7 @@ export function makeWhatsAppDriver(options: WhatsAppOptions = {}, overrides: Par
               if (preOpenKeys.size && raw.key.id && preOpenKeys.has(memoryDigest(canonicalChat, raw.key.id))) continue
               const tracked = (id: string) => isTrackedReply?.(canonicalChat, canonicalChat, id) === true
               if (!historical) {
-                const edit = liveEdits.edit(raw, me, live.store)
+                const edit = liveEdits.edit(raw, me, live.store, labels)
                 if (edit) {
                   const event = edit.message
                   const author = envelopeIdentity(edit.quote, me)?.author
@@ -221,7 +250,7 @@ export function makeWhatsAppDriver(options: WhatsAppOptions = {}, overrides: Par
                 emitRoutingTrace(options.routingTrace, { stage: "normalized", outcome: "filtered", chatId: canonicalChat, threadId: canonicalChat, sourceId: raw.key.id })
                 continue
               }
-              const message = makeWhatsAppParser(me, historical, direct ? canonicalChat : undefined)(raw)
+              const message = makeWhatsAppParser(me, historical, direct ? canonicalChat : undefined, labels)(raw)
               if (message && !historical) emitRoutingTrace(options.routingTrace, { stage: "normalized", outcome: "accepted", chatId: message.chatId,
                 threadId: message.threadId, sourceId: message.id, parentId: message.replyToId })
               if (!message || (message.isDirect && message.fromSelf)) {

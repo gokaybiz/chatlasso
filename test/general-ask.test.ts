@@ -61,6 +61,71 @@ test("model intent discards bounded unused chat text and reaches general answeri
   } })
 })
 
+test("implicit history follow-up gets only confirmed parent context while preserving its new scope", async () => {
+  const first = { ...command("Who has the key?", "uncertain"), speaker: "👤", speakerName: null, speakerKey: "private-requester-key" }
+  const second = { ...command("check last 1000 and answer", "followup"), speaker: "👤", speakerName: null, speakerKey: "private-requester-key",
+    timestamp: first.timestamp + 1_000, replyToId: "native:uncertain" }
+  const intentInputs: string[] = [], answerInputs: string[] = []
+  const provider = makeModelProvider(request => Effect.sync(() => {
+    answerInputs.push(request.input)
+    return '{"found":false,"language":"en","answer":"","evidence":[]}'
+  }), {
+    generateIntentText: request => Effect.sync(() => {
+      intentInputs.push(request.input)
+      const input = JSON.parse(request.input) as { utterance: string }
+      return input.utterance.includes("check last 1000")
+        ? '{"kind":"ask","window":"1000","text":null,"needle":null}'
+        : '{"kind":"chat","window":null,"text":null,"needle":null}'
+    }),
+    generateGeneralText: () => Effect.succeed('{"status":"unknown","answer":""}')
+  })
+  const historical = { ...command("Mira has the key.", "evidence"), text: "Mira has the key.", mentionsSelf: false, speaker: "👤", speakerKey: "peer-key", timestamp: first.timestamp - 1_000 }
+  let firstDelivered!: () => void
+  const firstSent = new Promise<void>(resolve => { firstDelivered = resolve })
+  await Effect.runPromise(runBot({
+    run: emit => Effect.promise(async () => { emit(first); await firstSent; await new Promise(resolve => setImmediate(resolve)); emit(second) }),
+    history: request => Effect.succeed({ complete: true, messages: request.id === second.id ? [historical] : [] }),
+    reply: (message, _text, nativeId) => Effect.sync(() => {
+      nativeId?.(`native:${message.id}`)
+      if (message.id === first.id) firstDelivered()
+    })
+  }, provider, { botName: "Gokai", maxMessages: 1_000 }))
+  const plannerPacket = JSON.parse(intentInputs[1]!) as { utterance: string; parentContext: { question: string; response: string } }
+  assert.deepEqual(plannerPacket, { utterance: "check last 1000 and answer", parentContext: {
+    question: "@Gokai Who has the key?", response: replyText("en").generalUnknown
+  } })
+  assert.equal(answerInputs.length, 1)
+  const answerPacket = JSON.parse(answerInputs[0]!) as import("../src/core/evidence/questions.js").AnswerInput
+  assert.equal(answerPacket.question, "@Gokai check last 1000 and answer")
+  assert.equal(answerPacket.messages.length, 1)
+  assert.equal(answerPacket.messages[0]!.text, historical.text)
+  assert.deepEqual(answerPacket.dialogue?.turns.map(turn => [turn.utterance, turn.reply]), [
+    ["@Gokai Who has the key?", replyText("en").generalUnknown]
+  ])
+  assert.deepEqual(answerPacket.ambientContext?.messages.filter(row => row.role === "human").map(row => row.senderRef),
+    ["Person A", "Person B"])
+  assert.doesNotMatch(answerInputs[0]!, /private-requester-key|peer-key/)
+})
+
+test("unnamed ambient senders get distinct local references without exposing sender keys", async () => {
+  const request = command("What did they decide?")
+  let input: string | undefined
+  const provider: SummaryProvider = {
+    summarize: () => Effect.die("unused"), planIntent: () => Effect.succeed({ kind: "chat", window: null, text: null }),
+    answerGeneral: (_question, _language, _subject, context) => Effect.sync(() => {
+      input = JSON.stringify(context)
+      return { status: "answered", answer: "A decision." }
+    })
+  }
+  await Effect.runPromise(runBot({ run: emit => Effect.sync(() => emit(request)), history: () => Effect.succeed({ complete: true, messages: [
+    { ...command("First view", "one"), text: "First view", mentionsSelf: false, speaker: "👤", speakerName: null, speakerKey: "private-key-one", historical: true, timestamp: request.timestamp - 2_000 },
+    { ...command("Second view", "two"), text: "Second view", mentionsSelf: false, speaker: "👤", speakerName: null, speakerKey: "private-key-two", historical: true, timestamp: request.timestamp - 1_000 }
+  ] }), reply: () => Effect.void }, provider, { botName: "Gokai" }))
+  const messages = (JSON.parse(input!) as { messages: readonly { senderRef?: string; text: string }[] }).messages
+  assert.deepEqual(messages.map(row => row.senderRef), ["Person A", "Person B", undefined], JSON.stringify(messages))
+  assert.doesNotMatch(input!, /private-key-one|private-key-two/)
+})
+
 test("general model requests retain a named near-event and confirmed reply-linked dialogue", async () => {
   const first = { ...command("Rana nearly missed the train, but caught it before departure.", "event"), timestamp: Date.now() }
   const second = { ...command("What practical advice would help her next time?", "followup"), timestamp: first.timestamp + 1_000, replyToId: "native:event" }

@@ -2,7 +2,7 @@ import { Effect } from "effect"
 import type { ChatMessage } from "../message.js"
 import type { SummaryProvider } from "../ports/capabilities.js"
 import { emitRoutingTrace, type RoutingTrace } from "../ports/routing-trace.js"
-import { intentInput, resolveIntent, type AskIntent } from "./intent.js"
+import { intentInput, resolveIntent, type AskIntent, type IntentParentContext } from "./intent.js"
 import type { LanguageContext } from "../i18n/language.js"
 import { MAX_NOTE_CHARS, MAX_NOTES, publicMemoryLabel, selectedNotes, type MemoryIdentity, type MemoryStore } from "../ports/memory.js"
 import { copyFor, mentionText, replyText } from "../i18n/catalog.js"
@@ -35,13 +35,15 @@ export const fillSummaryScope = Effect.fn("ChatLasso.fillSummaryScope")(function
 
 /** No history or delivery capability here. Only a checked intent can reach a scoped memory function. */
 export const addressedAction = Effect.fn("ChatLasso.addressedAction")(function*(services: Services, message: ChatMessage,
-  utterance: string, context: LanguageContext, max: number, maxChars: number, isCurrent?: () => boolean): Effect.fn.Return<Action, Error> {
+  utterance: string, context: LanguageContext, max: number, maxChars: number, isCurrent?: () => boolean, parentContext?: IntentParentContext): Effect.fn.Return<Action, Error> {
   const ui = mentionText(context.language), { planner, memory } = services
+  // Optional context must not crowd out an otherwise valid current request.
+  if (parentContext && JSON.stringify(intentInput(utterance, undefined, parentContext)).length > maxChars) parentContext = undefined
   if (!planner.planIntent || JSON.stringify(intentInput(utterance)).length > maxChars) {
     emitRoutingTrace(services.routingTrace, { stage: "intent", outcome: "invalid", kind: "unknown", chatId: message.chatId, threadId: message.threadId, sourceId: message.id })
     return reply(ui.failed)
   }
-  const raw = yield* planner.planIntent(utterance, context)
+  const raw = yield* planner.planIntent(utterance, context, undefined, parentContext)
   const intent = resolveIntent(raw, utterance, max, message.timestamp)
   const kind = intent?.kind === "clarify" ? "clarify" : intent?.kind === "ask" ? "ask" : intent?.kind === "summary" || intent?.kind === "summary-needs-input" ? "summary" : intent?.kind === "weather" ? "weather" : intent?.kind === "chat" ? "general" : intent?.kind === "refuse" ? "refuse" : intent?.kind === "remember" ? "remember" : "unknown"
   emitRoutingTrace(services.routingTrace, { stage: "intent", outcome: intent ? "valid" : "invalid", kind, chatId: message.chatId, threadId: message.threadId, sourceId: message.id })

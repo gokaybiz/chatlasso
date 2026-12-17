@@ -122,9 +122,16 @@ const report = Effect.fn("ChatLasso.report")(function*(
     const knownHumans = new Set((scoped?.messages ?? []).map(row => row.id))
     const initiatingTurns = owned.map(row => row.initiator).filter(row => row.id !== message.id &&
       (!knownHumans.has(row.id) || row.id === causalParent?.initiator.id))
+    const messageById = new Map([...(scoped?.messages ?? []), message].map(row => [row.id, row]))
     const humans = [...(scoped?.messages ?? []).filter(row => row.id !== message.id && row.id !== causalParent?.initiator.id), ...initiatingTurns, message]
-      .map(row => ({ id: row.id, replyToId: "replyToId" in row && typeof row.replyToId === "string" ? row.replyToId : undefined, timestamp: row.timestamp,
-        speaker: row.speaker, role: "human" as const, text: row.text }))
+      .map(row => {
+        const source = messageById.get(row.id)
+        const senderKey = source ? source.speakerKey === null ? undefined : source.speakerKey ?? senderHashOf(source) :
+          "speakerKey" in row ? row.speakerKey ?? row.senderHash : undefined
+        const unnamed = source ? source.speakerName == null : "unnamed" in row && row.unnamed === true
+        return { id: row.id, replyToId: "replyToId" in row && typeof row.replyToId === "string" ? row.replyToId : undefined, timestamp: row.timestamp,
+          speaker: row.speaker, role: "human" as const, text: row.text, ...(unnamed && senderKey && { senderKey, unnamed: true as const }) }
+      })
     const bots = owned.map(row => ({ id: row.id, replyToId: row.replyToId, timestamp: row.timestamp,
       speaker: persona.botName, role: "assistant" as const, text: row.text }))
     const chronological = (a: (typeof humans)[number] | (typeof bots)[number], b: (typeof humans)[number] | (typeof bots)[number]) =>
@@ -148,8 +155,17 @@ const report = Effect.fn("ChatLasso.report")(function*(
     const projectRecent = (rows: typeof boundedRecent) => {
       const unique = [...new Map(rows.map(row => [row.id, row])).values()]
       const positions = new Map(unique.map((row, i) => [row.id, i + 1]))
-      return unique.map(row => ({ speaker: row.speaker, role: row.role, text: row.text,
-        ...(row.replyToId && positions.has(row.replyToId) && { replyToPosition: positions.get(row.replyToId) }) }))
+      const referenceName = (index: number) => {
+        let n = index + 1, suffix = ""
+        while (n > 0) { n--; suffix = String.fromCharCode(65 + n % 26) + suffix; n = Math.floor(n / 26) }
+        return `Person ${suffix}`
+      }
+      const anonymous = new Map<string, string>()
+      for (const row of unique) if (row.role === "human" && row.unnamed && row.senderKey && !anonymous.has(row.senderKey))
+        anonymous.set(row.senderKey, referenceName(anonymous.size))
+      return unique.map(row => ({ speaker: row.speaker, role: row.role,
+        ...(row.role === "human" && row.unnamed && row.senderKey && anonymous.has(row.senderKey) && { senderRef: anonymous.get(row.senderKey) }),
+        text: row.text, ...(row.replyToId && positions.has(row.replyToId) && { replyToPosition: positions.get(row.replyToId) }) }))
     }
     const serialized = () => JSON.stringify({ messages: projectRecent(boundedRecent), notes: boundedNotes })
     while (serialized().length > budget && (boundedRecent.length || boundedNotes.length)) {

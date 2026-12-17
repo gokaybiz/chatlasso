@@ -23,7 +23,26 @@ export function hasProtectedContent(message: NonNullable<WAMessage["message"]>) 
 }
 
 /** Bind authenticated account and native stanza provenance; no identity is inferred from presentation metadata. */
-export const makeWhatsAppParser = (me: Contact, historical: boolean, canonicalDirect?: string): PlatformParser<WAMessage> => raw => {
+export interface WhatsAppPublicLabels {
+  readonly speakerName: (chatId: string, speakerKey: string) => string | undefined
+  readonly mentionedName: (chatId: string, jid: string) => string | undefined
+}
+
+function presentMentions(text: string, mentionedJids: readonly string[] | undefined, chatId: string, ownAliases: ReadonlySet<string>, labels?: WhatsAppPublicLabels) {
+  if (!mentionedJids?.length) return text
+  const tokens = new Map<string, string>()
+  for (const jid of mentionedJids) {
+    if (typeof jid !== "string" || ownAliases.has(jidNormalizedUser(jid))) continue
+    const user = jidDecode(jid)?.user
+    if (!user || !/^\d+$/u.test(user)) continue
+    const label = labels?.mentionedName(chatId, jid)?.trim().replace(/@/gu, "＠")
+    // A public label must never become a leading bot name or an ASCII @handle.
+    tokens.set(user, label ? `＠${label}` : "👤")
+  }
+  return text.replace(/@([0-9]+)(?![\p{L}\p{N}_])/gu, (token, user: string) => tokens.get(user) ?? token)
+}
+
+export const makeWhatsAppParser = (me: Contact, historical: boolean, canonicalDirect?: string, labels?: WhatsAppPublicLabels): PlatformParser<WAMessage> => raw => {
   const { remoteJid, id, fromMe } = raw.key
   const identity = envelopeIdentity(raw, me)
   const timestamp = Number(raw.messageTimestamp) * 1000
@@ -39,15 +58,16 @@ export const makeWhatsAppParser = (me: Contact, historical: boolean, canonicalDi
   const payload = kind === "extendedTextMessage" ? content.extendedTextMessage :
     kind === "imageMessage" || kind === "videoMessage" || kind === "documentMessage" ? content[kind] : undefined
   if (payload?.contextInfo?.expiration || (payload && "viewOnce" in payload && payload.viewOnce)) return
-  const text = kind === "conversation" ? content.conversation : payload && ("text" in payload ? payload.text : "caption" in payload ? payload.caption : undefined)
-  if (!text?.trim()) return
-  const mentionsSelf = payload?.contextInfo?.mentionedJid?.some(jid => ownAliases.has(jidNormalizedUser(jid))) ?? false
+  const sourceText = kind === "conversation" ? content.conversation : payload && ("text" in payload ? payload.text : "caption" in payload ? payload.caption : undefined)
+  if (!sourceText?.trim()) return
+  const context = payload?.contextInfo
+  const text = presentMentions(sourceText, context?.mentionedJid ?? undefined, chatId, ownAliases, labels)
+  const mentionsSelf = context?.mentionedJid?.some(jid => ownAliases.has(jidNormalizedUser(jid))) ?? false
   const selfTokens = new Set([...ownAliases].map(jid => "@" + jidDecode(jid)?.user))
   const textWithoutSelfMention = mentionsSelf ? text.replace(/\S+/g, word => selfTokens.has(word) ? "" : word).trim() : undefined
   const speakerKey = author ? participantTag(chatId, author) : null
   const username = speakerKey && raw.key.participantUsername ? groupUsername(raw.key.participantUsername) : undefined
-  const speakerName = raw.pushName?.trim() || username || null
-  const context = payload?.contextInfo
+  const speakerName = raw.pushName?.trim() || username || (speakerKey ? labels?.speakerName(chatId, speakerKey) : undefined) || null
   if (direct && context?.stanzaId && context.remoteJid != null && context.remoteJid !== remoteJid && context.remoteJid !== chatId) return
   const replyToId = context?.remoteJid == null || context.remoteJid === remoteJid || context.remoteJid === chatId ? context?.stanzaId : undefined
   return {

@@ -35,6 +35,8 @@ export class HistoryStore {
   private readonly insert: StatementSync
   private readonly linkMissing: StatementSync
   private readonly nameMissing: StatementSync
+  private readonly labelMissing: StatementSync
+  private readonly knownSpeakerName: StatementSync
   private readonly newest: StatementSync
   private readonly countMatching: StatementSync
   private readonly oldest: StatementSync
@@ -67,6 +69,10 @@ export class HistoryStore {
       this.linkMissing = this.db.prepare(`UPDATE messages SET reply_to_id=? WHERE chat=? AND id=? AND ts=? AND body=?
         AND body<>'' AND reply_to_id IS NULL AND speaker_key IS ?`)
       this.nameMissing = this.db.prepare(`UPDATE messages SET speaker_name=? WHERE chat=? AND id=? AND ts=? AND body=? AND body<>'' AND speaker_key=? AND speaker_name IS NULL`)
+      this.labelMissing = this.db.prepare(`UPDATE messages SET speaker_name=? WHERE chat=? AND speaker_key=? AND speaker_name IS NULL
+        AND body<>'' AND (ts<? OR (ts=? AND rowid<?))`)
+      this.knownSpeakerName = this.db.prepare(`SELECT speaker_name FROM messages WHERE chat=? AND speaker_key=? AND speaker_name IS NOT NULL
+        ORDER BY ts DESC,rowid DESC LIMIT 1`)
       // Empty bodies are ID receipts, not chat history (including for pagination anchors).
       const prior = "chat=? AND (ts<? OR (ts=? AND rowid<?)) AND body<>''"
       // Old caches may contain peer commands as text. Exclude those before LIMIT, not after paging.
@@ -91,11 +97,18 @@ export class HistoryStore {
     const { changes, lastInsertRowid } = this.insert.run(chatId, id, timestamp, speakerKey, speakerName, body, replyToId)
     return changes === 1 ? Number(lastInsertRowid) : undefined
   }
+  /** Public labels are scoped to this authenticated account archive, room, and exact verified speaker key. */
+  speakerName(chatId: string, speakerKey: string) {
+    if (!/^[0-9a-f]{64}$/u.test(speakerKey)) return undefined
+    const row = this.knownSpeakerName.get(chatId, speakerKey)
+    return typeof row?.speaker_name === "string" && row.speaker_name.trim() ? row.speaker_name : undefined
+  }
   remember(m: ChatMessage) {
     const replyToId = m.replyToId && m.text.trim() ? m.replyToId : null
     const inserted = this.insertOnce(m.chatId, m.id, m.timestamp, m.speakerKey ?? null, m.speakerName ?? null, m.text, replyToId)
-    if (inserted === undefined && m.speakerKey && m.speakerName) {
-      this.nameMissing.run(m.speakerName, m.chatId, m.id, m.timestamp, m.text, m.speakerKey)
+    if (m.speakerKey && m.speakerName) {
+      if (inserted === undefined) this.nameMissing.run(m.speakerName, m.chatId, m.id, m.timestamp, m.text, m.speakerKey)
+      else this.labelMissing.run(m.speakerName, m.chatId, m.speakerKey, m.timestamp, m.timestamp, inserted)
     }
     if (inserted === undefined && replyToId) this.linkMissing.run(replyToId, m.chatId, m.id, m.timestamp, m.text, m.speakerKey ?? null)
     return inserted

@@ -69,6 +69,8 @@ export const MAX_AMBIENT_MESSAGES = 100
 export interface AmbientMessage {
   readonly speaker: string
   readonly role: "human" | "assistant"
+  /** Packet-local pseudonym for a stable but unnamed human; never a native identity. */
+  readonly senderRef?: string
   readonly text: string
   readonly replyToPosition?: number
 }

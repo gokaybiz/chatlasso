@@ -227,8 +227,17 @@ export const runBot = Effect.fn("ChatLasso.run")(function*(driver: ChatDriver, p
   // Both ordinary addressing and a new task attached to a scope prompt use the same dispatcher.
   const handleAddressed: (message: ChatMessage, utterance: string, language: string, parent: Exclude<ReplyTarget, { readonly kind: "summary-scope" | "conversation" | "weather" }> | undefined, current: () => boolean, contextParent?: ReplyTarget, deliveryCheckpoint?: number) => Effect.Effect<void, Error> = Effect.fnUntraced(function*(message: ChatMessage, utterance: string, language: string,
     parent: Exclude<ReplyTarget, { readonly kind: "summary-scope" | "conversation" | "weather" }> | undefined, current: () => boolean, contextParent?: ReplyTarget, deliveryCheckpoint?: number): Effect.fn.Return<void, Error> {
+    const parentContext = contextParent && parentConfirmed(contextParent, message) &&
+      (contextParent.kind === "conversation" || contextParent.kind === "standalone")
+      ? replies.ownedParent(contextParent, message) : undefined
+    const intentParent = parentContext ? {
+      question: parentContext.initiator.text.slice(0, 600),
+      response: parentContext.text.slice(0, 600)
+    } : undefined
+    const conversationFollowup = parentContext ? { kind: "standalone" as const, language,
+      turns: [{ utterance: parentContext.initiator.text, author: "user", reply: parentContext.text, sources: [] }] } : undefined
     const planned = yield* revisions.generate(message, addressedAction({ planner: provider, memory: options.memory, identity: driver.memoryIdentity && (r => driver.memoryIdentity!(r)), routingTrace: options.routingTrace },
-      message, utterance, { language, botName }, max, maxChars, current).pipe(
+      message, utterance, { language, botName }, max, maxChars, current, intentParent).pipe(
       Effect.catch(() => {
         emitRoutingTrace(options.routingTrace, { stage: "intent", outcome: "invalid", kind: "unknown", chatId: message.chatId, threadId: message.threadId, sourceId: message.id })
         return Effect.succeed({ kind: "reply" as const, text: mentionText(language).failed })
@@ -276,7 +285,7 @@ export const runBot = Effect.fn("ChatLasso.run")(function*(driver: ChatDriver, p
     }
     const inherit = !action.explicitWindow && target?.kind === "grounded" ? target : undefined
     if (inherit) return yield* groundedJob(inherit, message.text)
-    return yield* handleTask({ message, task: { kind: "ask", window: action.window, question: message.text }, followup: target, deliveryCheckpoint,
+    return yield* handleTask({ message, task: { kind: "ask", window: action.window, question: message.text }, followup: target ?? conversationFollowup, deliveryCheckpoint,
       ...(!action.explicitWindow && { autoSearch: true as const }) })
   })
 

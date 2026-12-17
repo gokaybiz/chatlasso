@@ -1,6 +1,7 @@
 import { Effect, Exit } from "effect"
 import type { ChatDriver, ReplyReceipt } from "../ports/capabilities.js"
 import type { ChatMessage } from "../message.js"
+import { senderHashOf } from "../evidence/sender-privacy.js"
 import { emitRoutingTrace, type RoutingTrace } from "../ports/routing-trace.js"
 
 export interface OwnedReplyContext {
@@ -9,7 +10,9 @@ export interface OwnedReplyContext {
   readonly text: string
   readonly timestamp: number
   readonly ordinal: number
-  readonly initiator: { readonly id: string; readonly speaker: string; readonly text: string; readonly timestamp: number; readonly replyToId?: string }
+  readonly initiator: { readonly id: string; readonly speaker: string; readonly text: string; readonly timestamp: number; readonly replyToId?: string;
+    /** Internal attribution metadata, projected only to a packet-local reference when unnamed. */
+    readonly speakerKey?: string; readonly senderHash?: string; readonly unnamed?: true }
   readonly expires: number
   readonly chatId: string
   readonly threadId: string
@@ -169,7 +172,8 @@ export class AskReplies {
         if (succeeded && isCurrent() && response.lastId) {
           response.owned = { id: response.lastId, replyToId: message.id, text, timestamp: Date.now(), ordinal: ++this.deliveryOrdinal,
             initiator: { id: message.id, speaker: message.speaker, text: message.text, timestamp: message.timestamp,
-              ...(message.replyToId && { replyToId: message.replyToId }) },
+              ...(message.replyToId && { replyToId: message.replyToId }), ...(message.speakerKey && { speakerKey: message.speakerKey }),
+              ...(senderHashOf(message) && { senderHash: senderHashOf(message) }), ...(message.speakerName == null && { unnamed: true as const }) },
             expires: response.expires, chatId: message.chatId, threadId: message.threadId }
         }
         if (target) {

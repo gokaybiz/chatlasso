@@ -388,6 +388,15 @@ test("the parser strips only authenticated PN/LID mentions and handles caption t
   assert.equal(candidate("@9999 Neden?\n  Ne zaman?", [lid]).textWithoutSelfMention, "Neden?\n  Ne zaman?")
   assert.equal(candidate("@99990 recap our last three messages",[lid]).textWithoutSelfMention,"@99990 recap our last three messages")
   assert.equal(candidate("@9999 recap our last three messages",[]).mentionsSelf,false)
+  const labels = { speakerName: () => undefined, mentionedName: (_chat: string, jid: string) => jid === "2222@lid" ? "Rana" : jid === "7777@lid" ? "Gokai" : undefined }
+  const withLabels = makeWhatsAppParser(me, false, undefined, labels)
+  const nativeMention = (text: string, mentionedJid: string[]) => withLabels({ ...raw("native-mention", 10, ""),
+    message: { extendedTextMessage: { text, contextInfo: { mentionedJid } } } })!
+  assert.equal(nativeMention("Hi @2222 and @3333, number 42", ["2222@lid", "3333@lid"]).text, "Hi ＠Rana and 👤, number 42")
+  const thirdParty = nativeMention("@7777 hello", ["7777@lid"])
+  assert.equal(thirdParty.text, "＠Gokai hello")
+  assert.equal(addressedText("Gokai", thirdParty.text), undefined)
+  assert.equal(nativeMention("literal @2222", ["3333@lid"]).text, "literal @2222")
   for (const chat of ["status@broadcast","abc@newsletter","123@broadcast"]) assert.equal(parseLive(raw("x",10,"x",chat)),undefined)
   assert.equal(parseLive(raw("x",10,"x",pn)), undefined, "a PN-only direct envelope has no stable peer identity")
   const lidMessage = raw("lid-direct", 10, "x", "9876@lid")
@@ -1247,7 +1256,7 @@ test("history captures labels per row and binds authors only through native LIDs
   assert.equal(noIdentityA.speaker, noIdentityB.speaker, "unlinked group participants are not assigned transferable author identities")
   store.remember(missing); store.remember(named); store.remember(noIdentityA); store.remember(noIdentityB)
   const selected = store.select({ chatId: room, threadId: room, id: "anchor", timestamp: 100_000, speaker: "operator", text: "/ask", fromSelf: false, isDirect: false, mentionsSelf: false, historical: false }, { limit: 4 })
-  assert.equal(selected[0]!.speaker, "Participant", "a later push name is not backfilled onto an older archive row")
+  assert.equal(selected[0]!.speaker, named.speaker, "a verified same-author public label backfills an older archive row")
   assert.equal(selected[1]!.speaker, named.speaker)
   assert.equal(selected[2]!.speaker, selected[3]!.speaker)
   assert.ok(selected[0]!.speakerKey); assert.equal(selected[0]!.speakerKey, selected[1]!.speakerKey)
@@ -1256,7 +1265,7 @@ test("history captures labels per row and binds authors only through native LIDs
   assert.equal(selected[2]!.speakerKey, null); assert.equal(selected[3]!.speakerKey, null)
   store.remember({ ...named, id: "changed", speaker: "Different name" })
   const later = store.select({ ...missing, timestamp: 100_000, id: "later" }, { limit: 10 })
-  assert.equal(later.find(m => m.id === "old")!.speaker, missing.speaker)
+  assert.equal(later.find(m => m.id === "old")!.speaker, named.speaker)
   assert.equal(later.find(m => m.id === "changed")!.speaker, "Ayşe Yılmaz", "presentation text does not replace stored identity/name fields")
 })
 
@@ -1437,8 +1446,57 @@ test("group username on the native live key fills only the matching anonymous hi
     assert.equal(store.remember({ ...live, ...changes }), undefined); assert.equal(select()[0]?.speakerName, null)
   }
   assert.equal(store.remember(live), undefined); assert.equal(select()[0]?.speakerName, "rana_OS"); assert.equal(select()[0]?.sequence, seq)
+  const exactKey = participantTag(room, "90001@lid")
+  assert.equal(store.speakerName(room, exactKey), "rana_OS")
+  assert.equal(store.speakerName("foreign@g.us", exactKey), undefined, "labels do not cross rooms")
+  assert.equal(store.speakerName(room, participantTag(room, "3333@lid")), undefined, "labels do not cross authors")
   store.remember(parse({ ...fullMessage, pushName: "A different name" })); assert.equal(select()[0]?.speakerName, "rana_OS")
+  const reopened = new HistoryStore(root, me.lid)
+  assert.equal(reopened.speakerName(room, exactKey), "rana_OS", "verified labels survive archive restart")
+  reopened.close()
   store.reserveId(room, "receipt", live.timestamp); store.remember({ ...live, id: "receipt" }); assert.equal(select().length, 1)
+})
+
+test("the production WhatsApp archive resolves raw.participant history from a later same-room public label", async t => {
+  const { root } = await profile(t, true), { sock, ev } = fakeSocket(me), stop = new AbortController()
+  const old = { ...raw("old-unnamed", 100, "Earlier text."), pushName: undefined, participant: "90001@lid",
+    key: { remoteJid: room, id: "old-unnamed", fromMe: false, participantAlt: pn } }
+  const named = { ...raw("new-named", 200, "Later text."), pushName: undefined,
+    key: { remoteJid: room, id: "new-named", fromMe: false, participant: "90001@lid", participantAlt: pn, participantUsername: "rana_OS" } }
+  const anchor = raw("anchor", 300, "Anchor text.")
+  let anchorReady!: (message: ChatMessage) => void, editReady!: (message: ChatMessage) => void
+  const received = new Promise<ChatMessage>(resolve => { anchorReady = resolve }), edited = new Promise<ChatMessage>(resolve => { editReady = resolve })
+  const driver = selectedGroups({ stateDir: root }, { connect: () => {
+    setImmediate(() => { ev.emit("connection.update", { connection: "open" }); notify(ev, [old]); notify(ev, [named, anchor]) })
+    return sock
+  } })
+  const run = Effect.runPromise(driver.run(message => {
+    if (message.id === anchor.key.id) anchorReady(message)
+    if (message.id === old.key.id && message.revision) editReady(message)
+  }, undefined, () => false), { signal: stop.signal })
+  t.after(async () => { stop.abort(); await run.catch(() => {}) })
+  const request = await received
+  const page = await Effect.runPromise(driver.history(request, { limit: 5 }))
+  assert.equal(page.messages.find(message => message.id === old.key.id)?.speakerName, "rana_OS")
+  assert.equal(page.messages.find(message => message.id === old.key.id)?.speakerKey, makeWhatsAppParser(me, true)(old)?.speakerKey)
+  assert.equal(page.messages.find(message => message.id === old.key.id)?.speaker, "rana_OS")
+
+  const laterGokai = { ...raw("gokai-label", 250, "Later name."), pushName: "Gokai",
+    key: { remoteJid: room, id: "gokai-label", fromMe: false, participant: "7777@lid", participantAlt: pn } }
+  notify(ev, [laterGokai])
+  const generated = await generateWAMessageContent({ text: "ordinary @90001 and @7777", edit: { remoteJid: room, id: old.key.id!, fromMe: false } }, sdkTextGeneration)
+  generated.protocolMessage!.editedMessage!.extendedTextMessage!.contextInfo = { mentionedJid: ["90001@lid", "7777@lid"] }
+  const protocol = proto.Message.decode(proto.Message.encode(generated).finish())
+  notify(ev, [{ key: { remoteJid: room, id: "edit-old-unnamed", fromMe: false, participant: "90001@lid", participantAlt: pn },
+    messageTimestamp: 300, message: protocol }])
+  const revision = await edited
+  assert.equal(revision.speakerName, "rana_OS", "the authenticated edit inherits the exact same-room learned source label")
+  assert.equal(revision.speakerKey, makeWhatsAppParser(me, true)(old)?.speakerKey)
+  assert.equal(revision.text, "ordinary ＠rana_OS and ＠Gokai", "numeric mentions use verified room-specific public labels")
+  assert.equal(revision.mentionsSelf, false, "a participant named Gokai cannot manufacture an authenticated self-mention")
+  assert.equal(revision.textWithoutSelfMention, undefined)
+  stop.abort()
+  await assert.rejects(run)
 })
 
 test("an addressed history question posts one quoted fallback or grounded answer in its allowed group", { timeout: 5000 }, async t => {

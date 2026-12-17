@@ -13,8 +13,16 @@ export const IntentPlanSchema = Schema.Struct({
 })
 export type IntentPlan = typeof IntentPlanSchema.Type
 const decodePlan = Schema.decodeUnknownOption(IntentPlanSchema, { onExcessProperty: "error" })
-export const intentInput = (utterance: string, missing?: SummarySlot["missing"]) =>
-  missing === undefined ? { utterance } : { utterance, missingSummaryArgument: missing }
+export interface IntentParentContext {
+  /** Confirmed bot exchange, offered only to interpret the current request. */
+  readonly question: string
+  readonly response: string
+}
+export const intentInput = (utterance: string, missing?: SummarySlot["missing"], parent?: IntentParentContext) => ({
+  utterance,
+  ...(missing !== undefined && { missingSummaryArgument: missing }),
+  ...(parent && { parentContext: parent })
+})
 
 export interface AskIntent {
   readonly kind: "ask"

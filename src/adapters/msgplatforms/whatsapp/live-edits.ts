@@ -2,7 +2,7 @@ import { aesDecryptGCM, hmacSign, jidNormalizedUser, proto, type Contact, type W
 import { directJid } from "./config.js"
 import type { ChatMessage } from "../../../core/bot.js"
 import { envelopeIdentity, nativePhoneJid } from "./identity.js"
-import { hasProtectedContent, makeWhatsAppParser } from "./messages.js"
+import { hasProtectedContent, makeWhatsAppParser, type WhatsAppPublicLabels } from "./messages.js"
 import type { HistoryStore } from "./history.js"
 
 const MAX_SOURCES = 4_096
@@ -123,7 +123,7 @@ export class WhatsAppLiveEdits {
   }
 
   /** Outer wrappers expose protocol headers; replacement content requires authenticated live-source proof. */
-  edit(raw: WAMessage, me: Contact, store: HistoryStore): { readonly message: ChatMessage; readonly quote: WAMessage } | undefined {
+  edit(raw: WAMessage, me: Contact, store: HistoryStore, labels?: WhatsAppPublicLabels): { readonly message: ChatMessage; readonly quote: WAMessage } | undefined {
     if (this.closed) return
     const outer = envelopeIdentity(raw, me)
     if (!outer || (outer.chat !== raw.key.remoteJid && !outer.direct)) return
@@ -206,7 +206,7 @@ export class WhatsAppLiveEdits {
       messageTimestamp: Math.floor(source.timestamp / 1000),
       message: editedMessage
     } as WAMessage
-    const parsed = protectedPayload ? undefined : makeWhatsAppParser(me, false, source.direct ? source.chat : undefined)(wrapped)
+    const parsed = protectedPayload ? undefined : makeWhatsAppParser(me, false, source.direct ? source.chat : undefined, labels)(wrapped)
     if (parsed?.replyToId && parsed.replyToId !== source.parent) return
     source.version.latestEditStamp = editedAt
     store.invalidateOriginal({
@@ -216,10 +216,13 @@ export class WhatsAppLiveEdits {
       mentionsSelf: false, historical: false
     })
     const revision = Object.freeze({ sequence: editedAt, editedAt })
+    const speakerName = source.speakerName ?? (source.speakerKey ? labels?.speakerName(source.chat, source.speakerKey) : undefined) ?? null
     const message = Object.freeze({
       chatId: source.chat, threadId: source.chat, id: source.id, timestamp: source.timestamp,
       sequence: source.sequence, ...(source.parent ? { replyToId: source.parent } : {}),
-      speaker: source.speaker, speakerKey: source.speakerKey, speakerName: source.speakerName,
+      speaker: speakerName ?? source.speaker,
+      speakerKey: source.speakerKey,
+      speakerName,
       ...(source.senderHash ? { senderHash: source.senderHash } : {}),
       text: parsed?.text ?? "", fromSelf: source.fromSelf, isDirect: source.direct,
       mentionsSelf: parsed?.mentionsSelf ?? false,
