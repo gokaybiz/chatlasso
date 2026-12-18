@@ -4,7 +4,7 @@ import { Effect, Fiber } from "effect"
 import { makeNumbatCalculator } from "../src/adapters/calculator/numbat.js"
 
 const now = Date.parse("2026-01-02T12:00:00Z")
-const xml = `<?xml version="1.0" encoding="UTF-8"?>\n<gesmes:Envelope xmlns:gesmes="http://www.gesmes.org/xml/2002-08-01" xmlns="http://www.ecb.int/vocabulary/2002-08-01/eurofxref"><Cube><Cube time="2026-01-02"><Cube currency="SEK" rate="11"/><Cube currency="USD" rate="1.1"/></Cube></Cube></gesmes:Envelope>`
+const xml = `<?xml version="1.0" encoding="UTF-8"?>\n<gesmes:Envelope xmlns:gesmes="http://www.gesmes.org/xml/2002-08-01" xmlns="http://www.ecb.int/vocabulary/2002-08-01/eurofxref"><Cube><Cube time="2026-01-02"><Cube currency="SEK" rate="11"/><Cube currency="USD" rate="1.1"/><Cube currency="GBP" rate="0.8"/><Cube currency="CAD" rate="1.5"/><Cube currency="JPY" rate="160"/></Cube></Cube></gesmes:Envelope>`
 const fixtureFetch = async (_url: string | URL | Request, init?: RequestInit) => {
   assert.equal(new URL(String(_url)).href, "https://www.ecb.europa.eu/stats/eurofxref/eurofxref-daily.xml")
   assert.equal(init?.redirect, "error")
@@ -17,6 +17,10 @@ test("bundled Numbat calculates math and unit conversions in an isolated worker"
   assert.equal((await run(calculator, "2 + 2")).value, "4")
   assert.equal((await run(calculator, "50 m / (5 km/h) -> s")).value, "36 s")
   assert.equal((await run(calculator, "sqrt(9) + sin(pi/2)")).value, "4")
+  assert.equal((await run(calculator, "sqrt((3 m)^2 + (4 m)^2) -> m")).value, "5 m")
+  assert.equal((await run(calculator, "(15 GBP + 18 EUR) -> CAD", ["GBP", "EUR", "CAD"])).value, "55.125 CAD")
+  assert.equal((await run(calculator, "(15 GBP + 18 EUR) -> JPY", ["GBP", "EUR", "JPY"])).value, "5880 JPY")
+  assert.equal((await run(calculator, "(10 EUR + 20 CAD) -> CAD", ["EUR", "CAD"])).value, "35 CAD")
   await assert.rejects(run(calculator, "1 / 0"))
   await assert.rejects(run(calculator, "1; quit"))
   await assert.rejects(run(calculator, "1 + (2 * 3"))
@@ -46,6 +50,8 @@ test("fixture ECB rates are fetched once, cached, and return a date", async () =
   assert.equal(requests, 1)
   await assert.rejects(run(calculator, "10 EUR -> SEK", ["EUR"]))
   await assert.rejects(run(calculator, "10 EUR -> XYZ", ["EUR", "SEK"]))
+  await assert.rejects(run(calculator, "(15 GBP + 18 EUR) -> CAD", ["GBP", "EUR"]))
+  await assert.rejects(run(calculator, "(15 GBP + 18 EUR) -> CAD", ["GBP", "CAD", "USD"]))
 })
 
 test("invalid requests, unavailable rates, and oversized inputs fail closed", async () => {

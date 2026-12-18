@@ -22,7 +22,7 @@ import { isEligibleQuotedOriginal, QuotedAuthorizeResultSchema, QuotedResolveRes
 import type { SummaryDecision } from "./summary/scope.js"
 import { makeWeatherHandler } from "./weather/handler.js"
 import { emitRoutingTrace } from "./ports/routing-trace.js"
-import { CalculationInputSchema, CalculationPacketSchema, resolveCalculationPlan, calculationAnswerMatches, validRateProvenance } from "./calculation.js"
+import { CalculationInputSchema, CalculationPacketSchema, resolveCalculationPlan, calculationAnswerCoversFinals, validRateProvenance, type CalculationPacket } from "./calculation.js"
 
 export type { TopicInput, TopicReport } from "./evidence/activity-topics.js"
 export { SummarySchema, type Summary } from "./summary/content.js"
@@ -253,33 +253,58 @@ export const runBot = Effect.fn("ChatLasso.run")(function*(driver: ChatDriver, p
       const unavailable = replyText(language).generalFailed
       const calculator = options.calculator
       if (!calculator || !provider.planCalculation || !provider.answerCalculation || !provider.verifyCalculation) return yield* sendReply(message, unavailable)
-      const input = { utterance, ...(intentParent && { parent: intentParent }) }
-      if (JSON.stringify(input).length > maxChars || Option.isNone(Schema.decodeUnknownOption(CalculationInputSchema, { onExcessProperty: "error" })(input))) return yield* sendReply(message, unavailable)
-      const planResult = yield* revisions.generate(message, provider.planCalculation(input, { language, botName }).pipe(
-        Effect.map(resolveCalculationPlan), Effect.catch(() => Effect.succeed(undefined))))
-      if (Option.isNone(planResult) || !current()) return
-      const plan = planResult.value
-      if (!plan || plan.kind === "unavailable") return yield* sendReply(message, unavailable)
-      if (plan.kind === "clarify") return yield* sendReply(message, mentionText(language).clarify)
-      const request = { expression: plan.expression!, currencies: plan.currencies }
-      const result = yield* revisions.generate(message, calculator.calculate(request).pipe(Effect.catch(() => Effect.succeed(undefined))))
-      if (Option.isNone(result) || !current() || (contextParent && !parentConfirmed(contextParent, message))) return
-      if (!result.value) return yield* sendReply(message, unavailable)
-      const rawPacket = { utterance, ...(intentParent && { parent: intentParent }), request, result: result.value }
+      const observations: CalculationPacket["observations"][number][] = []
+      const expressions = new Set<string>()
+      let finished = false
+      for (let round = 0; round < 3 && !finished; round++) {
+        const input = { utterance, ...(intentParent && { parent: intentParent }), observations: [...observations], round }
+        if (JSON.stringify(input).length > maxChars || Option.isNone(Schema.decodeUnknownOption(CalculationInputSchema, { onExcessProperty: "error" })(input))) return yield* sendReply(message, unavailable)
+        const planned = yield* revisions.generate(message, provider.planCalculation(input, { language, botName }).pipe(
+          Effect.map(resolveCalculationPlan), Effect.catch(() => Effect.succeed(undefined))))
+        if (Option.isNone(planned) || !current() || (contextParent && !parentConfirmed(contextParent, message))) return
+        const plan = planned.value
+        if (!plan) return yield* sendReply(message, unavailable)
+        if (plan.kind === "clarify") return observations.length ? yield* sendReply(message, unavailable) : yield* sendReply(message, mentionText(language).clarify)
+        if (plan.kind === "unavailable") return yield* sendReply(message, unavailable)
+        if (plan.kind === "finish") {
+          if (!observations.some(observation => observation.request.final)) return yield* sendReply(message, unavailable)
+          finished = true
+          break
+        }
+        if (observations.length + plan.calls.length > 6) return yield* sendReply(message, unavailable)
+        for (const call of plan.calls) {
+          if (expressions.has(call.expression)) return yield* sendReply(message, unavailable)
+          expressions.add(call.expression)
+          const request = { expression: call.expression, currencies: call.currencies }
+          const result = yield* revisions.generate(message, calculator.calculate(request).pipe(Effect.catch(() => Effect.succeed(undefined))))
+          if (Option.isNone(result) || !current() || (contextParent && !parentConfirmed(contextParent, message))) return
+          if (!result.value || !validRateProvenance(request, result.value)) return yield* sendReply(message, unavailable)
+          observations.push({ request: { ...request, final: call.final }, result: result.value })
+          const rateDates = new Set(observations.filter(item => item.request.currencies.length).map(item => item.result.rateDate))
+          if (rateDates.size > 1 || (rateDates.has(undefined) && observations.some(item => item.request.currencies.length))) return yield* sendReply(message, unavailable)
+        }
+        if (!plan.more) {
+          if (!observations.some(observation => observation.request.final)) return yield* sendReply(message, unavailable)
+          finished = true
+        } else if (round === 2 || observations.length >= 6) return yield* sendReply(message, unavailable)
+      }
+      if (!finished || !current() || (contextParent && !parentConfirmed(contextParent, message))) return
+      const rawPacket = { utterance, ...(intentParent && { parent: intentParent }), observations: [...observations] }
       const decodedPacket = Schema.decodeUnknownOption(CalculationPacketSchema, { onExcessProperty: "error" })(rawPacket)
-      if (Option.isNone(decodedPacket) || !validRateProvenance(request, decodedPacket.value.result)) return yield* sendReply(message, unavailable)
+      if (Option.isNone(decodedPacket)) return yield* sendReply(message, unavailable)
       const packet = decodedPacket.value
       const answer = yield* revisions.generate(message, provider.answerCalculation(packet, { language, botName }).pipe(Effect.catch(() => Effect.succeed(undefined))))
-      if (Option.isNone(answer) || !current()) return
+      if (Option.isNone(answer) || !current() || (contextParent && !parentConfirmed(contextParent, message))) return
       if (!answer.value) return yield* sendReply(message, unavailable)
-      const answerText = answer.value.answer, calculationResult = result.value
+      const answerText = answer.value.answer
       const check = { packet, answer: answerText }
       const verified = yield* revisions.generate(message, provider.verifyCalculation(check, { language, botName }).pipe(
         Effect.mapError(() => new Error("Calculation verification unavailable")),
-        Effect.map(value => value && calculationAnswerMatches(answerText, calculationResult)), Effect.catch(() => Effect.succeed(false))))
+        Effect.map(value => value && calculationAnswerCoversFinals(answerText, packet.observations)), Effect.catch(() => Effect.succeed(false))))
       if (Option.isNone(verified) || !current() || (contextParent && !parentConfirmed(contextParent, message))) return
       if (!verified.value) return yield* sendReply(message, unavailable)
-      const attribution = calculationResult.rateDate ? `\nECB · ${calculationResult.rateDate}` : ""
+      const rateDate = packet.observations.find(item => item.request.currencies.length)?.result.rateDate
+      const attribution = rateDate ? `\nECB · ${rateDate}` : ""
       const text = answerText + attribution
       return yield* sendReply(message, text, { kind: "standalone", language, turns: appendStandaloneTurn([], utterance, text) })
     }

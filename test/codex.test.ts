@@ -332,7 +332,7 @@ test("Codex exposes the calculation writer on its existing strict transport", as
   try {
     const provider = makeCodexProvider({ executable: fixture.script })
     assert.deepEqual(await Effect.runPromise(provider.answerCalculation!({ utterance:"calculate 2 plus 2",
-      request:{ expression:"2 + 2", currencies:[] }, result:{ value:"4" } })), { answer:"The result is 4." })
+      observations:[{ request:{ expression:"2 + 2", currencies:[], final:true }, result:{ value:"4" } }] })), { answer:"The result is 4." })
   } finally { await rm(fixture.dir, { recursive:true, force:true }) }
 })
 

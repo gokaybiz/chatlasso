@@ -8,7 +8,7 @@ const MAX_XML_BYTES = 64 * 1024
 const FETCH_TIMEOUT_MS = 4_000
 const CALCULATION_TIMEOUT_MS = 2_000
 const CACHE_TTL_MS = 30 * 60_000
-const MAX_CURRENCIES = 2
+const MAX_CURRENCIES = 6
 const MAX_WAITING = 16
 const failed = () => new Error("Calculation unavailable or invalid.")
 type Fetcher = typeof fetch
@@ -69,9 +69,10 @@ function validateRequest(request: CalculationRequest): string[] {
   const codes = Array.from(request.currencies)
   if (request.expression.length < 1 || request.expression.length > 256 || codes.some(code => typeof code !== "string" || !/^[A-Z]{3}$/.test(code)) || new Set(codes).size !== codes.length) throw failed()
   const mentioned = [...request.expression.matchAll(/\b[A-Z]{3}\b/g)].map(match => match[0])
-  if (mentioned.length === 0 && codes.length !== 0 || mentioned.length > 0 && (codes.length !== 2 || new Set(mentioned).size !== 2 || mentioned.some(code => !codes.includes(code)))) throw failed()
+  const unique = [...new Set(mentioned)]
+  if (unique.length !== codes.length || unique.some(code => !codes.includes(code))) throw failed()
   validate(request.expression, codes)
-  if (codes.length && (mentioned.length !== 2 || mentioned[0] !== codes[0] || !request.expression.trimEnd().endsWith(`-> ${codes[1]}`))) throw failed()
+  if (codes.length && !/->\s*[A-Z]{3}$/.test(request.expression.trim())) throw failed()
   return codes
 }
 
@@ -109,6 +110,7 @@ export function makeNumbatCalculator(options: NumbatCalculatorOptions = {}): Cal
     return rates
   }
   const runWorker = async (signal: AbortSignal, expression: string, currencies: readonly string[], rates?: Rates) => {
+    const target = expression.trim().match(/->\s*([A-Z]{3})$/)?.[1]
     const worker = new Worker(new URL("./worker.mjs", import.meta.url), {
       resourceLimits: { maxOldGenerationSizeMb: 48, maxYoungGenerationSizeMb: 16, stackSizeMb: 4 },
       execArgv: []
@@ -126,7 +128,7 @@ export function makeNumbatCalculator(options: NumbatCalculatorOptions = {}): Cal
       signal.addEventListener("abort", abort, { once: true })
       worker.once("message", (message: unknown) => {
         if (typeof message !== "object" || message === null || !("ok" in message) || message.ok !== true || !("value" in message) || typeof message.value !== "string") finish(failed())
-        else if (currencies.length === 2 && !message.value.endsWith(` ${currencies[1]}`)) finish(failed())
+        else if (currencies.length && (!target || !message.value.endsWith(` ${target}`))) finish(failed())
         else finish(undefined, message.value)
       })
       worker.once("error", () => finish(failed()))

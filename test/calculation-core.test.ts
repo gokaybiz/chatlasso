@@ -3,7 +3,9 @@ import { test } from "node:test"
 import { Effect } from "effect"
 import { runBot, type ChatDriver, type ChatMessage, type SummaryProvider } from "../src/core/bot.js"
 import type { CalculatorService } from "../src/core/ports/calculator.js"
-import { calculationAnswerMatches, resolveCalculationPlan } from "../src/core/calculation.js"
+import { makeNumbatCalculator } from "../src/adapters/calculator/numbat.js"
+import { calculationAnswerMatches, calculationAnswerCoversFinals, resolveCalculationPlan } from "../src/core/calculation.js"
+import { makeModelProvider } from "../src/core/model.js"
 import { resolveIntent } from "../src/core/interaction/intent.js"
 
 const now = Date.UTC(2025, 0, 1)
@@ -13,7 +15,7 @@ const never = () => Effect.die("unexpected")
 const provider: SummaryProvider = {
   summarize: never,
   planIntent: () => Effect.succeed({ kind:"calculate", window:null, text:null, needle:null }),
-  planCalculation: () => Effect.succeed({ kind:"calculate", expression:"80 * 15 / 100", currencies:[] }),
+  planCalculation: () => Effect.succeed({ kind:"calculate", calls:[{ expression:"80 * 15 / 100", currencies:[], final:true }], more:false }),
   answerCalculation: () => Effect.succeed({ answer:"15% of 80 is 12." }),
   verifyCalculation: () => Effect.succeed(true)
 }
@@ -28,11 +30,16 @@ let replies: string[] = []
 test("calculate intent is strict and does not infer a quantitative operation from arbitrary text", () => {
   assert.deepEqual(resolveIntent({ kind:"calculate", window:null, text:null, needle:null }, "compute this", 20, now), { kind:"calculate" })
   assert.equal(resolveIntent({ kind:"calculate", window:"yesterday", text:null, needle:null }, "compute this", 20, now), undefined)
-  assert.deepEqual(resolveCalculationPlan({ kind:"calculate", expression:"80 * 15 / 100", currencies:[] }), { kind:"calculate", expression:"80 * 15 / 100", currencies:[] })
-  assert.deepEqual(resolveCalculationPlan({ kind:"calculate", expression:"42000 SEK -> EUR", currencies:["SEK","EUR"] }),
-    { kind:"calculate", expression:"42000 SEK -> EUR", currencies:["SEK","EUR"] })
-  assert.equal(resolveCalculationPlan({ kind:"calculate", expression:"42000 SEK -> EUR", currencies:["EUR","SEK"] }), undefined)
-  assert.equal(resolveCalculationPlan({ kind:"calculate", expression:"80 * 15 / 100", currencies:["USD","EUR"] }), undefined)
+  assert.deepEqual(resolveCalculationPlan({ kind:"calculate", calls:[{ expression:"80 * 15 / 100", currencies:[], final:true }], more:false }),
+    { kind:"calculate", calls:[{ expression:"80 * 15 / 100", currencies:[], final:true }], more:false })
+  assert.deepEqual(resolveCalculationPlan({ kind:"calculate", calls:[{ expression:"(15 GBP + 18 EUR) -> CAD", currencies:["GBP","EUR","CAD"], final:true }], more:false }),
+    { kind:"calculate", calls:[{ expression:"(15 GBP + 18 EUR) -> CAD", currencies:["GBP","EUR","CAD"], final:true }], more:false })
+  assert.deepEqual(resolveCalculationPlan({ kind:"calculate", calls:[{ expression:"42000 SEK -> EUR", currencies:["EUR","SEK"], final:true }], more:false })?.kind, "calculate")
+  assert.equal(resolveCalculationPlan({ kind:"calculate", calls:[{ expression:"80 * 15 / 100", currencies:["USD","EUR"], final:true }], more:false }), undefined)
+  assert.deepEqual(resolveCalculationPlan({ kind:"finish", calls:[], more:false }), { kind:"finish", calls:[], more:false })
+  assert.equal(resolveCalculationPlan({ kind:"calculate", calls:[{ expression:"2+2", currencies:[], final:true }, { expression:"2+2", currencies:[], final:true }], more:false }), undefined)
+  assert.equal(resolveCalculationPlan({ kind:"calculate", calls:Array.from({ length:7 }, (_, index) => ({ expression:`${index}+1`, currencies:[], final:true })), more:false }), undefined)
+  assert.equal(resolveCalculationPlan({ kind:"calculate", calls:[], more:false }), undefined)
 })
 
 test("active bot executes a planned calculation and publishes only a checked answer", async () => {
@@ -45,8 +52,8 @@ test("currency conversion uses only adapter-provided ECB rates and attributes th
   replies = []
   const request = { ...user, text:"Gokai convert 42000 SEK to EUR" }
   const conversion: SummaryProvider = { ...provider,
-    planCalculation: () => Effect.succeed({ kind:"calculate", expression:"42000 SEK -> EUR", currencies:["SEK","EUR"] }),
-    answerCalculation: input => Effect.succeed({ answer:`The conversion is ${input.result.value}.` })
+    planCalculation: () => Effect.succeed({ kind:"calculate", calls:[{ expression:"42000 SEK -> EUR", currencies:["SEK","EUR"], final:true }], more:false }),
+    answerCalculation: input => Effect.succeed({ answer:`The conversion is ${input.observations[0]!.result.value}.` })
   }
   const fx: CalculatorService = { calculate: input => {
     assert.equal(input.expression, "42000 SEK -> EUR")
@@ -65,14 +72,143 @@ test("currency conversion uses only adapter-provided ECB rates and attributes th
   }
 })
 
+test("bounded multi-source FX calls return every requested target with shared provenance", async () => {
+  replies = []
+  const expressions = ["(15 GBP + 18 EUR) -> CAD", "(15 GBP + 18 EUR) -> JPY"]
+  const planProvider: SummaryProvider = { ...provider,
+    planCalculation: makeModelProvider(never, {
+      generateCalculationText: () => Effect.succeed(JSON.stringify({ kind: "calculate",
+        calls: expressions.map(expression => ({ expression, final: true })), more: false }))
+    }).planCalculation!,
+    answerCalculation: input => {
+      assert.deepEqual(input.observations.map(item => item.result.value), ["55.125 CAD", "5880 JPY"])
+      assert.equal(calculationAnswerCoversFinals("5880 CAD and 55.125 JPY", input.observations), false)
+      return Effect.succeed({ answer:"The totals are 55.125 CAD and 5880 JPY." })
+    },
+    verifyCalculation: input => Effect.succeed(input.packet.observations.length === 2)
+  }
+  const xml = `<gesmes:Envelope xmlns:gesmes="http://www.gesmes.org/xml/2002-08-01" xmlns="http://www.ecb.int/vocabulary/2002-08-01/eurofxref"><Cube><Cube time="2026-01-02"><Cube currency="GBP" rate="0.8"/><Cube currency="CAD" rate="1.5"/><Cube currency="JPY" rate="160"/></Cube></Cube></gesmes:Envelope>`
+  let requests = 0
+  const realCalculator = makeNumbatCalculator({ fetch: (async () => { requests++; return new Response(xml) }) as typeof fetch,
+    now: () => Date.parse("2026-01-02T12:00:00Z") })
+  const request = { ...user, text:"Gokai, calculate (15 GBP + 18 EUR), once in CAD and once in JPY." }
+  await Effect.runPromise(runBot({ ...driver, run: emit => Effect.sync(() => emit(request)) }, planProvider,
+    { botName:"Gokai", calculator:realCalculator }))
+  assert.equal(requests, 1)
+  assert.equal(replies.length, 1)
+  assert.match(replies[0]!, /55\.125 CAD/)
+  assert.match(replies[0]!, /5880 JPY/)
+  assert.match(replies[0]!, /ECB · 2026-01-02/)
+})
+
+test("result-informed continuation handles dependent, percentage, and scientific non-FX calculations", async () => {
+  replies = []
+  const rounds: Array<{ round: number; observations: readonly unknown[] }> = []
+  const progressive: SummaryProvider = { ...provider,
+    planCalculation: input => {
+      rounds.push({ round:input.round, observations:input.observations })
+      if (input.round === 0) return Effect.succeed({ kind:"calculate", calls:[{
+        expression:"sqrt((3 m)^2 + (4 m)^2)", currencies:[], final:false
+      }], more:true })
+      assert.equal(input.round, 1)
+      assert.equal(input.observations[0]?.result.value, "5 m")
+      return Effect.succeed({ kind:"calculate", calls:[
+        { expression:"5 m * 2 -> m", currencies:[], final:true },
+        { expression:"200 * 15 / 100", currencies:[], final:true },
+        { expression:"sqrt(9) + 1", currencies:[], final:true }
+      ], more:false })
+    },
+    answerCalculation: input => {
+      assert.deepEqual(input.observations.map(item => item.result.value), ["5 m", "10 m", "30", "4"])
+      return Effect.succeed({ answer:"The doubled hypotenuse is 10 m; 15% of 200 is 30; sqrt(9)+1 is 4." })
+    },
+    verifyCalculation: () => Effect.succeed(true)
+  }
+  const request = { ...user, text:"Gokai, find the hypotenuse of 3 m and 4 m, double it, then calculate 15% of 200 and sqrt(9)+1." }
+  const arithmetic: CalculatorService = { calculate: input => Effect.sync(() => {
+    if (input.expression.startsWith("sqrt((3")) return { value:"5 m" }
+    if (input.expression.startsWith("5 m")) return { value:"10 m" }
+    if (input.expression.startsWith("200")) return { value:"30" }
+    return { value:"4" }
+  }) }
+  await Effect.runPromise(runBot({ ...driver, run: emit => Effect.sync(() => emit(request)) }, progressive,
+    { botName:"Gokai", calculator:arithmetic }))
+  assert.deepEqual(rounds.map(item => item.round), [0, 1])
+  assert.deepEqual(rounds[1]!.observations.length, 1)
+  assert.match(replies[0]!, /10 m.*30.*4/)
+})
+
+test("six-call and three-round budgets never yield a partial answer", async () => {
+  replies = []
+  let planningRounds = 0, executions = 0, writes = 0
+  const overBudget: SummaryProvider = { ...provider,
+    planCalculation: () => {
+      planningRounds++
+      return Effect.succeed({ kind:"calculate", calls:Array.from({ length:6 }, (_, index) => ({
+        expression:`${index + 1} + ${index + 1}`, currencies:[], final:index === 0
+      })), more:true })
+    },
+    answerCalculation: () => { writes++; return Effect.succeed({ answer:"2" }) }
+  }
+  const instant: CalculatorService = { calculate: request => Effect.sync(() => { executions++; return { value:String(Number(request.expression[0]) * 2) } }) }
+  await Effect.runPromise(runBot(driver, overBudget, { botName:"Gokai", calculator:instant }))
+  assert.equal(planningRounds, 1)
+  assert.equal(executions, 6)
+  assert.equal(writes, 0)
+  assert.equal(replies.length, 1)
+  assert.doesNotMatch(replies[0]!, /2/)
+
+  replies = []
+  planningRounds = 0; executions = 0; writes = 0
+  const endless: SummaryProvider = { ...provider,
+    planCalculation: input => {
+      planningRounds++
+      return Effect.succeed({ kind:"calculate", calls:[{ expression:`${input.round + 1} + 1`, currencies:[], final:false }], more:true })
+    },
+    answerCalculation: () => { writes++; return Effect.succeed({ answer:"unused" }) }
+  }
+  await Effect.runPromise(runBot(driver, endless, { botName:"Gokai", calculator:instant }))
+  assert.equal(planningRounds, 3)
+  assert.equal(executions, 3)
+  assert.equal(writes, 0)
+  assert.equal(replies.length, 1)
+})
+
+test("no partial answer on a later-call failure or an FX snapshot date mismatch", async () => {
+  const twoCalls: SummaryProvider = { ...provider,
+    planCalculation: () => Effect.succeed({ kind:"calculate", calls:[
+      { expression:"2 + 2", currencies:[], final:true }, { expression:"3 + 3", currencies:[], final:true }
+    ], more:false }),
+    answerCalculation: never
+  }
+  replies = []
+  const failSecond: CalculatorService = { calculate: request => request.expression.startsWith("2")
+    ? Effect.succeed({ value:"4" }) : Effect.fail(new Error("offline")) }
+  await Effect.runPromise(runBot(driver, twoCalls, { botName:"Gokai", calculator:failSecond }))
+  assert.equal(replies.length, 1)
+  assert.doesNotMatch(replies[0]!, /4|6/)
+
+  const twoFx: SummaryProvider = { ...twoCalls, planCalculation: () => Effect.succeed({ kind:"calculate", calls:[
+    { expression:"10 EUR -> CAD", currencies:["EUR","CAD"], final:true },
+    { expression:"10 EUR -> JPY", currencies:["EUR","JPY"], final:true }
+  ], more:false }) }
+  replies = []
+  let call = 0
+  const dates: CalculatorService = { calculate: () => Effect.sync(() => ({ value:call++ ? "1600 JPY" : "15 CAD",
+    rateDate:call === 1 ? "2026-01-02" : "2026-01-03" })) }
+  await Effect.runPromise(runBot(driver, twoFx, { botName:"Gokai", calculator:dates }))
+  assert.equal(replies.length, 1)
+  assert.doesNotMatch(replies[0]!, /15 CAD|1600 JPY/)
+})
+
 test("a confirmed native calculation follow-up can revise an operand", async () => {
   const expressions: string[] = [], outputs: string[] = []
   const followupProvider: SummaryProvider = { ...provider,
     planCalculation: input => {
       if (input.utterance.includes("100")) assert.deepEqual(input.parent, { question: user.text, response: "The result is 12." })
-      return Effect.succeed({ kind:"calculate", expression:input.parent ? "100 * 15 / 100" : "80 * 15 / 100", currencies:[] })
+      return Effect.succeed({ kind:"calculate", calls:[{ expression:input.parent ? "100 * 15 / 100" : "80 * 15 / 100", currencies:[], final:true }], more:false })
     },
-    answerCalculation: input => Effect.succeed({ answer:`The result is ${input.result.value}.` }),
+    answerCalculation: input => Effect.succeed({ answer:`The result is ${input.observations[0]!.result.value}.` }),
     verifyCalculation: () => Effect.succeed(true)
   }
   const arithmetic: CalculatorService = { calculate: request => Effect.sync(() => {
@@ -119,4 +255,7 @@ test("unverified or numerically inconsistent prose cannot pass local result chec
   assert.equal(calculationAnswerMatches("The answer is 13.", { value:"12" }), false)
   assert.equal(calculationAnswerMatches("Rounded to two decimals: 0.33", { value:"0.3333333333" }), true)
   assert.equal(calculationAnswerMatches("No result available.", { value:"12" }), false)
+  const targetObservation = [{ request:{ expression:"10 km -> m", currencies:[], final:true }, result:{ value:"10000 m" } }]
+  assert.equal(calculationAnswerCoversFinals("The result is 10000 m.", targetObservation), true)
+  assert.equal(calculationAnswerCoversFinals("The result is 10000.", targetObservation), false)
 })
