@@ -75,6 +75,7 @@ test("standalone draft revisions use the existing bounded planner and independen
       if (req.operation === "verifyFollowUp") {
         assert.match(req.instructions, /actual usable revision/); return '{"supported":true}'
       }
+      assert.match(req.instructions, /Do not recast an informal request .* as a request to search transcripts/)
       assert.match(req.instructions, /revised result itself/); assert.match(req.instructions, /group facts/)
       return JSON.stringify({ decision: { kind: "context", answer: "Give the blue kite a long ribbon tail.", focus: null, top: null, topics: null, question: null } })
     })
