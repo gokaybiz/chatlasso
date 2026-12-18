@@ -42,6 +42,72 @@ test("calculate intent is strict and does not infer a quantitative operation fro
   assert.equal(resolveCalculationPlan({ kind:"calculate", calls:[], more:false }), undefined)
 })
 
+test("fresh chat can recover a missed conversion exactly once through the verified calculator", async () => {
+  const request = { ...user, text: "Gokai what is a Danish krone worth in Canadian dollars today?" }
+  const xml = `<gesmes:Envelope xmlns:gesmes="http://www.gesmes.org/xml/2002-08-01" xmlns="http://www.ecb.int/vocabulary/2002-08-01/eurofxref"><Cube><Cube time="2026-01-02"><Cube currency="DKK" rate="7.5"/><Cube currency="CAD" rate="1.5"/></Cube></Cube></gesmes:Envelope>`
+  for (const status of ["unknown", "calculate"] as const) {
+    replies = []
+    const steps: string[] = []
+    const fx = makeNumbatCalculator({ now: () => Date.parse("2026-01-02T12:00:00Z"),
+      fetch: async () => { steps.push("rates"); return new Response(xml) } })
+    const model = makeModelProvider(never, {
+      generateIntentText: () => Effect.succeed(JSON.stringify({ kind: "chat", window: null, text: null, needle: null })),
+      generateGeneralText: () => Effect.succeed(JSON.stringify({ status, answer: "" })),
+      generateCalculationText: r => Effect.sync(() => {
+        steps.push(r.operation)
+        if (r.operation === "planCalculation") {
+          assert.deepEqual(JSON.parse(r.input), { utterance: "what is a Danish krone worth in Canadian dollars today?", observations: [], round: 0 })
+          return JSON.stringify({ kind: "calculate", calls: [{ expression: "1 DKK -> CAD", final: true }], more: false })
+        }
+        if (r.operation === "answerCalculation") return JSON.stringify({ answer: JSON.parse(r.input).observations[0].result.value })
+        return JSON.stringify({ supported: true })
+      })
+    })
+    await Effect.runPromise(runBot({ ...driver, run: emit => Effect.sync(() => emit(request)) }, model, { botName: "Gokai", calculator: fx }))
+    assert.deepEqual(steps, ["planCalculation", "rates", "answerCalculation", "verifyCalculation"])
+    assert.deepEqual(replies, ["0.2 CAD\nECB · 2026-01-02"])
+  }
+})
+
+test("unknown non-math stays unknown; refusals and malformed outputs never escalate", async () => {
+  for (const status of ["unknown", "refused", "calculate"] as const) {
+    replies = []
+    let plans = 0
+    const model: SummaryProvider = { ...provider,
+      planIntent: () => Effect.succeed({ kind: "chat", text: null, window: null }),
+      answerGeneral: () => Effect.succeed({ status, answer: status === "calculate" ? "unexpected" : "" }),
+      planCalculation: () => { plans++; return Effect.succeed({ kind: "unavailable", calls: [], more: false }) }
+    }
+    await Effect.runPromise(runBot({ ...driver, run: emit => Effect.sync(() => emit({ ...user, text: "Gokai who is leading the election today?" })) },
+      model, { botName: "Gokai", calculator: { calculate: never } }))
+    assert.equal(plans, status === "unknown" ? 1 : 0)
+    assert.equal(replies.length, 1)
+    assert.match(replies[0]!, status === "refused" ? /outside actions/ : /don't know for sure/)
+  }
+})
+
+test("removing addressing cancels a recovered calculation before delivery", { timeout: 5000 }, async t => {
+  const source = { ...user, speakerKey: "fixture-peer", mentionsSelf: false }
+  let started!: () => void, interrupted = false
+  const pending = new Promise<void>(resolve => { started = resolve })
+  replies = []
+  await Effect.runPromise(runBot({ ...driver, editReply: never,
+    run: emit => Effect.promise(async () => {
+      emit(source)
+      await pending
+      emit({ ...source, text: "never mind", revision: { sequence: 1, editedAt: now + 1 } })
+    })
+  }, { ...provider,
+    planIntent: () => Effect.succeed({ kind: "chat", text: null, window: null }),
+    answerGeneral: () => Effect.succeed({ status: "unknown", answer: "" })
+  }, { botName: "Gokai", calculator: {
+    calculate: () => Effect.andThen(Effect.sync(started), Effect.never).pipe(
+      Effect.onInterrupt(() => Effect.sync(() => { interrupted = true })))
+  } }), { signal: t.signal })
+  assert.equal(interrupted, true)
+  assert.deepEqual(replies, [])
+})
+
 test("active bot executes a planned calculation and publishes only a checked answer", async () => {
   replies = []
   await Effect.runPromise(runBot(driver, provider, { botName:"Gokai", calculator }))

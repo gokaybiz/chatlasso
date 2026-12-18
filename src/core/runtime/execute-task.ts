@@ -41,6 +41,8 @@ interface Job {
   quoted?: QuotedContext
   /** A just-confirmed native conversational parent, admitted only for this exact general-answer task. */
   ambientParent?: () => OwnedReplyContext | undefined
+  /** Fresh addressed general tasks may escalate only typed calculation outcomes. */
+  recoverCalculation?: (reason: "unknown" | "calculate") => Effect.Effect<void, Error>
 }
 
 function referenceFor(job: Job): AskOrigin | undefined {
@@ -51,7 +53,7 @@ function referenceFor(job: Job): AskOrigin | undefined {
   return { kind: "grounded", root: job.message, window: job.task.window, question: job.task.question,
     language: prior.language, turns: prior.turns.map(t => ({ ...t, sources: [] })), ...(prior.quoted && { quoted: prior.quoted }) }
 }
-interface ReportReply extends BotReply { readonly standalone?: true; readonly sources?: readonly SourceRef[]; readonly activity?: ActivitySnapshot; readonly language?: string; readonly retryableMissing?: true; readonly inspected?: number; readonly exhausted?: true; readonly effectiveWindow?: HistoryWindow }
+interface ReportReply extends BotReply { readonly generalStatus?: "unknown" | "calculate"; readonly standalone?: true; readonly sources?: readonly SourceRef[]; readonly activity?: ActivitySnapshot; readonly language?: string; readonly retryableMissing?: true; readonly inspected?: number; readonly exhausted?: true; readonly effectiveWindow?: HistoryWindow }
 const MemoryIdentitySchema = Schema.Struct({ namespace: Schema.String, author: Schema.String })
 
 interface TaskContext {
@@ -182,7 +184,10 @@ const report = Effect.fn("ChatLasso.report")(function*(
     if (!provider.answerGeneral) return botReply(ui.generalUnsupported)
     const result = yield* provider.answerGeneral(task.question, { language: fallback, ...persona }, subject, ambientContext)
     const decoded = yield* Schema.decodeUnknownEffect(GeneralAnswerSchema, { onExcessProperty: "error" })(result)
-    if (decoded.status === "unknown") return botReply(ui.generalUnknown)
+    if (decoded.status === "unknown" || decoded.status === "calculate") {
+      if (decoded.answer.trim()) return botReply(ui.generalUnknown)
+      return { ...botReply(ui.generalUnknown), generalStatus: decoded.status }
+    }
     if (decoded.status === "refused") return botReply(ui.generalRefused)
     const answer = decoded.answer.trim()
     if (!answer || answer.length > MAX_ANSWER_CHARS) return botReply(ui.generalFailed)
@@ -398,6 +403,7 @@ export function makeTaskRunner(context: TaskContext, replies: AskReplies, defaul
           emitRoutingTrace(context.routingTrace, { stage: "source", outcome: "current-drop", chatId: job.message.chatId, threadId: job.message.threadId, sourceId: job.message.id })
           return
         }
+        if (reply.generalStatus && job.recoverCalculation) return yield* job.recoverCalculation(reply.generalStatus)
         const text = privateTags.size ? redactSenderHashes(reply.text, h => privateTags.has(h)) : reply.text
         if ((job.task.kind === "general" || reply.standalone) && assertsBotIdentity(text)) {
           emitRoutingTrace(context.routingTrace, { stage: "source", outcome: "filtered", kind: "general", chatId: job.message.chatId, threadId: job.message.threadId, sourceId: job.message.id })

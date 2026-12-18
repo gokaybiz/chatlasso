@@ -249,8 +249,8 @@ export const runBot = Effect.fn("ChatLasso.run")(function*(driver: ChatDriver, p
     }
     const action = planned.value
     if (action.kind === "weather") return yield* handleWeather(message, utterance, language, parent, current, deliveryCheckpoint)
-    if (action.kind === "calculate") {
-      const unavailable = replyText(language).generalFailed
+    const calculate = Effect.fnUntraced(function*(reason: "direct" | "calculate" | "unknown") {
+      const unavailable = reason === "unknown" ? replyText(language).generalUnknown : replyText(language).generalFailed
       const calculator = options.calculator
       if (!calculator || !provider.planCalculation || !provider.answerCalculation || !provider.verifyCalculation) return yield* sendReply(message, unavailable)
       const observations: CalculationPacket["observations"][number][] = []
@@ -264,7 +264,7 @@ export const runBot = Effect.fn("ChatLasso.run")(function*(driver: ChatDriver, p
         if (Option.isNone(planned) || !current() || (contextParent && !parentConfirmed(contextParent, message))) return
         const plan = planned.value
         if (!plan) return yield* sendReply(message, unavailable)
-        if (plan.kind === "clarify") return observations.length ? yield* sendReply(message, unavailable) : yield* sendReply(message, mentionText(language).clarify)
+        if (plan.kind === "clarify") return reason === "unknown" || observations.length ? yield* sendReply(message, unavailable) : yield* sendReply(message, mentionText(language).clarify)
         if (plan.kind === "unavailable") return yield* sendReply(message, unavailable)
         if (plan.kind === "finish") {
           if (!observations.some(observation => observation.request.final)) return yield* sendReply(message, unavailable)
@@ -307,7 +307,8 @@ export const runBot = Effect.fn("ChatLasso.run")(function*(driver: ChatDriver, p
       const attribution = rateDate ? `\nECB · ${rateDate}` : ""
       const text = answerText + attribution
       return yield* sendReply(message, text, { kind: "standalone", language, turns: appendStandaloneTurn([], utterance, text) })
-    }
+    })
+    if (action.kind === "calculate") return yield* calculate("direct")
     if (action.kind === "reply") {
       const sender = senderHashOf(message)
       const text = sender ? redactSenderHashes(action.text, h => h === sender) : action.text
@@ -341,7 +342,10 @@ export const runBot = Effect.fn("ChatLasso.run")(function*(driver: ChatDriver, p
     if (action.kind === "chat") {
       if (message.isDirect && !message.revision && driver.recordDirectOriginal) yield* driver.recordDirectOriginal(message)
       if (target?.kind === "grounded") return yield* groundedJob(target, message.text)
-      return yield* handleTask({ message, task: { kind: "general", question: message.text }, followup: target?.kind === "standalone" ? target : undefined, ambientParent, deliveryCheckpoint })
+      const recoverCalculation = !contextParent && !parent && !message.replyToId && options.calculator &&
+        provider.planCalculation && provider.answerCalculation && provider.verifyCalculation ? calculate : undefined
+      return yield* handleTask({ message, task: { kind: "general", question: message.text }, recoverCalculation,
+        followup: target?.kind === "standalone" ? target : undefined, ambientParent, deliveryCheckpoint })
     }
     const inherit = !action.explicitWindow && target?.kind === "grounded" ? target : undefined
     if (inherit) return yield* groundedJob(inherit, message.text)
