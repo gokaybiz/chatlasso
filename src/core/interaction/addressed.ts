@@ -85,16 +85,20 @@ export const addressedAction = Effect.fn("ChatLasso.addressedAction")(function*(
       return reply(result === "added" ? ui.added : result === "duplicate" ? ui.duplicate : result === "full" ? ui.full : ui.failed)
     }
     case "forget": return reply((yield* memory.forget(scope, identity.author, intent.text)) === true ? ui.removed : ui.notOwned)
-    case "recall": {
-      if (!planner.pickMemories) return reply(ui.unavailable)
+    case "listNotes": case "recall": {
       const rows = yield* memory.list(scope)
       if (!Array.isArray(rows) || rows.length > MAX_NOTES || rows.some(note => typeof note.text !== "string" || !note.text.trim() || note.text.length > MAX_NOTE_CHARS || note.text.includes("\0"))) return reply(ui.failed)
       if (!rows.length) return reply(ui.noNotes)
       const notes = Object.freeze(rows.map(note => Object.freeze({ ...note })))
-      const query = { utterance, notes }
-      if (JSON.stringify(query).length > maxChars) return reply(ui.failed)
-      const selectedRows = selectedNotes(yield* planner.pickMemories(query, context), query.notes)
-      if (!selectedRows) return reply(ui.failed)
+      let selectedRows = notes
+      if (intent.kind === "recall") {
+        if (!planner.pickMemories) return reply(ui.unavailable)
+        const query = { utterance, notes }
+        if (JSON.stringify(query).length > maxChars) return reply(ui.failed)
+        const matches = selectedNotes(yield* planner.pickMemories(query, context), notes)
+        if (!matches) return reply(ui.failed)
+        selectedRows = matches
+      }
       const provenance = copyFor(context.language).memoryProvenance
       return selectedRows.length
         ? reply(selectedRows.map(note => `• ${note.text}${note.savedByLabel ? ` ${provenance.savedBy(note.savedByLabel)}` : ` ${provenance.unknown}`}${note.sourceLabel ? provenance.source(note.sourceLabel) : ""}`).join("\n"), "answer")

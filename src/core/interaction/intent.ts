@@ -6,7 +6,7 @@ import { decideSummaryScope, type SummaryDecision, type SummarySlot } from "../s
 import { DEFAULT_HISTORY_MESSAGES, parseCalendarWindow, parseLocalInterval, parseWindow, timeSince, type HistoryWindow, type IntentClockContext } from "../conversation/windows.js"
 
 export const IntentPlanSchema = Schema.Struct({
-  kind: Schema.Literals(["chat", "summary", "ask", "remember", "recall", "forget", "countCharacters", "countWords", "countLetter", "readLink", "weather", "calculate", "help", "clarify", "refuse"]),
+  kind: Schema.Literals(["chat", "summary", "ask", "remember", "listNotes", "recall", "forget", "countCharacters", "countWords", "countLetter", "readLink", "weather", "calculate", "help", "clarify", "refuse"]),
   window: Schema.NullOr(Schema.String),
   text: Schema.NullOr(Schema.String),
   needle: Schema.optional(Schema.NullOr(Schema.String))
@@ -32,7 +32,7 @@ export interface AskIntent {
   readonly explicitWindow: boolean
 }
 export type ResolvedIntent =
-  | { readonly kind: "chat" | "recall" | "help" | "clarify" | "refuse" }
+  | { readonly kind: "chat" | "listNotes" | "recall" | "help" | "clarify" | "refuse" }
   | SummaryDecision | AskIntent
   | { readonly kind: "remember" | "forget"; readonly text: string }
   | { readonly kind: "countCharacters" | "countWords"; readonly text: string }

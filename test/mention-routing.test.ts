@@ -166,6 +166,36 @@ test("notes require an explicit live address and stable identity; recall renders
   assert.deepEqual(await Effect.runPromise(memory.list({namespace:"mock/one",chatId:"test-room",threadId:"test-thread"})),[])
 })
 
+test("a native reply listing notes after a save includes the whole scoped store without model selection", async t => {
+  const dir = await mkdtemp(join(tmpdir(), "note-list-"))
+  t.after(() => rm(dir, { recursive: true, force: true }))
+  const memory = makeSqliteMemory(dir)
+  const scope = { namespace: "fixture", chatId: "test-room", threadId: "test-thread" }
+  await Effect.runPromise(memory.add(scope, "second", "Bring a lantern", { savedByLabel: "Sam" }))
+  await Effect.runPromise(memory.add({ ...scope, threadId: "elsewhere" }, "first", "Outside the thread"))
+  const save = row("save", "@Gokai remember to pack the map")
+  const list = row("list", "Show all saved notes", { replyToId: "receipt", timestamp: end + 1 })
+  const sent: string[] = []
+  let push!: (message: ChatMessage) => void, finish!: () => void
+  const done = new Promise<void>(resolve => { finish = resolve })
+  await Effect.runPromise(runBot({
+    providesReplyIds: true, history: unused, memoryIdentity: () => ({ namespace: scope.namespace, author: "first" }),
+    run: emit => Effect.promise(async () => { push = emit; emit(save); await done }),
+    reply: (message, text, register) => Effect.sync(() => {
+      sent.push(text)
+      if (message === save) { register?.("receipt"); setImmediate(() => push(list)) }
+      else finish()
+    })
+  }, {
+    summarize: unused, pickMemories: unused,
+    planIntent: q => Effect.succeed(q === list.text ? plan("listNotes") : plan("remember", null, "pack the map"))
+  }, { botName: "Gokai", memory, defaultLanguage: "en" }), { signal: AbortSignal.timeout(5000) })
+  assert.equal(sent.length, 2)
+  assert.match(sent[1]!, /Bring a lantern .*Sam/)
+  assert.match(sent[1]!, /pack the map .*Peer/)
+  assert.doesNotMatch(sent[1]!, /Outside the thread/)
+})
+
 test("structured recall selects an exact provenance-bearing note for teacher questions, even with duplicate text", async () => {
   const request = row("recall", "@Gokai what did Mira teach you?")
   const notes = [

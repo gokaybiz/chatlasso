@@ -204,7 +204,7 @@ Both native drivers keep separate account-scoped SQLite archives. WhatsApp follo
 
 Ownership follows the verified **WhatsApp LID** or **Telegram numeric user ID**, never a phone number, username, display name or session bytes. The same native identity retains its grants, archive and notes after a phone-number change. A different identity reusing the number inherits none. A WhatsApp group author without verified LID evidence cannot own a note.
 
-Notes are shared within one account, conversation and thread, not personal secret storage. Each scope holds up to 16 notes of 1–240 characters. Duplicate adds by the same author are idempotent; full stores do not evict notes. Only the authenticated author can delete an exact match. Recall sends that scope's structured notes and public provenance to the selector, validates exact note slots, and returns only the selected stored entries.
+Notes are shared within one account, conversation and thread, not personal secret storage. Each scope holds up to 16 notes of 1–240 characters. Duplicate adds by the same author are idempotent; full stores do not evict notes. Only the authenticated author can delete an exact match. An unfiltered list returns every stored entry in that scope directly, without model selection. Filtered recall sends that scope's structured notes and public provenance to the selector, validates exact note slots, and returns only the selected stored entries.
 
 Under the state root:
 
