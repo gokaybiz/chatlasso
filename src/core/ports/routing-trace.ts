@@ -6,7 +6,7 @@ export type RoutingTraceStage =
 export type RoutingTraceOutcome =
   | "accepted" | "filtered" | "connected" | "disconnected" | "denied" | "admitted" | "no-route"
   | "found" | "missing" | "limited" | "quiet" | "full" | "invalid" | "valid" | "failed" | "success" | "confirmed" | "current-drop"
-export type RoutingTraceKind = "addressed" | "continue" | "help" | "ask" | "general" | "clarify" | "summary" | "ordinary" | "refuse" | "remember" | "weather" | "reply" | "edit" | "unknown"
+export type RoutingTraceKind = "addressed" | "continue" | "help" | "ask" | "general" | "clarify" | "summary" | "ordinary" | "refuse" | "remember" | "weather" | "reply" | "edit" | "calculate" | "unknown"
 export interface RoutingTraceEvent {
   readonly stage: RoutingTraceStage
   readonly outcome: RoutingTraceOutcome

@@ -6,7 +6,7 @@ import { decideSummaryScope, type SummaryDecision, type SummarySlot } from "../s
 import { DEFAULT_HISTORY_MESSAGES, parseCalendarWindow, parseLocalInterval, parseWindow, timeSince, type HistoryWindow, type IntentClockContext } from "../conversation/windows.js"
 
 export const IntentPlanSchema = Schema.Struct({
-  kind: Schema.Literals(["chat", "summary", "ask", "remember", "recall", "forget", "countCharacters", "countWords", "countLetter", "readLink", "weather", "help", "clarify", "refuse"]),
+  kind: Schema.Literals(["chat", "summary", "ask", "remember", "recall", "forget", "countCharacters", "countWords", "countLetter", "readLink", "weather", "calculate", "help", "clarify", "refuse"]),
   window: Schema.NullOr(Schema.String),
   text: Schema.NullOr(Schema.String),
   needle: Schema.optional(Schema.NullOr(Schema.String))
@@ -38,7 +38,7 @@ export type ResolvedIntent =
   | { readonly kind: "countCharacters" | "countWords"; readonly text: string }
   | { readonly kind: "countLetter"; readonly text: string; readonly needle: string }
   | { readonly kind: "readLink"; readonly text: string }
-  | { readonly kind: "weather" }
+  | { readonly kind: "weather" | "calculate" }
 
 /** Validate an untrusted semantic proposal and reduce it to a closed host-side action. */
 export function resolveIntent(plan: unknown, utterance: string, max: number, anchor: number, pending?: SummarySlot, clock?: IntentClockContext): ResolvedIntent | undefined {
@@ -82,6 +82,7 @@ export function resolveIntent(plan: unknown, utterance: string, max: number, anc
     return { kind: decoded.kind, text }
   }
   if (decoded.window !== null || decoded.text !== null) return
+  if (decoded.kind === "calculate" && decoded.needle !== null) return
   if (decoded.kind === "weather" && decoded.needle != null) return
   return { kind: decoded.kind }
 }

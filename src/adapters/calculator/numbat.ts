@@ -1,0 +1,152 @@
+import { Effect } from "effect"
+import { validate } from "./policy.mjs"
+import { Worker } from "node:worker_threads"
+import type { CalculationRequest, CalculatorService } from "../../core/ports/calculator.js"
+
+const ECB_URL = "https://www.ecb.europa.eu/stats/eurofxref/eurofxref-daily.xml"
+const MAX_XML_BYTES = 64 * 1024
+const FETCH_TIMEOUT_MS = 4_000
+const CALCULATION_TIMEOUT_MS = 2_000
+const CACHE_TTL_MS = 30 * 60_000
+const MAX_CURRENCIES = 2
+const MAX_WAITING = 16
+const failed = () => new Error("Calculation unavailable or invalid.")
+type Fetcher = typeof fetch
+export interface NumbatCalculatorOptions {
+  readonly fetch?: Fetcher
+  readonly now?: () => number
+}
+type Rates = { readonly date: string; readonly xml: string; readonly fetchedAt: number; readonly codes: ReadonlySet<string> }
+
+function boundedCache() {
+  let value: Rates | undefined
+  return {
+    get(now: number) { return value && now >= value.fetchedAt && now - value.fetchedAt < CACHE_TTL_MS ? value : undefined },
+    put(next: Rates) { value = next }
+  }
+}
+
+async function readBounded(response: Response) {
+  if (!response.ok || response.body === null) throw failed()
+  const reader = response.body.getReader(), chunks: Uint8Array[] = []
+  let size = 0
+  try {
+    while (true) {
+      const { done, value } = await reader.read()
+      if (done) break
+      size += value.byteLength
+      if (size > MAX_XML_BYTES) { await reader.cancel(); throw failed() }
+      chunks.push(value)
+    }
+  } finally { reader.releaseLock() }
+  return new TextDecoder("utf-8", { fatal: true }).decode(Buffer.concat(chunks))
+}
+
+function parseRates(xml: string, now: number): Rates {
+  if (/(?:="[^"'<>]*'|='[^"'<>]*")/.test(xml)) throw failed()
+  const shape = /^\s*(?:<\?xml version="1\.0" encoding="UTF-8"\?>\s*)?<gesmes:Envelope\b(?=[^>]*xmlns:gesmes=["']http:\/\/www\.gesmes\.org\/xml\/2002-08-01["'])(?=[^>]*xmlns=["']http:\/\/www\.ecb\.int\/vocabulary\/2002-08-01\/eurofxref["'])[^>]*>\s*(?:<gesmes:subject>[^<]{1,80}<\/gesmes:subject>\s*)?(?:<gesmes:Sender>\s*<gesmes:name>[^<]{1,80}<\/gesmes:name>\s*<\/gesmes:Sender>\s*)?<Cube>\s*<Cube time=["']\d{4}-\d{2}-\d{2}["']>\s*(?:<Cube currency=["'][A-Z]{3}["'] rate=["'][0-9]+(?:\.[0-9]+)?["']\s*\/>\s*)+<\/Cube>\s*<\/Cube>\s*<\/gesmes:Envelope>\s*$/
+  if (xml.length > MAX_XML_BYTES || /<!DOCTYPE|<!ENTITY/i.test(xml) || !shape.test(xml)) throw failed()
+  const dates = [...xml.matchAll(/<Cube\s+time=["'](\d{4}-\d{2}-\d{2})["']\s*>/g)]
+  if (dates.length !== 1) throw failed()
+  const date = dates[0]![1]!
+  const day = Date.parse(`${date}T00:00:00Z`)
+  if (!Number.isFinite(day) || new Date(day).toISOString().slice(0, 10) !== date || day > now || now - day > 7 * 86_400_000) throw failed()
+  const codes = new Set(["EUR"])
+  const seen = new Set<string>()
+  const rows: string[] = []
+  for (const match of xml.matchAll(/<Cube\s+currency=["']([A-Z]{3})["']\s+rate=["']([0-9]+(?:\.[0-9]+)?)[\'"]\s*\/>/g)) {
+    const code = match[1]!, rate = Number(match[2])
+    if (seen.has(code) || code === "EUR" || !Number.isFinite(rate) || rate <= 0 || rate > 1e9) throw failed()
+    seen.add(code); codes.add(code); rows.push(`<Cube currency="${code}" rate="${rate}"/>`)
+  }
+  if (!seen.size || (xml.match(/<Cube\s+currency=/g) ?? []).length !== seen.size) throw failed()
+  const cleanXml = `<gesmes:Envelope xmlns:gesmes="http://www.gesmes.org/xml/2002-08-01" xmlns="http://www.ecb.int/vocabulary/2002-08-01/eurofxref"><Cube><Cube time="${date}">${rows.join("")}</Cube></Cube></gesmes:Envelope>`
+  return { date, xml: cleanXml, fetchedAt: now, codes }
+}
+
+function validateRequest(request: CalculationRequest): string[] {
+  if (!request || typeof request.expression !== "string" || !Array.isArray(request.currencies) || request.currencies.length > MAX_CURRENCIES) throw failed()
+  const codes = Array.from(request.currencies)
+  if (request.expression.length < 1 || request.expression.length > 256 || codes.some(code => typeof code !== "string" || !/^[A-Z]{3}$/.test(code)) || new Set(codes).size !== codes.length) throw failed()
+  const mentioned = [...request.expression.matchAll(/\b[A-Z]{3}\b/g)].map(match => match[0])
+  if (mentioned.length === 0 && codes.length !== 0 || mentioned.length > 0 && (codes.length !== 2 || new Set(mentioned).size !== 2 || mentioned.some(code => !codes.includes(code)))) throw failed()
+  validate(request.expression, codes)
+  if (codes.length && (mentioned.length !== 2 || mentioned[0] !== codes[0] || !request.expression.trimEnd().endsWith(`-> ${codes[1]}`))) throw failed()
+  return codes
+}
+
+export function makeNumbatCalculator(options: NumbatCalculatorOptions = {}): CalculatorService {
+  const fetcher = options.fetch ?? globalThis.fetch
+  const now = options.now ?? Date.now
+  const cache = boundedCache()
+  let active = 0
+  const waiting: Array<() => void> = []
+  const acquire = async (signal: AbortSignal) => {
+    if (signal.aborted) throw failed()
+    if (active >= 2) {
+      if (waiting.length >= MAX_WAITING) throw failed()
+      await new Promise<void>((resolve, reject) => {
+        const wake = () => { signal.removeEventListener("abort", abort); resolve() }
+        const abort = () => { const i = waiting.indexOf(wake); if (i >= 0) waiting.splice(i, 1); reject(failed()) }
+        waiting.push(wake); signal.addEventListener("abort", abort, { once: true })
+      })
+    }
+    if (signal.aborted) throw failed()
+    active++
+    let released = false
+    return () => { if (released) return; released = true; active--; waiting.shift()?.() }
+  }
+  const loadRates = async (signal: AbortSignal, codes: readonly string[]) => {
+    const time = now(), cached = cache.get(time)
+    if (cached) {
+      if (codes.some(code => !cached.codes.has(code))) throw failed()
+      return cached
+    }
+    const response = await fetcher(ECB_URL, { redirect: "error", signal: AbortSignal.any([signal, AbortSignal.timeout(FETCH_TIMEOUT_MS)]), headers: { accept: "application/xml" } })
+    const rates = parseRates(await readBounded(response), now())
+    if (codes.some(code => !rates.codes.has(code))) throw failed()
+    cache.put(rates)
+    return rates
+  }
+  const runWorker = async (signal: AbortSignal, expression: string, currencies: readonly string[], rates?: Rates) => {
+    const worker = new Worker(new URL("./worker.mjs", import.meta.url), {
+      resourceLimits: { maxOldGenerationSizeMb: 48, maxYoungGenerationSizeMb: 16, stackSizeMb: 4 },
+      execArgv: []
+    })
+    return await new Promise<{ readonly value: string }>((resolve, reject) => {
+      let settled = false
+      const finish = (error?: Error, value?: string) => {
+        if (settled) return
+        settled = true; clearTimeout(timer); signal.removeEventListener("abort", abort)
+        void worker.terminate()
+        if (error || value === undefined) reject(failed()); else resolve({ value })
+      }
+      const abort = () => finish(failed())
+      const timer = setTimeout(() => finish(failed()), CALCULATION_TIMEOUT_MS)
+      signal.addEventListener("abort", abort, { once: true })
+      worker.once("message", (message: unknown) => {
+        if (typeof message !== "object" || message === null || !("ok" in message) || message.ok !== true || !("value" in message) || typeof message.value !== "string") finish(failed())
+        else if (currencies.length === 2 && !message.value.endsWith(` ${currencies[1]}`)) finish(failed())
+        else finish(undefined, message.value)
+      })
+      worker.once("error", () => finish(failed()))
+      worker.once("exit", code => { if (code !== 0) finish(failed()) })
+      worker.postMessage({ expression, currencies, ratesXml: rates?.xml })
+    })
+  }
+  return {
+    calculate: (request: CalculationRequest) => Effect.tryPromise({
+      try: async signal => {
+        const snapshot = { expression: request.expression, currencies: request.currencies }
+        const currencies = validateRequest(snapshot)
+        const release = await acquire(signal)
+        try {
+          const rates = currencies.length ? await loadRates(signal, currencies) : undefined
+          const output = await runWorker(signal, snapshot.expression, currencies, rates)
+          return { value: output.value, ...(rates ? { rateDate: rates.date } : {}) }
+        } finally { release() }
+      },
+      catch: () => failed()
+    })
+  }
+}

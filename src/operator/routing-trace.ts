@@ -3,7 +3,7 @@ import type { RoutingTrace, RoutingTraceEvent } from "../core/ports/routing-trac
 
 const stages = new Set(["native-ingress", "native-connection", "normalized", "scope-guard", "core-received", "source", "parent", "quota", "intent", "history", "delivery-issued", "delivery-settled", "delivery-owned"])
 const outcomes = new Set(["accepted", "filtered", "connected", "disconnected", "denied", "admitted", "no-route", "found", "missing", "limited", "quiet", "full", "invalid", "valid", "failed", "success", "confirmed", "current-drop"])
-const kinds = new Set(["addressed", "continue", "help", "ask", "general", "clarify", "summary", "ordinary", "refuse", "remember", "weather", "reply", "edit", "unknown"])
+const kinds = new Set(["addressed", "continue", "help", "ask", "general", "clarify", "summary", "ordinary", "refuse", "remember", "weather", "calculate", "reply", "edit", "unknown"])
 const historyPhases = new Set(["ambient", "window", "quoted-before", "quoted-after", "eligible"])
 const prefix = "[chatlasso:trace] "
 

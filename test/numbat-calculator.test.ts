@@ -1,0 +1,76 @@
+import assert from "node:assert/strict"
+import { test } from "node:test"
+import { Effect, Fiber } from "effect"
+import { makeNumbatCalculator } from "../src/adapters/calculator/numbat.js"
+
+const now = Date.parse("2026-01-02T12:00:00Z")
+const xml = `<?xml version="1.0" encoding="UTF-8"?>\n<gesmes:Envelope xmlns:gesmes="http://www.gesmes.org/xml/2002-08-01" xmlns="http://www.ecb.int/vocabulary/2002-08-01/eurofxref"><Cube><Cube time="2026-01-02"><Cube currency="SEK" rate="11"/><Cube currency="USD" rate="1.1"/></Cube></Cube></gesmes:Envelope>`
+const fixtureFetch = async (_url: string | URL | Request, init?: RequestInit) => {
+  assert.equal(new URL(String(_url)).href, "https://www.ecb.europa.eu/stats/eurofxref/eurofxref-daily.xml")
+  assert.equal(init?.redirect, "error")
+  return new Response(xml, { status: 200, headers: { "content-type": "application/xml" } })
+}
+const run = (calculator: ReturnType<typeof makeNumbatCalculator>, expression: string, currencies: readonly string[] = []) => Effect.runPromise(calculator.calculate({ expression, currencies }))
+
+test("bundled Numbat calculates math and unit conversions in an isolated worker", async () => {
+  const calculator = makeNumbatCalculator({ fetch: fixtureFetch as typeof fetch, now: () => now })
+  assert.equal((await run(calculator, "2 + 2")).value, "4")
+  assert.equal((await run(calculator, "50 m / (5 km/h) -> s")).value, "36 s")
+  assert.equal((await run(calculator, "sqrt(9) + sin(pi/2)")).value, "4")
+  await assert.rejects(run(calculator, "1 / 0"))
+  await assert.rejects(run(calculator, "1; quit"))
+  await assert.rejects(run(calculator, "1 + (2 * 3"))
+  await assert.rejects(run(calculator, "2 ^ 1000000000"))
+  await assert.rejects(run(calculator, "9 ** 9"))
+  await assert.rejects(run(calculator, "NaN"))
+  const fiber = Effect.runFork(calculator.calculate({ expression: "2 + 2", currencies: [] }))
+  await new Promise(resolve => setTimeout(resolve, 20))
+  await Effect.runPromise(Fiber.interrupt(fiber))
+  assert.equal((await run(calculator, "3 + 4")).value, "7")
+})
+
+test("actual ECB single-quoted Sender document is accepted; future dates are rejected", async () => {
+  const actual = `<?xml version="1.0" encoding="UTF-8"?>\n<gesmes:Envelope xmlns:gesmes="http://www.gesmes.org/xml/2002-08-01" xmlns="http://www.ecb.int/vocabulary/2002-08-01/eurofxref"><gesmes:subject>Reference rates</gesmes:subject><gesmes:Sender><gesmes:name>European Central Bank</gesmes:name></gesmes:Sender><Cube><Cube time='2026-12-17'><Cube currency='SEK' rate='11.3355'/></Cube></Cube></gesmes:Envelope>`
+  const calculator = makeNumbatCalculator({ fetch: (async () => new Response(actual)) as typeof fetch, now: () => Date.parse("2026-12-17T12:00:00Z") })
+  assert.deepEqual(await run(calculator, "10 EUR -> SEK", ["EUR", "SEK"]), { value: "113.355 SEK", rateDate: "2026-12-17" })
+  const future = makeNumbatCalculator({ fetch: (async () => new Response(actual)) as typeof fetch, now: () => Date.parse("2026-12-16T12:00:00Z") })
+  await assert.rejects(run(future, "10 EUR -> SEK", ["EUR", "SEK"]))
+})
+
+test("fixture ECB rates are fetched once, cached, and return a date", async () => {
+  let requests = 0
+  const calculator = makeNumbatCalculator({ fetch: (async (...args) => { requests++; return fixtureFetch(...args) }) as typeof fetch, now: () => now })
+  assert.deepEqual(await run(calculator, "10 EUR -> SEK", ["EUR", "SEK"]), { value: "110 SEK", rateDate: "2026-01-02" })
+  assert.deepEqual(await run(calculator, "2 EUR -> SEK", ["EUR", "SEK"]), { value: "22 SEK", rateDate: "2026-01-02" })
+  assert.equal((await run(calculator, "(22 * 0.5) SEK -> EUR", ["SEK", "EUR"])).value, "1 EUR")
+  assert.equal(requests, 1)
+  await assert.rejects(run(calculator, "10 EUR -> SEK", ["EUR"]))
+  await assert.rejects(run(calculator, "10 EUR -> XYZ", ["EUR", "SEK"]))
+})
+
+test("invalid requests, unavailable rates, and oversized inputs fail closed", async () => {
+  const calculator = makeNumbatCalculator({ fetch: fixtureFetch as typeof fetch, now: () => now })
+  await assert.rejects(run(calculator, "2 + 2", ["usd"]))
+  await assert.rejects(run(calculator, "2 + 2", ["USD", "USD"]))
+  await assert.rejects(run(calculator, "2 + 2", ["XXX"]))
+  let requests = 0
+  const noFetch = makeNumbatCalculator({ fetch: (async () => { requests++; return new Response(xml) }) as typeof fetch, now: () => now })
+  await assert.rejects(run(noFetch, "1+1", ["EUR", "SEK"]))
+  await assert.rejects(run(noFetch, "2 + 2", ["EUR", "SEK"]))
+  await assert.rejects(run(noFetch, "random() EUR -> SEK", ["EUR", "SEK"]))
+  assert.equal(requests, 0)
+  assert.equal((await run(noFetch, "1_000_001")).value, "1000001")
+  await assert.rejects(run(calculator, "2".repeat(257)))
+  const unavailable = makeNumbatCalculator({ fetch: (async () => new Response("bad", { status: 503 })) as typeof fetch, now: () => now })
+  await assert.rejects(run(unavailable, "10 EUR -> SEK", ["EUR", "SEK"]))
+  const malformed = makeNumbatCalculator({ fetch: (async () => new Response(xml.replace("</Cube></Cube></gesmes:Envelope>", "</Cube></gesmes:Envelope>"))) as typeof fetch, now: () => now })
+  await assert.rejects(run(malformed, "10 EUR -> SEK", ["EUR", "SEK"]))
+  for (const badXml of [
+    xml.replace('rate="11"', 'rate="0"'),
+    xml.replace('<Cube currency="USD" rate="1.1"/>', '<Cube currency="SEK" rate="1.1"/>'),
+    xml.replace("2026-01-02", "2025-01-01")
+  ]) {
+    const invalid = makeNumbatCalculator({ fetch: (async () => new Response(badXml)) as typeof fetch, now: () => now })
+    await assert.rejects(run(invalid, "10 EUR -> SEK", ["EUR", "SEK"]))
+  }
+})

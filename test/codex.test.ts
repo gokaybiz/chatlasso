@@ -327,6 +327,15 @@ test("Codex answer uses JSON stdin and a distinct strict answer schema", async (
   } finally { await rm(dir, { recursive:true, force:true }) }
 })
 
+test("Codex exposes the calculation writer on its existing strict transport", async () => {
+  const fixture = await fakeCli(JSON.stringify({ answer:"The result is 4." }))
+  try {
+    const provider = makeCodexProvider({ executable: fixture.script })
+    assert.deepEqual(await Effect.runPromise(provider.answerCalculation!({ utterance:"calculate 2 plus 2",
+      request:{ expression:"2 + 2", currencies:[] }, result:{ value:"4" } })), { answer:"The result is 4." })
+  } finally { await rm(fixture.dir, { recursive:true, force:true }) }
+})
+
 test("Codex opts in to standalone answers on its existing transport", async t => {
   const fixture = await fakeCli(JSON.stringify({ status: "answered", answer: "25" }))
   t.after(() => rm(fixture.dir, { recursive: true, force: true }))

@@ -5,6 +5,8 @@ import type { MemoryIdentity, MemoryQuery, MemoryStore } from "./memory.js"
 import type { BotPersona } from "../interaction/persona.js"
 import type { LanguageContext } from "../i18n/language.js"
 import type { WeatherService } from "./weather.js"
+import type { CalculatorService } from "./calculator.js"
+import type { CalculationInput, CalculationPlan, CalculationPacket, CalculationAnswer } from "../calculation.js"
 import type { WeatherPlanInput, WeatherPlan } from "../weather/plan.js"
 import type { WeatherAnswerPacket, WeatherAnswer, WeatherAnswerCheck } from "../weather/answer.js"
 import type { Summary } from "../summary/content.js"
@@ -103,6 +105,10 @@ export interface SummaryProvider {
   /** Optional weather-specific writer and independent support-checker over one normalized API packet. */
   answerWeather?(input: WeatherAnswerPacket, language?: LanguageContext): Effect.Effect<WeatherAnswer, Error>
   verifyWeatherAnswer?(input: WeatherAnswerCheck, language?: LanguageContext): Effect.Effect<boolean, Error>
+  /** Strict tool-free calculation planner, writer, and independent answer verifier. */
+  planCalculation?(input: CalculationInput, language?: LanguageContext): Effect.Effect<CalculationPlan, Error>
+  answerCalculation?(input: CalculationPacket, language?: LanguageContext): Effect.Effect<CalculationAnswer, Error>
+  verifyCalculation?(input: { readonly packet: CalculationPacket; readonly answer: string }, language?: LanguageContext): Effect.Effect<boolean, Error>
   /** A fresh request carries only the utterance. A native scope reply may also name the missing summary argument. */
   planIntent?(utterance: string, language?: LanguageContext, missingSummaryArgument?: SummarySlot["missing"], parentContext?: import("../interaction/intent.js").IntentParentContext, clock?: import("../conversation/windows.js").IntentClockContext): Effect.Effect<IntentPlan, Error>
   /** Propose 1-based slots. The host resolves them only against the exact presented notes. */
@@ -118,6 +124,8 @@ export interface BotOptions extends BotPersona {
   readonly memory?: MemoryStore
   /** Optional explicit weather capability; omitted means no weather network access. */
   readonly weather?: WeatherService
+  /** Optional deterministic calculator. The library never creates one implicitly. */
+  readonly calculator?: CalculatorService
   /** Used when no history language is known, including for help. Defaults to English. */
   readonly defaultLanguage?: string
   readonly maxMessages?: number

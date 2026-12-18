@@ -17,14 +17,15 @@
     "./adapters/llms/openai": "./dist/adapters/llms/openai.js",
     "./adapters/msgplatforms/whatsapp": "./dist/adapters/msgplatforms/whatsapp/index.js",
     "./adapters/storage/sqlite-memory": "./dist/adapters/storage/sqlite-note-store.js",
-    "./adapters/weather/open-meteo": "./dist/adapters/weather/open-meteo.js"
+    "./adapters/weather/open-meteo": "./dist/adapters/weather/open-meteo.js",
+    "./adapters/calculator/numbat": "./dist/adapters/calculator/numbat.js"
   },
   "scripts": {
     "dev": "node --env-file-if-exists=.env --watch --import tsx src/index.ts",
     "demo": "tsx examples/feed.ts",
     "replay:capture": "tsx scripts/replay-capture.ts",
     "prebuild": "node -e \"require('node:fs').rmSync('dist', { recursive: true, force: true })\"",
-    "build": "tsc -p tsconfig.json",
+    "build": "tsc -p tsconfig.json && node scripts/copy-calculator-assets.mjs",
     "check": "npm run typecheck && npm test && npm run build && npm run test:built && npm run demo",
     "test:built": "node --test test/smoke/*.test.mjs",
     "prepare": "npm run build",

@@ -22,6 +22,7 @@ import { isEligibleQuotedOriginal, QuotedAuthorizeResultSchema, QuotedResolveRes
 import type { SummaryDecision } from "./summary/scope.js"
 import { makeWeatherHandler } from "./weather/handler.js"
 import { emitRoutingTrace } from "./ports/routing-trace.js"
+import { CalculationInputSchema, CalculationPacketSchema, resolveCalculationPlan, calculationAnswerMatches, validRateProvenance } from "./calculation.js"
 
 export type { TopicInput, TopicReport } from "./evidence/activity-topics.js"
 export { SummarySchema, type Summary } from "./summary/content.js"
@@ -248,6 +249,40 @@ export const runBot = Effect.fn("ChatLasso.run")(function*(driver: ChatDriver, p
     }
     const action = planned.value
     if (action.kind === "weather") return yield* handleWeather(message, utterance, language, parent, current, deliveryCheckpoint)
+    if (action.kind === "calculate") {
+      const unavailable = replyText(language).generalFailed
+      const calculator = options.calculator
+      if (!calculator || !provider.planCalculation || !provider.answerCalculation || !provider.verifyCalculation) return yield* sendReply(message, unavailable)
+      const input = { utterance, ...(intentParent && { parent: intentParent }) }
+      if (JSON.stringify(input).length > maxChars || Option.isNone(Schema.decodeUnknownOption(CalculationInputSchema, { onExcessProperty: "error" })(input))) return yield* sendReply(message, unavailable)
+      const planResult = yield* revisions.generate(message, provider.planCalculation(input, { language, botName }).pipe(
+        Effect.map(resolveCalculationPlan), Effect.catch(() => Effect.succeed(undefined))))
+      if (Option.isNone(planResult) || !current()) return
+      const plan = planResult.value
+      if (!plan || plan.kind === "unavailable") return yield* sendReply(message, unavailable)
+      if (plan.kind === "clarify") return yield* sendReply(message, mentionText(language).clarify)
+      const request = { expression: plan.expression!, currencies: plan.currencies }
+      const result = yield* revisions.generate(message, calculator.calculate(request).pipe(Effect.catch(() => Effect.succeed(undefined))))
+      if (Option.isNone(result) || !current() || (contextParent && !parentConfirmed(contextParent, message))) return
+      if (!result.value) return yield* sendReply(message, unavailable)
+      const rawPacket = { utterance, ...(intentParent && { parent: intentParent }), request, result: result.value }
+      const decodedPacket = Schema.decodeUnknownOption(CalculationPacketSchema, { onExcessProperty: "error" })(rawPacket)
+      if (Option.isNone(decodedPacket) || !validRateProvenance(request, decodedPacket.value.result)) return yield* sendReply(message, unavailable)
+      const packet = decodedPacket.value
+      const answer = yield* revisions.generate(message, provider.answerCalculation(packet, { language, botName }).pipe(Effect.catch(() => Effect.succeed(undefined))))
+      if (Option.isNone(answer) || !current()) return
+      if (!answer.value) return yield* sendReply(message, unavailable)
+      const answerText = answer.value.answer, calculationResult = result.value
+      const check = { packet, answer: answerText }
+      const verified = yield* revisions.generate(message, provider.verifyCalculation(check, { language, botName }).pipe(
+        Effect.mapError(() => new Error("Calculation verification unavailable")),
+        Effect.map(value => value && calculationAnswerMatches(answerText, calculationResult)), Effect.catch(() => Effect.succeed(false))))
+      if (Option.isNone(verified) || !current() || (contextParent && !parentConfirmed(contextParent, message))) return
+      if (!verified.value) return yield* sendReply(message, unavailable)
+      const attribution = calculationResult.rateDate ? `\nECB · ${calculationResult.rateDate}` : ""
+      const text = answerText + attribution
+      return yield* sendReply(message, text, { kind: "standalone", language, turns: appendStandaloneTurn([], utterance, text) })
+    }
     if (action.kind === "reply") {
       const sender = senderHashOf(message)
       const text = sender ? redactSenderHashes(action.text, h => h === sender) : action.text
@@ -321,7 +356,7 @@ export const runBot = Effect.fn("ChatLasso.run")(function*(driver: ChatDriver, p
       revisions.authorizeParent(message, prior)
       if (prior.kind === "weather") return yield* handleWeather(message, utterance, prior.language, prior, current, deliveryCheckpoint)
       if (prior.kind === "conversation") return yield* handleAddressed(message, utterance, questionLanguage(utterance, defaultLanguage), undefined, current, prior, deliveryCheckpoint)
-      if (prior.kind === "standalone") return yield* handleAddressed(message, utterance, prior.language, prior, current, undefined, deliveryCheckpoint)
+      if (prior.kind === "standalone") return yield* handleAddressed(message, utterance, prior.language, prior, current, prior, deliveryCheckpoint)
       return yield* handleAddressed(message, utterance, prior.language, prior, () => current() && parentConfirmed(prior, message), undefined, deliveryCheckpoint)
     }
     const confirmedParent = parent && parentConfirmed(parent, message) ? parent : undefined

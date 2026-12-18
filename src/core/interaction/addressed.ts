@@ -10,7 +10,7 @@ import { countText, hasLetterOperands } from "./count-text.js"
 import { decideSummaryScope, needsScope, numericScopeLiteral, type SummarySlot, type SummaryDecision } from "../summary/scope.js"
 import { intentClockContext } from "../conversation/windows.js"
 
-type Action = AskIntent | SummaryDecision | { readonly kind: "chat" } | { readonly kind: "weather" } | { readonly kind: "clarify" } | { readonly kind: "reply"; readonly text: string; readonly followUp?: "answer" }
+type Action = AskIntent | SummaryDecision | { readonly kind: "chat" } | { readonly kind: "weather" } | { readonly kind: "calculate" } | { readonly kind: "clarify" } | { readonly kind: "reply"; readonly text: string; readonly followUp?: "answer" }
 const reply = (text: string, followUp?: "answer"): Action => ({ kind: "reply", text, ...(followUp && { followUp }) })
 const validKey = (s: unknown): s is string => typeof s === "string" && !!s.trim() && s.length <= 512 && !s.includes("\0")
 interface Services {
@@ -50,7 +50,7 @@ export const addressedAction = Effect.fn("ChatLasso.addressedAction")(function*(
   }
   const raw = yield* planner.planIntent(utterance, context, undefined, parentContext, clock)
   const intent = resolveIntent(raw, utterance, max, message.timestamp, undefined, clock)
-  const kind = intent?.kind === "clarify" ? "clarify" : intent?.kind === "ask" ? "ask" : intent?.kind === "summary" || intent?.kind === "summary-needs-input" ? "summary" : intent?.kind === "weather" ? "weather" : intent?.kind === "chat" ? "general" : intent?.kind === "refuse" ? "refuse" : intent?.kind === "remember" ? "remember" : "unknown"
+  const kind = intent?.kind === "clarify" ? "clarify" : intent?.kind === "ask" ? "ask" : intent?.kind === "summary" || intent?.kind === "summary-needs-input" ? "summary" : intent?.kind === "weather" ? "weather" : intent?.kind === "calculate" ? "calculate" : intent?.kind === "chat" ? "general" : intent?.kind === "refuse" ? "refuse" : intent?.kind === "remember" ? "remember" : "unknown"
   emitRoutingTrace(services.routingTrace, { stage: "intent", outcome: intent ? "valid" : "invalid", kind, chatId: message.chatId, threadId: message.threadId, sourceId: message.id })
   if (!intent) return reply(ui.clarify)
   if (isCurrent && !isCurrent()) return reply(ui.failed)
@@ -64,6 +64,7 @@ export const addressedAction = Effect.fn("ChatLasso.addressedAction")(function*(
     case "readLink": return reply(ui.clarify)
     case "chat": return { kind: "chat" }
     case "weather": return { kind: "weather" }
+    case "calculate": return { kind: "calculate" }
     case "ask": case "summary": case "summary-needs-input": return intent
     case "help": return reply(ui.help(context.botName!))
     case "clarify": return { kind: "clarify" }
