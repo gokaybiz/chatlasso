@@ -1,8 +1,8 @@
 import { Effect } from "effect"
-import { validate } from "./policy.mjs"
 import { Worker } from "node:worker_threads"
+import { validate } from "./policy.mjs"
 import type { CalculationRequest, CalculatorService } from "../../core/ports/calculator.js"
-import { expressionCurrencies } from "../../core/calculation.js"
+import { conversionTarget, expressionCurrencies, resultUnit } from "../../core/ports/calculator-contract.js"
 
 const ECB_URL = "https://www.ecb.europa.eu/stats/eurofxref/eurofxref-daily.xml"
 const MAX_XML_BYTES = 64 * 1024
@@ -72,7 +72,7 @@ function validateRequest(request: CalculationRequest): string[] {
   const unique = expressionCurrencies(request.expression)
   if (unique.length !== codes.length || unique.some(code => !codes.includes(code))) throw failed()
   validate(request.expression, codes)
-  if (codes.length && !codes.includes(request.expression.trim().match(/->\s*([A-Z]{3})$/)?.[1] ?? "")) throw failed()
+  if (codes.length && !codes.includes(conversionTarget(request.expression) ?? "")) throw failed()
   return codes
 }
 
@@ -110,7 +110,7 @@ export function makeNumbatCalculator(options: NumbatCalculatorOptions = {}): Cal
     return rates
   }
   const runWorker = async (signal: AbortSignal, expression: string, currencies: readonly string[], rates?: Rates) => {
-    const target = expression.trim().match(/->\s*([A-Z]{3})$/)?.[1]
+    const target = conversionTarget(expression)
     const worker = new Worker(new URL("./worker.mjs", import.meta.url), {
       resourceLimits: { maxOldGenerationSizeMb: 48, maxYoungGenerationSizeMb: 16, stackSizeMb: 4 },
       execArgv: []
@@ -145,8 +145,8 @@ export function makeNumbatCalculator(options: NumbatCalculatorOptions = {}): Cal
         try {
           const rates = currencies.length ? await loadRates(signal, currencies) : undefined
           const output = await runWorker(signal, snapshot.expression, currencies, rates)
-          const target = snapshot.expression.trim().match(/->\s*(.+)$/u)?.[1]?.trim()
-          const actualUnit = output.value.trim().match(/\s([^\s]+)$/u)?.[1]
+          const target = conversionTarget(snapshot.expression)
+          const actualUnit = resultUnit(output.value)
           return { value: output.value, ...(rates ? { rateDate: rates.date } : {}), ...(!rates && target && actualUnit && actualUnit !== target ? { convertedTo: target } : {}) }
         } finally { release() }
       },

@@ -4,7 +4,7 @@ import { Effect } from "effect"
 import { runBot, type ChatDriver, type ChatMessage, type SummaryProvider } from "../src/core/bot.js"
 import type { CalculatorService } from "../src/core/ports/calculator.js"
 import { makeNumbatCalculator } from "../src/adapters/calculator/numbat.js"
-import { calculationAnswerMatches, calculationAnswerCoversFinals, resolveCalculationPlan } from "../src/core/calculation.js"
+import { calculationAnswerMatches, calculationAnswerCoversFinals, expressionCurrencies, resolveCalculationPlan, validRateProvenance } from "../src/core/calculation.js"
 import { makeModelProvider } from "../src/core/model.js"
 import { resolveIntent } from "../src/core/interaction/intent.js"
 
@@ -44,15 +44,16 @@ test("calculate intent is strict and does not infer a quantitative operation fro
 
 test("real compound conversions retain canonical units through the bot packet", async () => {
   replies = []
-  const expressions = ["1 m^2 * s -> cm^2 * s", "1 m/(s*kg) -> m/(s*kg)"]
-  const answer = "10000 cm²·s and 1 m/(s·kg)."
+  const expressions = ["1 m^2 * s -> cm^2 * s", "1 m/(s*kg) -> m/(s*kg)", "2 kilowatthour + 3 megawatthour -> watthour"]
+  const answer = "10000 cm²·s, 1 m/(s·kg) and 3002000 Wh."
   await Effect.runPromise(runBot(driver, {
     ...provider,
     planCalculation: () => Effect.succeed({ kind:"calculate", more:false,
       calls: expressions.map(expression => ({ expression, final:true, currencies:[] })) }),
     answerCalculation: input => {
-      assert.deepEqual(input.observations.map(o => o.result.convertedTo), ["cm^2 * s", "m/(s*kg)"])
-      assert.equal(calculationAnswerCoversFinals("10000 cm² and 1 m/(s·kg).", input.observations), false)
+      assert.deepEqual(input.observations.map(o => o.result.convertedTo), ["cm^2 * s", "m/(s*kg)", "watthour"])
+      assert.equal(calculationAnswerCoversFinals(answer.replace("cm²·s", "cm²"), input.observations), false)
+      assert.equal(calculationAnswerCoversFinals(answer.replace("Wh", "W"), input.observations), false)
       return Effect.succeed({ answer })
     }
   }, { botName:"Gokai", calculator:makeNumbatCalculator({ fetch:async () => { throw new Error("unexpected FX") } }) }))
@@ -348,4 +349,13 @@ test("unverified or numerically inconsistent prose cannot pass local result chec
   const compound = [{ request:{ expression:"1 m/(s*kg) -> m/(s*kg)", currencies:[], final:true }, result:{ value:"1 m/(s*kg)" } }]
   assert.equal(calculationAnswerCoversFinals("1 m/(s*kg)", compound), true)
   assert.equal(calculationAnswerCoversFinals("1 m/s/kg", compound), false)
+  assert.equal(calculationAnswerCoversFinals("100000 cm²", [{ ...powered[0]!, result:{ value:"100000", convertedTo:"cm^2" } }]), false)
+  assert.equal(validRateProvenance({ expression:"1 EUR -> USD", currencies:["EUR", "USD"] },
+    { value:"1.1 eur", rateDate:"2025-01-01" }), false)
+  assert.equal(validRateProvenance({ expression:"1 EUR -> USD", currencies:["EUR", "USD"] },
+    { value:"1.1 USD", rateDate:"2025-01-01" }), true)
+  assert.equal(validRateProvenance({ expression:"1 EUR -> USD", currencies:["EUR", "USD"] },
+    { value:"1.1 USD" }), false)
+  assert.deepEqual(expressionCurrencies("5 MIN -> min"), [])
+  assert.deepEqual(expressionCurrencies("5 EUR -> USD"), ["EUR", "USD"])
 })

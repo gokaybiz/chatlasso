@@ -1,18 +1,20 @@
 import { readFile } from "node:fs/promises"
+import { parentPort } from "node:worker_threads"
 import { initSync, Numbat, FormatType } from "./vendor/numbat.mjs"
+import { validate } from "./policy.mjs"
 
 const MAX_WASM = 4 * 1024 * 1024
-import { validate } from "./policy.mjs"
+const RESULT_HTML = /^\s*<span class="numbat-operator">=<\/span> <span class="numbat-value">([^<>\r\n]{1,64})<\/span>(?: <span class="numbat-unit">([^<>\r\n]{1,48})<\/span>)?(?:<span class="numbat-dimmed">    \[<\/span>([^\r\n]+)<span class="numbat-dimmed">\]<\/span>)?\n$/
+const DIMENSION_HTML = /^(?: ?<span class="numbat-(?:type-identifier">[A-Za-z][A-Za-z⁰¹²³⁴⁵⁶⁷⁸⁹⁻]{0,47}|operator">[×÷/()]|dimmed"> or )<\/span>)+$/u
+const NUMERIC_RESULT = /^[+-]?(?:\d(?:[\d_]*\d)?(?:\.\d(?:[\d_]*\d)?)?|\.\d(?:[\d_]*\d)?)(?:e[+-]?\d+)?$/i
 const fail = () => { throw new Error("Calculation rejected") }
 
 function cleanResult(html) {
   if (html.length > 4096) fail()
-  // The optional dimension is display metadata. Accept only the renderer's typed spans.
-  const match = /^\s*<span class="numbat-operator">=<\/span> <span class="numbat-value">([^<>\r\n]{1,64})<\/span>(?: <span class="numbat-unit">([^<>\r\n]{1,48})<\/span>)?(?:<span class="numbat-dimmed">    \[<\/span>([^\r\n]+)<span class="numbat-dimmed">\]<\/span>)?\n$/.exec(html)
-  if (match?.[3] && !/^(?: ?<span class="numbat-(?:type-identifier">[A-Za-z][A-Za-z⁰¹²³⁴⁵⁶⁷⁸⁹⁻]{0,47}|operator">[×÷/()]|dimmed"> or )<\/span>)+$/u.test(match[3])) fail()
-  if (!match) fail()
+  const match = RESULT_HTML.exec(html)
+  if (!match || (match[3] && !DIMENSION_HTML.test(match[3]))) fail()
   const value = match[1].trim().replaceAll(/(?<=\d)_(?=\d)/g, "")
-  if (!/^[+-]?(?:\d(?:[\d_]*\d)?(?:\.\d(?:[\d_]*\d)?)?|\.\d(?:[\d_]*\d)?)(?:e[+-]?\d+)?$/i.test(value) || !Number.isFinite(Number(value))) fail()
+  if (!NUMERIC_RESULT.test(value) || !Number.isFinite(Number(value))) fail()
   return `${value}${match[2] ? ` ${match[2]}` : ""}`
 }
 
@@ -34,5 +36,4 @@ parentPort.on("message", async ({ expression, currencies, ratesXml }) => {
   }
 })
 
-import { parentPort } from "node:worker_threads"
 if (!parentPort) fail()

@@ -1,0 +1,22 @@
+import type { CalculationRequest, CalculationResult } from "./calculator.js"
+
+const CURRENCY_CODES = new Set("AUD BGN BRL CAD CHF CNY CZK DKK EUR GBP HKD HUF IDR ILS INR ISK JPY KRW MXN MYR NOK NZD PHP PLN RON RUB SEK SGD THB TRY USD ZAR".split(" "))
+
+/** Currency codes are extracted only from explicit, uppercase ISO-like tokens. */
+export const expressionCurrencies = (expression: string) =>
+  [...new Set((expression.match(/\b[A-Z]{3}\b/g) ?? []).filter(code => CURRENCY_CODES.has(code)))]
+
+export const conversionTarget = (expression: string) => expression.trim().match(/->\s*(.+)$/u)?.[1]?.trim()
+export const resultUnit = (value: string) => value.trim().match(/\s([^\s]+)$/u)?.[1]
+export const canonicalUnit = (unit: string) => unit.replaceAll("²", "^2").replaceAll("³", "^3").replaceAll("⁻¹", "^-1").replaceAll("·", "*").replaceAll(/\s+/gu, "")
+
+/** The adapter's conversion attestation never substitutes for an actual result unit. */
+export function validRequestedResultUnit(request: CalculationRequest, result: CalculationResult): boolean {
+  const target = conversionTarget(request.expression)
+  if (!target) return request.currencies.length === 0
+  const actual = resultUnit(result.value)
+  if (!actual) return false
+  if (request.currencies.length) return request.currencies.includes(target) && CURRENCY_CODES.has(target) && actual === target
+  // Only the calculator knows whether a long name and a symbol denote the same unit.
+  return actual === target || result.convertedTo === target
+}
