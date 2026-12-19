@@ -3,7 +3,7 @@ import { test } from "node:test"
 import assert from "node:assert/strict"
 import { Effect } from "effect"
 import { asksBotIdentity, assertsBotIdentity } from "../src/core/interaction/bot-disclosure.js"
-import { type ChatDriver } from "../src/core/bot.js"
+import { runBot, type ChatDriver } from "../src/core/bot.js"
 
 const fx = intentFixture()
 
@@ -18,6 +18,21 @@ test("bot identity questions are not requests about the group's product or AI di
   assert.ok(assertsBotIdentity("Ben GPT-6 tabanlı bir asistanım."))
   assert.equal(assertsBotIdentity("A language model learns statistical patterns."), false)
   assert.equal(assertsBotIdentity("GPT bir model ailesidir."), false)
+})
+
+test("public implementation questions return the project and canonical repository without history", async () => {
+  const sent: string[] = []
+  const unexpected = () => Effect.die("unexpected access")
+  for (const kind of ["project", "chat"] as const) await Effect.runPromise(runBot({
+    run: emit => Effect.sync(() => emit({ text:"@Atlas How were you built?", id:"build", chatId:"fixture",
+      threadId:"room", timestamp:1, speaker:"Nora", fromSelf:false, isDirect:false, mentionsSelf:false, historical:false })),
+    history: unexpected, reply: (_, text) => Effect.sync(() => { sent.push(text) })
+  }, { summarize: unexpected, answerGeneral: kind === "project" ? unexpected : () => Effect.succeed({ status:"project", answer:"" }),
+    planIntent: () => Effect.succeed({ kind, window:null, text:null, needle:null })
+  }, { botName:"Atlas", defaultLanguage:"en" }))
+  assert.equal(sent.length, 2)
+  assert.equal(sent[1], sent[0])
+  assert.match(sent[0]!, /ChatLasso.*TypeScript.*Node\.js.*Effect.*\nhttps:\/\/github\.com\/gokaybiz\/chatlasso$/)
 })
 
 test("direct identity inquiries do no history, model, or delivery work; an ordinary question still works", async () => {

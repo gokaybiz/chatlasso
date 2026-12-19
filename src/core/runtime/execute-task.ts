@@ -17,7 +17,7 @@ import { omitInventedOrdinals } from "../evidence/source-markers.js"
 import { answerQuestion, decodeFollowUpPlan, GeneralAnswerSchema, MAX_AMBIENT_MESSAGES, type AmbientContext, type AnswerInput, type FollowUpPlan, type FollowUpVerification } from "../evidence/questions.js"
 import type { WindowScope } from "../evidence/window-reasoning.js"
 import { questionLanguage, selectLanguage } from "../i18n/language.js"
-import { mentionText, replyText } from "../i18n/catalog.js"
+import { mentionText, projectReply, replyText } from "../i18n/catalog.js"
 import { summarizeRecords } from "../summary/batches.js"
 import type { Summary } from "../summary/content.js"
 import { renderSummary, type SummaryReport } from "../summary/render.js"
@@ -189,6 +189,8 @@ const report = Effect.fn("ChatLasso.report")(function*(
     }).length <= maxChars ? publicCalculatorCapabilities : undefined
     const result = yield* provider.answerGeneral(task.question, { language: fallback, ...persona }, subject, ambientContext, capabilities)
     const decoded = yield* Schema.decodeUnknownEffect(GeneralAnswerSchema, { onExcessProperty: "error" })(result)
+    if (decoded.status === "project") return decoded.answer.trim() ? botReply(ui.generalUnknown)
+      : { ...botReply(projectReply(fallback), "answer"), standalone: true, language: fallback }
     if (decoded.status === "unknown" || decoded.status === "calculate") {
       if (decoded.answer.trim()) return botReply(ui.generalUnknown)
       return { ...botReply(ui.generalUnknown), generalStatus: decoded.status }

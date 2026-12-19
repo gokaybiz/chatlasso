@@ -5,6 +5,7 @@ export const es = {
   weatherFooter: { valid: "Pronóstico válido", retrieved: "obtenidos", source: "Fuente", place: "Lugar" },
   memoryProvenance: { savedBy: name => `(guardado por ${name})`, source: name => `; fuente: ${name}`, unknown: "(procedencia desconocida)" },
   interaction: {
+    project: "Estoy hecho con ChatLasso, un asistente de chat escrito en TypeScript que se ejecuta en Node.js y usa Effect. Código fuente:",
     help: name => `Escribe @${name} en este grupo. Prueba «@${name} resume la última semana». Puedes preguntar por el chat, conversar sin consultar el historial o pedirme que guarde, recuerde u olvide una nota. Las notas se comparten aquí; para borrar una tuya, repite el texto exacto.`,
     clarify:"¿Qué quieres que haga? Si te refieres a ciertos mensajes o a una nota, dime cuáles.",
     weatherUnavailable:"El servicio o planificador del tiempo no está disponible.", weatherFailed:"La respuesta meteorológica no está disponible temporalmente; inténtalo más tarde.", weatherClarify:"¿A qué ciudad o pronóstico te refieres?", weatherCity:"¿Qué ciudad consulto?", weatherCityCountry: country => `¿Qué ciudad de ${country}?`, weatherChoices: places => `¿Qué lugar? Responde con un número:\n${places.map((p,i) => `${i+1}. ${p}`).join("\n")}`, weatherLimit:"Ese periodo o esas mediciones meteorológicas no están disponibles.",

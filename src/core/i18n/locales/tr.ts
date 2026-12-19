@@ -5,6 +5,7 @@ export const tr = {
   weatherFooter: { valid: "Tahmin geçerliliği", retrieved: "alınma", source: "Kaynak", place: "Yer" },
   memoryProvenance: { savedBy: name => `(kaydeden ${name})`, source: name => `; kaynak: ${name}`, unknown: "(kaynağı bilinmiyor)" },
   interaction: {
+    project: "ChatLasso ile geliştirildim. ChatLasso, TypeScript ile yazılmış, Node.js üzerinde çalışan ve Effect kullanan bir sohbet asistanı. Kaynak kodu:",
     help: name => `Bu grupta @${name} diye seslen. Örneğin: “@${name} son haftayı özetler misin?” veya “Hangi tarihte anlaştık?” Geçmişi okumadan sohbet edebilir ya da kısa bir notu kaydetmemi, hatırlatmamı veya unutmamı isteyebilirsin. Notlar bu konuşmada paylaşılır; kendi notunu silmek için tam metnini yaz.`,
     clarify:"Ne yapmamı istersin? Belirli bir mesaj aralığını veya kayıtlı bir notu kastediyorsan hangisi olduğunu söyler misin?",
     weatherUnavailable:"Hava durumu hizmeti veya planlayıcısı kullanılamıyor.", weatherFailed:"Hava durumu isteğini şu anda güvenilir biçimde yanıtlayamıyorum; daha sonra tekrar dene.", weatherClarify:"Hangi şehir ya da hava tahminini kastediyorsun?", weatherCity:"Hangi şehre bakayım?", weatherCityCountry: country => `${country} içinde hangi şehir?`, weatherChoices: places => `Hangi yer? Bir numarayla yanıtla:\n${places.map((p,i) => `${i+1}. ${p}`).join("\n")}`, weatherLimit:"Bu hava durumu dönemi veya ölçümleri desteklenmiyor.",

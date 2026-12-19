@@ -139,7 +139,7 @@ export const AnswerSchema = Schema.Struct({
   evidence: Schema.Array(Schema.Struct({ message: Schema.Int, quote: Schema.String })), refused: Schema.optionalKey(Schema.Boolean), discussionAbsent
 })
 export const GeneralAnswerSchema = Schema.Struct({
-  status: Schema.Literals(["answered", "unknown", "refused", "calculate"]), answer: Schema.String
+  status: Schema.Literals(["answered", "unknown", "refused", "calculate", "project"]), answer: Schema.String
 })
 export type GeneralAnswer = typeof GeneralAnswerSchema.Type
 export type Answer = typeof AnswerSchema.Type

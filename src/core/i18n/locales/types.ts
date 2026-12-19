@@ -1,6 +1,7 @@
 import type { SummarySlot } from "../../summary/scope.js"
 
 export interface InteractionCopy {
+  project: string
   help: (name: string) => string
   summaryScope: (slot: SummarySlot, name: string, replyIdsGuaranteed?: boolean) => string
   clarify: string; failed: string; unavailable: string; weatherUnavailable: string; weatherFailed: string; weatherClarify: string; weatherCity: string;

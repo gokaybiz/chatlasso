@@ -83,6 +83,7 @@ In a group, a standalone configured bot name (for example, `Gokai`) anywhere in 
 | `@Gokai summarize the chat` | Explicit-handle form; asks which messages before reading history. Reply to the scope prompt with a count or duration. |
 | `@Gokai catch me up on the last week` | Summarizes eligible originals from the same conversation and thread. |
 | `@Gokai what did we decide in the last 80 messages?` | Answers from up to 80 eligible originals. |
+| `@Gokai how were you built?` | Describes ChatLasso and links to the public source repository without disclosing the configured model or provider. |
 | `@Gokai write a haiku about rain` | Answers from the current request plus bounded recent conversation and shared notes in this exact chat/thread. |
 | `@Gokai calculate 15 percent of 80` | Uses a deterministic calculator and publishes a model-written answer only after independent verification. |
 | `@Gokai convert 42000 SEK to EUR` | Uses a current ECB reference rate when available and includes its rate date; unavailable/stale rates fail closed. |

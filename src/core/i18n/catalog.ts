@@ -18,4 +18,5 @@ export const localeCopy = (language: string): LocaleCopy | undefined => isUiLang
 const fallback = { ...neutralCopy, interaction: en.interaction, quota: en.quota, weatherFooter: en.weatherFooter }
 export const copyFor = (language: string) => localeCopy(language) ?? fallback
 export const mentionText = (language: string) => copyFor(language).interaction
+export const projectReply = (language: string) => `${mentionText(language).project}\nhttps://github.com/gokaybiz/chatlasso`
 export const replyText = (language: string): ReplyCopy => copyFor(language).reply

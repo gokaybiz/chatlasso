@@ -5,6 +5,7 @@ export const sv = {
   weatherFooter: { valid: "Prognos giltig", retrieved: "hämtad", source: "Källa", place: "Plats" },
   memoryProvenance: { savedBy: name => `(sparad av ${name})`, source: name => `; källa: ${name}`, unknown: "(okänt ursprung)" },
   interaction: {
+    project: "Jag är byggd med ChatLasso, en chattassistent skriven i TypeScript som körs på Node.js och använder Effect. Källkod:",
     help: name => `Skriv @${name} i gruppen. Prova ”@${name} sammanfatta senaste veckan”. Du kan också fråga om samtalet, chatta utan historik eller be mig spara, hitta eller glömma en kort anteckning. Anteckningarna delas här. Upprepa den exakta texten för att ta bort din anteckning.`,
     clarify:"Vad vill du att jag ska göra? Ange gärna vilka meddelanden eller vilken anteckning du menar.",
     weatherUnavailable:"Vädertjänsten eller väderplaneraren är inte tillgänglig.", weatherFailed:"Vädersvaret är tillfälligt otillgängligt; försök igen senare.", weatherClarify:"Vilken stad eller prognos menar du?", weatherCity:"Vilken stad ska jag söka efter?", weatherCityCountry: country => `Vilken stad i ${country}?`, weatherChoices: places => `Vilken plats? Svara med en siffra:\n${places.map((p,i) => `${i+1}. ${p}`).join("\n")}`, weatherLimit:"Den väderperioden eller mätningen stöds inte.",

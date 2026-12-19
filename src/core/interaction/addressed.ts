@@ -5,7 +5,7 @@ import { emitRoutingTrace, type RoutingTrace } from "../ports/routing-trace.js"
 import { intentInput, resolveIntent, type AskIntent, type IntentParentContext } from "./intent.js"
 import type { LanguageContext } from "../i18n/language.js"
 import { MAX_NOTE_CHARS, MAX_NOTES, publicMemoryLabel, selectedNotes, type MemoryIdentity, type MemoryStore } from "../ports/memory.js"
-import { copyFor, mentionText, replyText } from "../i18n/catalog.js"
+import { copyFor, mentionText, projectReply, replyText } from "../i18n/catalog.js"
 import { countText, hasLetterOperands } from "./count-text.js"
 import { decideSummaryScope, needsScope, numericScopeLiteral, type SummarySlot, type SummaryDecision } from "../summary/scope.js"
 import { intentClockContext } from "../conversation/windows.js"
@@ -80,6 +80,7 @@ export const addressedAction = Effect.fn("ChatLasso.addressedAction")(function*(
     case "weather": return { kind: "weather" }
     case "calculate": return { kind: "calculate" }
     case "ask": case "summary": case "summary-needs-input": return intent
+    case "project": return reply(projectReply(context.language), "answer")
     case "help": return reply(ui.help(context.botName!))
     case "clarify": return { kind: "clarify" }
     case "refuse": return reply(replyText(context.language).generalRefused)
