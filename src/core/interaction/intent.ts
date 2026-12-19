@@ -18,8 +18,9 @@ export interface IntentParentContext {
   readonly question: string
   readonly response: string
 }
-export const intentInput = (utterance: string, missing?: SummarySlot["missing"], parent?: IntentParentContext, clock?: IntentClockContext) => ({
+export const intentInput = (utterance: string, missing?: SummarySlot["missing"], parent?: IntentParentContext, clock?: IntentClockContext, addressedForm?: string) => ({
   utterance,
+  ...(addressedForm && { addressedForm }),
   ...(missing !== undefined && { missingSummaryArgument: missing }),
   ...(parent && { parentContext: parent }),
   ...(clock && { clock })

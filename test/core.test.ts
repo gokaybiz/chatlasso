@@ -259,7 +259,7 @@ test("malformed typed windows clarify locally and valid bounded requests retain 
   const malformed = cmd({ text: intents.ask("1constructor", "What happened?") })
   const invalid = await check([malformed], { complete: true, messages: [entry("a", 1, "A")] })
   assert.equal(invalid.queries.length, 0)
-  assert.match(invalid.replies[0]!.text, /clarif|which|window/i)
+  assert.equal(invalid.replies[0]!.text, "What would you like me to do?")
   const page = { complete:true, messages:[entry("a",1,"A"),entry("b",2,"B")] }
   const request = cmd({ text:intents.summary("1 month"), timestamp: 100 })
   const limited = await check([request], page, { maxMonthMessages: 1 })

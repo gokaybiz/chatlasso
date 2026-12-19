@@ -65,7 +65,7 @@ test("20,001 count requests do no work; count and time asks search only the newe
   for (const request of [command(fx.ask("20001", "why?")), command(fx.summary("20001"))]) {
     const invalid = await run(request, rows, provider)
     assert.deepEqual(invalid.queries, [])
-    assert.match(invalid.replies[0]!, /which|hangi/i)
+    assert.match(invalid.replies[0]!, /What would you like me to do|Biraz açar mısın/i)
   }
   assert.equal(batches, 0); assert.equal(verified, 0)
   for (const window of ["20000", "2 days"]) {

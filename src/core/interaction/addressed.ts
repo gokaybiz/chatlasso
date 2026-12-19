@@ -1,5 +1,5 @@
 import { Effect } from "effect"
-import type { ChatMessage } from "../message.js"
+import { MAX_UTTERANCE_CHARS, messageBody, type ChatMessage } from "../message.js"
 import type { SummaryProvider } from "../ports/capabilities.js"
 import { emitRoutingTrace, type RoutingTrace } from "../ports/routing-trace.js"
 import { intentInput, resolveIntent, type AskIntent, type IntentParentContext } from "./intent.js"
@@ -62,7 +62,11 @@ export const addressedAction = Effect.fn("ChatLasso.addressedAction")(function*(
     emitRoutingTrace(services.routingTrace, { stage: "intent", outcome: "invalid", kind: "unknown", chatId: message.chatId, threadId: message.threadId, sourceId: message.id })
     return reply(ui.failed)
   }
-  const raw = yield* planner.planIntent(utterance, context, undefined, parentContext, clock)
+  // A bare name can be the grammatical subject. Never use the extra context as an operand.
+  const body = messageBody(message)
+  const addressedForm = body !== utterance && !body.startsWith("@") && body.length <= MAX_UTTERANCE_CHARS &&
+    JSON.stringify(intentInput(utterance, undefined, parentContext, clock, body)).length <= maxChars ? body : undefined
+  const raw = yield* planner.planIntent(utterance, context, undefined, parentContext, clock, addressedForm)
   const intent = resolveIntent(raw, utterance, max, message.timestamp, undefined, clock)
   const kind = intent?.kind === "clarify" ? "clarify" : intent?.kind === "ask" ? "ask" : intent?.kind === "summary" || intent?.kind === "summary-needs-input" ? "summary" : intent?.kind === "weather" ? "weather" : intent?.kind === "calculate" ? "calculate" : intent?.kind === "chat" ? "general" : intent?.kind === "refuse" ? "refuse" : intent?.kind === "remember" ? "remember" : "unknown"
   emitRoutingTrace(services.routingTrace, { stage: "intent", outcome: intent ? "valid" : "invalid", kind, chatId: message.chatId, threadId: message.threadId, sourceId: message.id })

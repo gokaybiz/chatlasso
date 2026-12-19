@@ -261,7 +261,7 @@ test("host rejects a resolve-time remember after respond permission without SQLi
   assert.deepEqual(phases, ["authorize", "resolve"])
   assert.deepEqual(await Effect.runPromise(memory.list(scope)), [{ text: "keep this note" }])
   assert.deepEqual({ adds, forgets }, { adds: 0, forgets: 0 })
-  assert.deepEqual(outputs, ["What would you like me to do? If you mean a particular set of messages or a saved note, please say which."])
+  assert.deepEqual(outputs, ["What would you like me to do?"])
 })
 
 test("source mutation while the answer is running blocks delivery of the stale result", { timeout: 5000 }, async t => {

@@ -8,6 +8,7 @@ import { runBot, type ChatDriver, type ChatMessage, type IntentPlan, type Summar
 import { makeChatDriver } from "../src/core/driver.js"
 import { makeSqliteMemory } from "../src/adapters/storage/sqlite-note-store.js"
 import { addressedAction } from "../src/core/interaction/addressed.js"
+import { makeModelProvider } from "../src/core/model.js"
 import { routeMessage } from "../src/core/routing.js"
 
 const end = Date.UTC(2025, 6, 8, 12)
@@ -47,6 +48,33 @@ test("only explicit mentions are planned; scoped summary/ask reuse history, othe
   assert.deepEqual(planned,cases.map(c=>c[0]));assert.deepEqual(read,[["p0",20001,end-7*86400_000],["p1",100,undefined],["p1",2,undefined],["p2",100,undefined]])
   assert.equal(sent.size,cases.length+1);assert.match(sent.get("p0")!,/rehearsal/);assert.match(sent.get("p1")!,/Friday/)
   assert.equal(sent.get("p2"),"Rain taps the roof.");assert.match(sent.get("usage")!,/@Gokai/);assert.equal(sent.has("slash"),false)
+})
+
+test("a third-person story preserves the configured subject for classification without changing operands", async () => {
+  const story = "Atlas joined a jazz band, everyone!"
+  const packets: Array<{ utterance: string; addressedForm?: string }> = []
+  const sent: string[] = []
+  const provider = makeModelProvider(unused, {
+    generateIntentText: request => Effect.sync(() => {
+      packets.push(JSON.parse(request.input))
+      return JSON.stringify({ kind: "chat", window: null, text: null, needle: null })
+    }),
+    generateGeneralText: request => Effect.sync(() => {
+      assert.equal(JSON.parse(request.input).question, story)
+      return JSON.stringify({ status: "answered", answer: "Save me a solo!" })
+    })
+  })
+  await Effect.runPromise(runBot({
+    run: emit => Effect.sync(() => emit(row("story", story))),
+    history: () => Effect.succeed({ messages: [], complete: true }),
+    reply: (_, text) => Effect.sync(() => { sent.push(text) })
+  }, provider, { botName: "Atlas" }))
+  assert.deepEqual(sent, ["Save me a solo!"])
+  assert.equal(packets[0]?.utterance, "joined a jazz band, everyone!")
+  assert.equal(packets[0]?.addressedForm, story)
+  await Effect.runPromise(addressedAction({ planner: provider }, row("short", story), packets[0]!.utterance,
+    { botName: "Atlas", language: "en" }, 100, 60))
+  assert.deepEqual(packets[1], { utterance: packets[0]!.utterance })
 })
 
 test("a bare configured name in the middle of a message routes as an address", () => {

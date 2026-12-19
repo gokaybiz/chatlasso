@@ -110,7 +110,7 @@ export interface SummaryProvider {
   answerCalculation?(input: CalculationPacket, language?: LanguageContext): Effect.Effect<CalculationAnswer, Error>
   verifyCalculation?(input: { readonly packet: CalculationPacket; readonly answer: string }, language?: LanguageContext): Effect.Effect<boolean, Error>
   /** A fresh request carries only the utterance. A native scope reply may also name the missing summary argument. */
-  planIntent?(utterance: string, language?: LanguageContext, missingSummaryArgument?: SummarySlot["missing"], parentContext?: import("../interaction/intent.js").IntentParentContext, clock?: import("../conversation/windows.js").IntentClockContext): Effect.Effect<IntentPlan, Error>
+  planIntent?(utterance: string, language?: LanguageContext, missingSummaryArgument?: SummarySlot["missing"], parentContext?: import("../interaction/intent.js").IntentParentContext, clock?: import("../conversation/windows.js").IntentClockContext, addressedForm?: string): Effect.Effect<IntentPlan, Error>
   /** Propose 1-based slots. The host resolves them only against the exact presented notes. */
   pickMemories?(input: MemoryQuery, language?: LanguageContext): Effect.Effect<readonly number[], Error>
 }
