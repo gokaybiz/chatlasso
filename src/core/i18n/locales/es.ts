@@ -14,7 +14,8 @@ export const es = {
       (replyIdsGuaranteed ? "" : ` Usa Responder si está disponible, o pide a @${name} un nuevo resumen indicando el intervalo completo.`),
     failed:"No pude completar la petición.", unavailable:"Las notas no están disponibles para esta petición.", quotedUnavailable:"No puedo verificar ahora el original archivado, así que no usaré su texto.", quotedTooLarge:"Ese mensaje archivado es demasiado largo para usarlo como contexto de forma segura.", editedNote:"Las ediciones no cambian las notas guardadas; envía un mensaje nuevo.",
     added:"Guardé la nota en esta conversación.", duplicate:"Ya guardaste esa nota aquí.", full:"No caben más notas. Puedes borrar una de las tuyas primero.",
-    removed:"Borré tu nota.", notOwned:"No encontré ese texto exacto entre tus notas.", noNotes:"No encontré notas guardadas que coincidan."
+    forgetHint: text => `No borré nada. ¿Querías decir «${text}»? Vuelve a pedir que borre la nota con ese texto exacto.`,
+    removed:"Borré tu nota.", notOwned:"No encontré ese texto exacto entre tus notas. Solo quien guardó la nota puede borrarla.", noNotes:"No encontré notas guardadas que coincidan."
   },
   reply: {
     summaryTooLarge: "El intervalo es demasiado grande para resumirlo. Prueba con menos mensajes o un periodo más corto.",

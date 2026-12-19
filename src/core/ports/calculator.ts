@@ -15,5 +15,7 @@ export interface CalculationResult {
 }
 
 export interface CalculatorService {
+  /** Trusted, public description of this configured service; informational only. */
+  readonly publicCapabilities?: readonly string[]
   readonly calculate: (request: CalculationRequest) => Effect.Effect<CalculationResult, Error>
 }

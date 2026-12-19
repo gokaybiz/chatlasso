@@ -118,7 +118,10 @@ export const runBot = Effect.fn("ChatLasso.run")(function*(driver: ChatDriver, p
   }, (chat, thread, id) => replies.tracked(chat, thread, id),
     text => addressedText(botName, text) !== undefined).pipe(Effect.tap(() => jobs.end()), Effect.ensuring(maintain))
 
-  const taskRunner = makeTaskRunner({ driver, provider, memory: options.memory, ambientReplies: (chatId, threadId, checkpoint) => replies.ambientReplies(chatId, threadId, checkpoint),
+  const publicCalculatorCapabilities = provider.planCalculation && provider.answerCalculation && provider.verifyCalculation
+    ? options.calculator?.publicCapabilities?.slice(0, 4).filter(item => typeof item === "string" && item.length <= 180 && !!item.trim())
+    : undefined
+  const taskRunner = makeTaskRunner({ driver, provider, memory: options.memory, publicCalculatorCapabilities, ambientReplies: (chatId, threadId, checkpoint) => replies.ambientReplies(chatId, threadId, checkpoint),
     max, monthMax, maxChars, persona: { ...persona, botName }, routingTrace: options.routingTrace }, replies, defaultLanguage)
   const handleTask = (job: Parameters<typeof taskRunner>[0]) => {
     const quoted = job.quoted ?? job.followup?.quoted

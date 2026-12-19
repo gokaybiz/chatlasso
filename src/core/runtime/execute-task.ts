@@ -60,6 +60,7 @@ interface TaskContext {
   readonly driver: ChatDriver
   readonly provider: SummaryProvider
   readonly memory?: MemoryStore
+  readonly publicCalculatorCapabilities?: readonly string[]
   readonly ambientReplies: (chatId: string, threadId: string, checkpoint: number) => readonly OwnedReplyContext[]
   readonly max: number
   readonly monthMax: number
@@ -69,7 +70,7 @@ interface TaskContext {
 }
 
 const report = Effect.fn("ChatLasso.report")(function*(
-  { driver, provider, memory, ambientReplies, max, monthMax, maxChars, persona, routingTrace }: TaskContext, { message, task, dialogueOnly, autoSearch, quotedCurrent, ambientParent, deliveryCheckpoint }: Job,
+  { driver, provider, memory, publicCalculatorCapabilities, ambientReplies, max, monthMax, maxChars, persona, routingTrace }: TaskContext, { message, task, dialogueOnly, autoSearch, quotedCurrent, ambientParent, deliveryCheckpoint }: Job,
   followup: AskOrigin | undefined, fallback: string, privateTags: Set<string>
 ): Effect.fn.Return<ReportReply, Error> {
   const anchorMessage = task.kind === "summary" ? task.root : followup?.kind === "grounded" ? followup.root : message
@@ -182,7 +183,11 @@ const report = Effect.fn("ChatLasso.report")(function*(
   if (task.kind === "general" && followup?.kind !== "standalone") {
     const ui = replyText(fallback)
     if (!provider.answerGeneral) return botReply(ui.generalUnsupported)
-    const result = yield* provider.answerGeneral(task.question, { language: fallback, ...persona }, subject, ambientContext)
+    // Optional service details must never crowd out the current question.
+    const capabilities = publicCalculatorCapabilities?.length && JSON.stringify({
+      question: task.question, subject, ambientContext, publicCapabilities: publicCalculatorCapabilities
+    }).length <= maxChars ? publicCalculatorCapabilities : undefined
+    const result = yield* provider.answerGeneral(task.question, { language: fallback, ...persona }, subject, ambientContext, capabilities)
     const decoded = yield* Schema.decodeUnknownEffect(GeneralAnswerSchema, { onExcessProperty: "error" })(result)
     if (decoded.status === "unknown" || decoded.status === "calculate") {
       if (decoded.answer.trim()) return botReply(ui.generalUnknown)

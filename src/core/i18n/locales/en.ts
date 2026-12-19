@@ -14,7 +14,8 @@ export const en = {
       (replyIdsGuaranteed ? "" : ` Use Reply if supported, or send @${name} a new summary request with the full scope.`),
     failed:"I couldn't complete that request.", unavailable:"Saved notes are not available for this request.", quotedUnavailable:"I can't verify the archived original now, so I won't use its text.", quotedTooLarge:"That archived message is too large to safely use as context.", editedNote:"Edits do not change saved notes; send a new message.",
     added:"Saved to this conversation’s notes.", duplicate:"You already saved that note here.", full:"This conversation’s notes are full. You can forget one of your notes first.",
-    removed:"Removed your note.", notOwned:"I couldn't find that exact note among the ones you saved here.", noNotes:"I found no matching saved notes here."
+    forgetHint: text => `Nothing was deleted. Did you mean “${text}”? Repeat the deletion request with that exact text.`,
+    removed:"Removed your note.", notOwned:"I couldn't find that exact note among the ones you saved here. Only the person who saved a note can delete it.", noNotes:"I found no matching saved notes here."
   },
   reply: {
     summaryTooLarge: "That window is too large to summarize safely. Try a smaller message count or time range.",

@@ -42,6 +42,33 @@ test("calculate intent is strict and does not infer a quantitative operation fro
   assert.equal(resolveCalculationPlan({ kind:"calculate", calls:[], more:false }), undefined)
 })
 
+test("source explanations get only configured public capabilities and do not fetch rates", async () => {
+  const builtIn = makeNumbatCalculator({ fetch:async () => { throw new Error("unexpected lookup") } })
+  for (const mode of ["enabled", "disabled", "custom", "no-hooks"]) {
+    replies = []
+    let packet: { publicCapabilities?: string[] } = {}
+    let calls = 0
+    const model = makeModelProvider(never, {
+      generateIntentText: () => Effect.succeed(JSON.stringify({ kind:"chat", window:null, text:null, needle:null })),
+      generateGeneralText: r => Effect.sync(() => {
+        packet = JSON.parse(r.input)
+        return JSON.stringify({ status:"answered", answer:"A source explanation." })
+      }),
+      ...(mode === "no-hooks" ? {} : { generateCalculationText: never })
+    })
+    const service = { ...(mode === "custom" ? {} : builtIn), calculate: () => { calls++; return never() } }
+    await Effect.runPromise(runBot({ ...driver, run: emit => Effect.sync(() => emit({
+      ...user, text:"Gokai, where do your foreign exchange figures come from?"
+    })) }, model, { botName:"Gokai", ...(mode === "disabled" ? {} : { calculator: service }) }))
+    assert.deepEqual(replies, ["A source explanation."])
+    assert.equal(calls, 0)
+    if (mode === "enabled") {
+      assert.match(String(packet.publicCapabilities), /Numbat/)
+      assert.match(String(packet.publicCapabilities), /European Central Bank.*not live/)
+    } else assert.equal(packet.publicCapabilities, undefined)
+  }
+})
+
 test("real compound conversions retain canonical units through the bot packet", async () => {
   replies = []
   const expressions = ["1 m^2 * s -> cm^2 * s", "1 m/(s*kg) -> m/(s*kg)", "2 kilowatthour + 3 megawatthour -> watthour"]

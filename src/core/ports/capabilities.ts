@@ -97,7 +97,7 @@ export interface SummaryProvider {
   /** Optional structured review replacing verifyAnswer for grounded answers. */
   reviewAnswer?(check: AnswerVerification, language?: LanguageContext): Effect.Effect<AnswerReviewDecision, Error>
   /** Optional informational answer; context is bounded, scoped and separate from historical evidence. */
-  answerGeneral?(question: string, language?: LanguageContext, subject?: QuotedSubject, ambientContext?: AmbientContext): Effect.Effect<GeneralAnswer, Error>
+  answerGeneral?(question: string, language?: LanguageContext, subject?: QuotedSubject, ambientContext?: AmbientContext, publicCapabilities?: readonly string[]): Effect.Effect<GeneralAnswer, Error>
   /** Optional two-phase interpretation of an explicitly addressed human quote. Authorization receives no quote or history. */
   planQuotedTask?(input: QuotedAuthorizeInput | QuotedResolveInput, language?: LanguageContext): Effect.Effect<QuotedAuthorizeResult | QuotedResolveResult, Error>
   /** Optional tool-free weather request planner. Inputs contain only current text and bounded weather context. */

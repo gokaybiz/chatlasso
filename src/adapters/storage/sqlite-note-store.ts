@@ -82,7 +82,12 @@ export function makeSqliteNoteStore(directory: string): MemoryStore {
     return withDatabase(db => db.prepare("DELETE FROM notes WHERE namespace=? AND chat=? AND thread=? AND author=? AND text=?")
       .run(scope.namespace, scope.chatId, scope.threadId, author, text).changes === 1)
   }
-  return { list, add, forget }
+  const listOwned: MemoryStore["listOwned"] = (scope, author) => {
+    if (!validScope(scope) || !validKey(author)) return Effect.fail(new Error("Invalid memory scope"))
+    return withDatabase(db => db.prepare("SELECT text FROM notes WHERE namespace=? AND chat=? AND thread=? AND author=? ORDER BY rowid LIMIT ?")
+      .all(scope.namespace, scope.chatId, scope.threadId, author, MAX_NOTES).map(row => ({ text: String(row.text) })))
+  }
+  return { list, add, forget, listOwned }
 }
 
 /** Stable public factory name retained for chat-lasso/adapters/storage/sqlite-memory. */

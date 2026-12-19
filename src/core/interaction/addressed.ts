@@ -13,6 +13,20 @@ import { intentClockContext } from "../conversation/windows.js"
 type Action = AskIntent | SummaryDecision | { readonly kind: "chat" } | { readonly kind: "weather" } | { readonly kind: "calculate" } | { readonly kind: "clarify" } | { readonly kind: "reply"; readonly text: string; readonly followUp?: "answer" }
 const reply = (text: string, followUp?: "answer"): Action => ({ kind: "reply", text, ...(followUp && { followUp }) })
 const validKey = (s: unknown): s is string => typeof s === "string" && !!s.trim() && s.length <= 512 && !s.includes("\0")
+const oneEditApart = (left: string, right: string): boolean => {
+  const a = Array.from(left.normalize("NFC"))
+  const b = Array.from(right.normalize("NFC"))
+  if (Math.min(a.length, b.length) < 8 || Math.abs(a.length - b.length) > 1) return false
+  let i = 0, j = 0, edits = 0
+  while (i < a.length && j < b.length) {
+    if (a[i] === b[j]) { i++; j++; continue }
+    if (++edits > 1) return false
+    if (a.length > b.length) i++
+    else if (b.length > a.length) j++
+    else { i++; j++ }
+  }
+  return edits + (i < a.length || j < b.length ? 1 : 0) === 1
+}
 interface Services {
   readonly planner: Pick<SummaryProvider, "planIntent" | "pickMemories">
   readonly memory?: MemoryStore
@@ -84,7 +98,15 @@ export const addressedAction = Effect.fn("ChatLasso.addressedAction")(function*(
       const result = yield* memory.add(scope, identity.author, intent.text, { savedByLabel: publicMemoryLabel(message.speaker) })
       return reply(result === "added" ? ui.added : result === "duplicate" ? ui.duplicate : result === "full" ? ui.full : ui.failed)
     }
-    case "forget": return reply((yield* memory.forget(scope, identity.author, intent.text)) === true ? ui.removed : ui.notOwned)
+    case "forget": {
+      if ((yield* memory.forget(scope, identity.author, intent.text)) === true) return reply(ui.removed)
+      if (!memory.listOwned || (isCurrent && !isCurrent())) return reply(ui.notOwned)
+      const owned = yield* memory.listOwned(scope, identity.author)
+      if (!Array.isArray(owned) || owned.length > MAX_NOTES || owned.some(note =>
+        typeof note?.text !== "string" || !note.text.trim() || note.text.length > MAX_NOTE_CHARS || note.text.includes("\0"))) return reply(ui.notOwned)
+      const close = owned.filter(note => oneEditApart(intent.text, note.text))
+      return reply(close.length === 1 ? ui.forgetHint(close[0]!.text) : ui.notOwned)
+    }
     case "listNotes": case "recall": {
       const rows = yield* memory.list(scope)
       if (!Array.isArray(rows) || rows.length > MAX_NOTES || rows.some(note => typeof note.text !== "string" || !note.text.trim() || note.text.length > MAX_NOTE_CHARS || note.text.includes("\0"))) return reply(ui.failed)

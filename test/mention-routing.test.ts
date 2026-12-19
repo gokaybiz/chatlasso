@@ -7,6 +7,7 @@ import { Effect } from "effect"
 import { runBot, type ChatDriver, type ChatMessage, type IntentPlan, type SummaryProvider } from "../src/core/bot.js"
 import { makeChatDriver } from "../src/core/driver.js"
 import { makeSqliteMemory } from "../src/adapters/storage/sqlite-note-store.js"
+import { addressedAction } from "../src/core/interaction/addressed.js"
 import { routeMessage } from "../src/core/routing.js"
 
 const end = Date.UTC(2025, 6, 8, 12)
@@ -164,6 +165,36 @@ test("notes require an explicit live address and stable identity; recall renders
   assert.equal(called.length,rows.length-2);assert.equal(results.size,rows.length-2);assert.deepEqual(picked,[[note],[note]])
   assert.equal(results.get("correct"),"• "+note+" (saved by Peer)");for(const [id,text] of results)if(id!=="correct")assert.ok(!text.includes(note),id)
   assert.deepEqual(await Effect.runPromise(memory.list({namespace:"mock/one",chatId:"test-room",threadId:"test-thread"})),[])
+})
+
+test("misspelled deletion suggests only one owned note and requires a fresh exact request", async t => {
+  const dir = await mkdtemp(join(tmpdir(), "note-hint-"))
+  t.after(() => rm(dir, { recursive:true, force:true }))
+  const memory = makeSqliteMemory(dir)
+  const scope = { namespace:"local", chatId:"test-room", threadId:"test-thread" }
+  const exact = "gallery opens on Friday", typo = "gallery opens on Frday"
+  const request = async (text: string, author = "owner", edited = false) => {
+    const message = row("request", "Please forget " + text, edited ? { revision:{ sequence:1, editedAt:end + 1 } } : {})
+    const result = await Effect.runPromise(addressedAction({
+      memory, identity: () => ({ namespace:scope.namespace, author }),
+      planner: { planIntent: () => Effect.succeed(plan("forget", null, text)) }
+    }, message, message.text, { language:"en" }, 100, 8000))
+    assert.equal(result.kind, "reply")
+    return result.text
+  }
+  await Effect.runPromise(memory.add(scope, "owner", exact))
+  for (const other of [{ namespace:"else" }, { chatId:"else" }, { threadId:"else" }]) {
+    await Effect.runPromise(memory.add({ ...scope, ...other }, "owner", "gallery opens on Freday"))
+  }
+  assert.ok(!(await request(typo, "other")).includes(exact))
+  assert.ok((await request(typo)).includes(exact))
+  assert.ok(!(await request(typo, "owner", true)).includes(exact))
+  await request(exact, "owner", true)
+  assert.deepEqual(await Effect.runPromise(memory.list(scope)), [{ text: exact }])
+  await Effect.runPromise(memory.add(scope, "owner", "gallery opens on Freday"))
+  assert.doesNotMatch(await request(typo), /gallery/)
+  assert.match(await request(exact), /Removed/)
+  assert.deepEqual(await Effect.runPromise(memory.list(scope)), [{ text:"gallery opens on Freday" }])
 })
 
 test("a native reply listing notes after a save includes the whole scoped store without model selection", async t => {

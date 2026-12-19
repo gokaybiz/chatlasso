@@ -33,6 +33,8 @@ export interface MemoryStore {
   list(scope: MemoryScope): Effect.Effect<readonly MemoryEntry[], Error>
   add(scope: MemoryScope, author: string, text: string, provenance?: MemoryProvenance): Effect.Effect<"added" | "duplicate" | "full", Error>
   forget(scope: MemoryScope, author: string, text: string): Effect.Effect<boolean, Error>
+  /** Optional bounded, read-only view of this author's notes for safe exact-match recovery. */
+  listOwned?(scope: MemoryScope, author: string): Effect.Effect<readonly MemoryEntry[], Error>
 }
 
 export interface MemoryQuery {

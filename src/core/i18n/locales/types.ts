@@ -4,7 +4,7 @@ export interface InteractionCopy {
   help: (name: string) => string
   summaryScope: (slot: SummarySlot, name: string, replyIdsGuaranteed?: boolean) => string
   clarify: string; failed: string; unavailable: string; weatherUnavailable: string; weatherFailed: string; weatherClarify: string; weatherCity: string;
-  weatherCityCountry: (country: string) => string; weatherChoices: (places: readonly string[]) => string; weatherLimit: string; quotedUnavailable: string; quotedTooLarge: string; editedNote: string; added: string; duplicate: string; full: string; removed: string; notOwned: string; noNotes: string
+  weatherCityCountry: (country: string) => string; weatherChoices: (places: readonly string[]) => string; weatherLimit: string; quotedUnavailable: string; quotedTooLarge: string; editedNote: string; added: string; duplicate: string; full: string; removed: string; notOwned: string; forgetHint: (text: string) => string; noNotes: string
 }
 export interface ReplyCopy {
   summaryTooLarge: string; summaryFailed: string; summaryNoContent: string; askTooLarge: string; askFailed: string; unsupported: string; refused: string

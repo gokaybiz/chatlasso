@@ -137,6 +137,7 @@ export function makeNumbatCalculator(options: NumbatCalculatorOptions = {}): Cal
     })
   }
   return {
+    publicCapabilities: Object.freeze(["Numbat: arithmetic, scientific calculations and unit conversions", "Dated European Central Bank reference exchange rates; not live trading quotes"]),
     calculate: (request: CalculationRequest) => Effect.tryPromise({
       try: async signal => {
         const snapshot = { expression: request.expression, currencies: request.currencies }

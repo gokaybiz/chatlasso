@@ -90,8 +90,10 @@ In a group, a standalone configured bot name (for example, `Gokai`) anywhere in 
 | Reply to an archived human message: `@Gokai remember this for me` | Saves only a short exact excerpt from the verified original, owned by the requester. |
 | `@Gokai remember that the sample release is Friday` | Saves a verbatim excerpt of this independently addressed request. |
 | `@Gokai what release day did I ask you to remember?` | Selects matching shared notes in this conversation, with saver/source provenance when known. |
-| `@Gokai forget “the sample release is Friday”` | Removes an exact note only if the sender owns it. |
+| `@Gokai forget “the sample release is Friday”` | Removes an exact note only if the sender owns it. A unique one-character near match among your own notes can suggest the spelling, but never deletes anything. |
 | `Gokai` or `@Gokai` | Shows local help without a model call. |
+
+You can ask how the enabled calculator works or where its rates come from without requesting a lookup. The built-in adapter uses Numbat and dated European Central Bank reference rates, not live trading quotes.
 
 Unit expressions use a bounded, safe subset of the bundled Numbat interpreter: arithmetic, common scalar/trigonometric functions, and recognized units with case-sensitive prefixes, powers (`^`), compound expressions, and conversions (`->`). Ask in natural language. Use precise capitalization when it matters: `MWh` means megawatt-hours and `mWh` means milliwatt-hours. The planner translates currency names to ISO codes. The local checker requires the exact requested target, except where the Numbat adapter attests that a successful non-currency conversion produced an equivalent canonical display spelling. Results retain Numbat's displayed precision. The unit vocabulary is generated from the pinned bundled interpreter; see [Numbat unit notation](https://numbat.dev/docs/basics/unit-notation/) and [conversions](https://numbat.dev/docs/basics/conversions/). Random, time-dependent, looping, factorial, and user-defined code is not part of the accepted expression subset.
 
