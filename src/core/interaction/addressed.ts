@@ -5,7 +5,7 @@ import { emitRoutingTrace, type RoutingTrace } from "../ports/routing-trace.js"
 import { intentInput, resolveIntent, type AskIntent, type IntentParentContext } from "./intent.js"
 import type { LanguageContext } from "../i18n/language.js"
 import { MAX_NOTE_CHARS, MAX_NOTES, publicMemoryLabel, selectedNotes, type MemoryIdentity, type MemoryStore } from "../ports/memory.js"
-import { copyFor, mentionText, projectReply, replyText } from "../i18n/catalog.js"
+import { mentionText, projectReply, renderedMemoryRowMatches, renderMemoryRow, replyText } from "../i18n/catalog.js"
 import { countText, hasLetterOperands } from "./count-text.js"
 import { decideSummaryScope, needsScope, numericScopeLiteral, type SummarySlot, type SummaryDecision } from "../summary/scope.js"
 import { intentClockContext } from "../conversation/windows.js"
@@ -108,13 +108,9 @@ export const addressedAction = Effect.fn("ChatLasso.addressedAction")(function*(
       const requestSnapshot = { id: message.id, chatId: message.chatId, threadId: message.threadId, text: message.text,
         timestamp: message.timestamp, fromSelf: message.fromSelf, isDirect: message.isDirect, historical: message.historical, revision: message.revision }
       if ((yield* memory.forget(scope, identity.author, intent.text)) === true) return reply(ui.removed)
-      if (!memory.listOwned || (isCurrent && !isCurrent())) return reply(ui.notOwned)
-      const owned = yield* memory.listOwned(scope, identity.author)
-      if (!Array.isArray(owned) || owned.length > MAX_NOTES || owned.some(note =>
-        typeof note?.text !== "string" || !note.text.trim() || note.text.length > MAX_NOTE_CHARS || note.text.includes("\0"))) return reply(ui.notOwned)
-      const close = owned.filter(note => oneEditApart(intent.text, note.text))
       const groupEligible = !message.isDirect && !message.historical && !message.revision && !!memory.groupDeletionCandidate && !(isCurrent && !isCurrent())
-      const candidate = groupEligible ? yield* memory.groupDeletionCandidate!(scope, intent.text) : undefined
+      const candidate = groupEligible ? yield* memory.groupDeletionCandidate!(scope, intent.text,
+        entry => renderedMemoryRowMatches(entry, intent.text)) : undefined
       const unchanged = () => {
         if (isCurrent && !isCurrent()) return false
         try {
@@ -127,7 +123,7 @@ export const addressedAction = Effect.fn("ChatLasso.addressedAction")(function*(
         } catch { return false }
       }
       if (candidate && (!validKey(candidate.author) || !unchanged())) return reply(ui.notOwned)
-      if (candidate && !candidate.unlabeled) {
+      if (candidate && candidate.author !== identity.author && !candidate.unlabeled) {
         if (!services.confirmNoteAuthorAbsent) return reply(ui.notOwned)
         const absent = yield* services.confirmNoteAuthorAbsent(message, candidate.author).pipe(Effect.catch(() => Effect.succeed(false)))
         if (!absent || !unchanged()) return reply(ui.notOwned)
@@ -136,6 +132,11 @@ export const addressedAction = Effect.fn("ChatLasso.addressedAction")(function*(
         if (!unchanged()) return reply(ui.notOwned)
         return reply((yield* candidate.removeIfUnchanged()) ? ui.removed : ui.notOwned)
       }
+      if (!memory.listOwned || (isCurrent && !isCurrent())) return reply(ui.notOwned)
+      const owned = yield* memory.listOwned(scope, identity.author)
+      if (!Array.isArray(owned) || owned.length > MAX_NOTES || owned.some(note =>
+        typeof note?.text !== "string" || !note.text.trim() || note.text.length > MAX_NOTE_CHARS || note.text.includes("\0"))) return reply(ui.notOwned)
+      const close = owned.filter(note => oneEditApart(intent.text, note.text))
       return reply(close.length === 1 ? ui.forgetHint(close[0]!.text) : ui.notOwned)
     }
     case "listNotes": case "recall": {
@@ -152,9 +153,8 @@ export const addressedAction = Effect.fn("ChatLasso.addressedAction")(function*(
         if (!matches) return reply(ui.failed)
         selectedRows = matches
       }
-      const provenance = copyFor(context.language).memoryProvenance
       return selectedRows.length
-        ? reply(selectedRows.map(note => `• ${note.text}${note.savedByLabel ? ` ${provenance.savedBy(note.savedByLabel)}` : ` ${provenance.unknown}`}${note.sourceLabel ? provenance.source(note.sourceLabel) : ""}`).join("\n"), "answer")
+        ? reply(selectedRows.map(note => renderMemoryRow(note, context.language)).join("\n"), "answer")
         : reply(ui.noNotes)
     }
   }

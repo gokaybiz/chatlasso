@@ -229,6 +229,64 @@ test("group forget deletes only unique unlabeled or confirmed-absent notes; dire
   assert.equal(dm.remaining.length, 4); assert.equal(dm.calls.proof, 0)
 })
 
+test("group forget matches only exact rendered rows across locale formats", async t => {
+  const dir = await mkdtemp(join(tmpdir(), "group-note-rendered-")); t.after(() => rm(dir, { recursive: true, force: true }))
+  const memory = makeSqliteMemory(dir), scope = { namespace: "account", chatId: "test-room", threadId: "test-thread" }
+  const forgetRendered = async (utterance: string, defaultLanguage = "en", noteText = "violet folder") => {
+    await Effect.runPromise(memory.add(scope, "saver", noteText))
+    let output = ""
+    await Effect.runPromise(runBot({ run: emit => Effect.sync(() => emit(row(`forget-${utterance}`, `@Gokai forget ${utterance}`))), history: unused,
+      memoryIdentity: () => ({ namespace: scope.namespace, author: "requester" }), reply: (_request, text) => Effect.sync(() => { output = text }) },
+    { summarize: unused, planIntent: () => Effect.succeed(plan("forget", null, utterance)) },
+    { botName: "Gokai", memory, defaultLanguage }))
+    const remaining = await Effect.runPromise(memory.list(scope))
+    return { output, remaining }
+  }
+  assert.equal((await forgetRendered("• violet folder ❔")).remaining.length, 0)
+  assert.equal((await forgetRendered("violet folder ❔")).remaining.length, 0)
+  // A neutral-rendered list row still matches when the request locale is Turkish.
+  assert.equal((await forgetRendered("violet folder ❔", "tr")).remaining.length, 0)
+  const literalDir = await mkdtemp(join(tmpdir(), "group-note-literal-")); t.after(() => rm(literalDir, { recursive: true, force: true }))
+  const literalMemory = makeSqliteMemory(literalDir)
+  await Effect.runPromise(literalMemory.add(scope, "saver", "violet folder"))
+  await Effect.runPromise(literalMemory.add(scope, "owner", "violet folder ❔"))
+  let response = ""
+  await Effect.runPromise(runBot({ run: emit => Effect.sync(() => emit(row("literal", "@Gokai forget violet folder ❔"))), history: unused,
+    memoryIdentity: () => ({ namespace: scope.namespace, author: "requester" }), reply: (_request, text) => Effect.sync(() => { response = text }) },
+  { summarize: unused, planIntent: () => Effect.succeed(plan("forget", null, "violet folder ❔")) }, { botName: "Gokai", memory: literalMemory }))
+  assert.deepEqual((await Effect.runPromise(literalMemory.list(scope))).map(note => note.text), ["violet folder"])
+  assert.match(response, /Removed/u)
+
+  const namedDir = await mkdtemp(join(tmpdir(), "group-note-fake-marker-")); t.after(() => rm(namedDir, { recursive: true, force: true }))
+  const namedMemory = makeSqliteMemory(namedDir)
+  await Effect.runPromise(namedMemory.add(scope, "saver", "violet folder", { savedByLabel: "Mira" }))
+  await Effect.runPromise(runBot({ run: emit => Effect.sync(() => emit(row("fake-marker", "@Gokai forget violet folder ❔"))), history: unused,
+    memoryIdentity: () => ({ namespace: scope.namespace, author: "requester" }), reply: () => Effect.void },
+  { summarize: unused, planIntent: () => Effect.succeed(plan("forget", null, "violet folder ❔")) }, { botName: "Gokai", memory: namedMemory }))
+  assert.equal((await Effect.runPromise(namedMemory.list(scope))).length, 1)
+  const rendered = "• violet folder (saved by Mira)"
+  const checks: string[] = []
+  for (const author of ["peer", "saver"]) {
+    await Effect.runPromise(runBot({
+      run: emit => Effect.sync(() => emit(row(author, `@Gokai forget ${rendered}`))), history: unused,
+      memoryIdentity: () => ({ namespace: scope.namespace, author }),
+      confirmNoteAuthorAbsent: () => { checks.push(author); return Effect.succeed(false) },
+      reply: () => Effect.void
+    }, { summarize: unused, planIntent: () => Effect.succeed(plan("forget", null, rendered)) },
+    { botName: "Gokai", memory: namedMemory }))
+    assert.equal((await Effect.runPromise(namedMemory.list(scope))).length, author === "peer" ? 1 : 0)
+  }
+  assert.deepEqual(checks, ["peer"])
+  await Effect.runPromise(namedMemory.add(scope, "saver", "violet folder", { savedByLabel: "Mira" }))
+  const withoutBullet = "violet folder (saved by Mira)"
+  await Effect.runPromise(runBot({
+    run: emit => Effect.sync(() => emit(row("own-copy", `@Gokai forget ${withoutBullet}`))), history: unused,
+    memoryIdentity: () => ({ namespace: scope.namespace, author: "saver" }), reply: () => Effect.void
+  }, { summarize: unused, planIntent: () => Effect.succeed(plan("forget", null, withoutBullet)) },
+  { botName: "Gokai", memory: namedMemory }))
+  assert.deepEqual(await Effect.runPromise(namedMemory.list(scope)), [])
+})
+
 test("group forget keeps an identical named row replaced during author proof", async t => {
   const dir = await mkdtemp(join(tmpdir(), "group-note-replaced-")); t.after(() => rm(dir, { recursive: true, force: true }))
   const memory = makeSqliteMemory(dir), scope = { namespace: "account", chatId: "test-room", threadId: "test-thread" }

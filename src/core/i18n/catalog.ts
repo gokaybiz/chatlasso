@@ -5,6 +5,7 @@ import { sv } from "./locales/sv.js"
 import { es } from "./locales/es.js"
 import { neutralCopy } from "./locales/neutral.js"
 import type { LocaleCopy, ReplyCopy } from "./locales/types.js"
+import type { MemoryEntry } from "../ports/memory.js"
 
 const UiLanguageSchema = Schema.Literals(["en", "tr", "sv", "es"])
 export type UiLanguage = typeof UiLanguageSchema.Type
@@ -20,3 +21,15 @@ export const copyFor = (language: string) => localeCopy(language) ?? fallback
 export const mentionText = (language: string) => copyFor(language).interaction
 export const projectReply = (language: string) => `${mentionText(language).project}\nhttps://github.com/gokaybiz/chatlasso`
 export const replyText = (language: string): ReplyCopy => copyFor(language).reply
+
+export const renderMemoryRow = (entry: MemoryEntry, language: string): string => {
+  const provenance = copyFor(language).memoryProvenance
+  return `• ${entry.text}${entry.savedByLabel ? ` ${provenance.savedBy(entry.savedByLabel)}` : ` ${provenance.unknown}`}${entry.sourceLabel ? provenance.source(entry.sourceLabel) : ""}`
+}
+
+/** Exact rendered row forms in every supported locale and the neutral fallback. */
+export const renderedMemoryRowMatches = (entry: MemoryEntry, text: string): boolean =>
+  [...Object.keys(locales), "und"].some(language => {
+    const row = renderMemoryRow(entry, language)
+    return text === row || text === row.slice(2)
+  })

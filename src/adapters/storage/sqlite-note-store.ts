@@ -88,25 +88,45 @@ export function makeSqliteNoteStore(directory: string): MemoryStore {
     return withDatabase(db => db.prepare("SELECT text FROM notes WHERE namespace=? AND chat=? AND thread=? AND author=? ORDER BY rowid LIMIT ?")
       .all(scope.namespace, scope.chatId, scope.threadId, author, MAX_NOTES).map(row => ({ text: String(row.text) })))
   }
-  const groupDeletionCandidate: NonNullable<MemoryStore["groupDeletionCandidate"]> = (scope, text) => {
+  const groupDeletionCandidate: NonNullable<MemoryStore["groupDeletionCandidate"]> = (scope, text, matches) => {
     if (!validScope(scope) || !validNote(text)) return Effect.fail(new Error("Invalid memory entry"))
-    const namespace = scope.namespace, chat = scope.chatId, thread = scope.threadId, exactText = text
+    const namespace = scope.namespace, chat = scope.chatId, thread = scope.threadId
+    const entryOf = (row: { text: unknown; saved_by_label: unknown; source_label: unknown; source_time: unknown }) => ({
+      text: String(row.text), ...(typeof row.saved_by_label === "string" && { savedByLabel: row.saved_by_label }),
+      ...(typeof row.source_label === "string" && { sourceLabel: row.source_label }),
+      ...(typeof row.source_time === "number" && { sourceTime: row.source_time })
+    })
     return withDatabase(db => {
-      const rows = db.prepare("SELECT author,saved_by_label,row_token FROM notes WHERE namespace=? AND chat=? AND thread=? AND text=? LIMIT 2")
-        .all(namespace, chat, thread, exactText) as { author: unknown; saved_by_label: unknown; row_token: unknown }[]
-      if (rows.length !== 1) return undefined
-      const row = rows[0]!
-      if (typeof row.author !== "string" || !validKey(row.author) ||
+      const rows = db.prepare("SELECT author,text,saved_by_label,source_label,source_time,row_token FROM notes WHERE namespace=? AND chat=? AND thread=? ORDER BY rowid LIMIT ?")
+        .all(namespace, chat, thread, MAX_NOTES + 1) as { author: unknown; text: unknown; saved_by_label: unknown; source_label: unknown; source_time: unknown; row_token: unknown }[]
+      if (rows.length > MAX_NOTES) return undefined
+      const exact = rows.filter(row => row.text === text)
+      const isRendered = exact.length === 0 && !!matches
+      const selected = exact.length ? exact : rows.filter(row => matches?.(entryOf(row)))
+      if (selected.length !== 1) return undefined
+      const row = selected[0]!
+      if (typeof row.author !== "string" || !validKey(row.author) || typeof row.text !== "string" || !validNote(row.text) ||
           row.saved_by_label !== null && (typeof row.saved_by_label !== "string" || row.saved_by_label !== "" && publicMemoryLabel(row.saved_by_label) !== row.saved_by_label) ||
+          row.source_label !== null && (typeof row.source_label !== "string" || row.source_label !== "" && publicMemoryLabel(row.source_label) !== row.source_label) ||
           row.row_token !== null && (typeof row.row_token !== "string" || !/^[0-9A-F]{32}$/u.test(row.row_token))) return undefined
-      const author = row.author, savedByLabel = row.saved_by_label as string | null, rowToken = row.row_token as string | null
+      const author = row.author, selectedText = row.text, savedByLabel = row.saved_by_label as string | null, rowToken = row.row_token as string | null
+      const snapshot = entryOf(row)
       return { author, unlabeled: savedByLabel === null || savedByLabel === "", removeIfUnchanged: () => withDatabase(current => {
-        const deleted = current.prepare(`DELETE FROM notes WHERE namespace=? AND chat=? AND thread=? AND author=? AND text=?
-          AND saved_by_label IS ? AND row_token IS ?
-          AND (SELECT count(*) FROM notes WHERE namespace=? AND chat=? AND thread=? AND text=?)=1`)
-          .run(namespace, chat, thread, author, exactText, savedByLabel, rowToken,
-            namespace, chat, thread, exactText)
-        return deleted.changes === 1
+        current.exec("BEGIN IMMEDIATE")
+        try {
+          const currentRows = current.prepare("SELECT author,text,saved_by_label,source_label,source_time,row_token FROM notes WHERE namespace=? AND chat=? AND thread=? ORDER BY rowid LIMIT ?")
+            .all(namespace, chat, thread, MAX_NOTES + 1) as typeof rows
+          const literal = currentRows.some(value => value.text === text)
+          const candidates = currentRows.filter(value => isRendered ? matches?.(entryOf(value)) : value.text === text)
+          const same = candidates.length === 1 && candidates[0]!.author === author && candidates[0]!.text === selectedText &&
+            candidates[0]!.saved_by_label === savedByLabel && candidates[0]!.row_token === rowToken &&
+            JSON.stringify(entryOf(candidates[0]!)) === JSON.stringify(snapshot)
+          if (currentRows.length > MAX_NOTES || isRendered && literal || !same) { current.exec("ROLLBACK"); return false }
+          const deleted = current.prepare("DELETE FROM notes WHERE namespace=? AND chat=? AND thread=? AND author=? AND text=? AND saved_by_label IS ? AND row_token IS ?")
+            .run(namespace, chat, thread, author, selectedText, savedByLabel, rowToken)
+          current.exec(deleted.changes === 1 ? "COMMIT" : "ROLLBACK")
+          return deleted.changes === 1
+        } catch (error) { try { current.exec("ROLLBACK") } catch { /* transaction may already have ended */ }; throw error }
       }) }
     })
   }
