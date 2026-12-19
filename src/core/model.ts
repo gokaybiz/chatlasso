@@ -21,8 +21,9 @@ const targetLanguage = (language?: LanguageContext) => `Write all generated pros
 export const DEFAULT_INPUT_CHARS = 60_000
 export const MAX_OUTPUT_BYTES = 48_000
 
+export const MODEL_OPERATION_NAMES = ["summarize", "merge", "selectEvidence", "answer", "verifyAnswer", "answerGeneral", "describeTopics", "planFollowUp", "verifyFollowUp", "reviewAnswer", "planWindow", "writeWindow", "checkWindow", "planIntent", "pickMemories", "planWeather", "answerWeather", "verifyWeatherAnswer", "planCalculation", "answerCalculation", "verifyCalculation"] as const
+export type OperationName = typeof MODEL_OPERATION_NAMES[number]
 export type ModelOperationName = "summarize" | "merge" | "selectEvidence" | "answer" | "verifyAnswer"
-type OperationName = ModelOperationName | "answerGeneral" | "describeTopics" | "planFollowUp" | "verifyFollowUp" | "reviewAnswer" | "planWindow" | "writeWindow" | "checkWindow" | "planIntent" | "pickMemories" | "planWeather" | "answerWeather" | "verifyWeatherAnswer" | "planCalculation" | "answerCalculation" | "verifyCalculation"
 export interface ModelRequest<Operation extends OperationName = ModelOperationName> {
   readonly operation: Operation
   /** Trusted policy and output-format instruction; input remains a separate untrusted data field. */

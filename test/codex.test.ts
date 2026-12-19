@@ -8,6 +8,7 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { Effect } from "effect"
 import { makeCodexProvider } from "../src/adapters/llms/codex.js"
+import { builtinProviders } from "../src/operator/builtins.js"
 import { type ChatDriver, type ChatMessage } from "../src/core/bot.js"
 import type { SummaryReport } from "../src/core/summary/render.js"
 import { summarizeRecords } from "../src/core/summary/batches.js"
@@ -47,6 +48,70 @@ test("Codex rejects invalid Node timer delays before creating temp state or spaw
   const valid = await fakeCli(JSON.stringify({ participants: [], events: ["offline"], discussions: [] }))
   try { await Effect.runPromise(makeCodexProvider({ executable: valid.script, timeoutMs: 2_147_483_647 }).summarize("fixture")) }
   finally { await rm(valid.dir, { recursive: true, force: true }) }
+})
+
+test("Codex reports closed failure reason and preserved planIntent operation without exposing stderr", async t => {
+  const dir = await mkdtemp(join(tmpdir(), "codex-diagnostic-")); t.after(() => rm(dir, { recursive: true, force: true }))
+  const bin = join(dir, "codex")
+  await writeFile(bin, `#!/usr/bin/env node\n${fixturePrelude()};if(a.includes('--output-last-message')){process.stdin.resume();process.stdin.on('end',()=>{process.stderr.write('ERROR: Your access token could not be refreshed because your refresh token has expired. refresh_token_reused SECRET-DO-NOT-LOG\\n');process.exit(1)})}` , { mode: 0o700 })
+  let diagnostic: unknown
+  const provider = makeCodexProvider({ executable: bin, onFailure: (operation, reason) => { diagnostic = { operation, reason } } })
+  await assert.rejects(Effect.runPromise(provider.planIntent!("hello")), /valid intent plan/)
+  assert.deepEqual(diagnostic, { operation: "planIntent", reason: "authentication_failed" })
+})
+
+test("Codex classifies only explicit error records, drains stderr and isolates observers", async t => {
+  const dir = await mkdtemp(join(tmpdir(), "codex-records-"))
+  t.after(() => rm(dir, { recursive: true, force: true }))
+  const executable = join(dir, "codex")
+  for (const [stderr, expected] of [
+    ["prompt: unauthorized refresh_token_reused\nERROR: unrelated failure", "cli_failed"],
+    ["prompt: refresh_token_reused\nERROR: HTTP 429", "rate_limited"],
+    ["ERROR: HTTP 429\nERROR: HTTP 401", "cli_failed"],
+    ["ERROR: refresh_token_reused", "authentication_failed"],
+    ["ERROR: Your access token has expired", "authentication_failed"],
+    ["warning: secret", "invalid_output"],
+    ["ERROR: HTTP 401", "success"]
+  ] as const) {
+    const script = `#!/usr/bin/env node
+${fixturePrelude()}
+process.stdin.resume()
+process.stdin.on("end", () => {
+  const record = ${JSON.stringify(stderr)}
+  process.stderr.write("x".repeat(256 * 1024) + "\\n" + record.slice(0, 10), () => {
+    process.stderr.write(record.slice(10) + "\\n")
+    if (${expected === "success"}) fs.writeFileSync(a[a.indexOf("--output-last-message")+1], '{"kind":"chat","window":null,"text":null,"needle":null}')
+    process.exitCode = ${expected === "success" || expected === "invalid_output" ? 0 : 1}
+  })
+})`
+    await writeFile(executable, script, { mode: 0o700 })
+    const events: string[] = []
+    const provider = makeCodexProvider({ executable, onFailure: (operation, reason) => {
+      events.push(operation + ":" + reason)
+      throw new Error("observer failure")
+    } })
+    const result = Effect.runPromise(provider.planIntent!("synthetic"))
+    if (expected === "success") await result
+    else await assert.rejects(result, /valid intent plan/)
+    assert.deepEqual(events, expected === "success" ? [] : ["planIntent:" + expected])
+  }
+})
+
+test("active built-in Codex registration logs only the closed diagnostic", async t => {
+  const dir = await mkdtemp(join(tmpdir(), "codex-service-log-")); t.after(() => rm(dir, { recursive: true, force: true }))
+  const bin = join(dir, "codex")
+  await writeFile(bin, `#!/usr/bin/env node\n${fixturePrelude()};if(a.includes('--output-last-message')){process.stdin.resume();process.stdin.on('end',()=>{process.stderr.write('ERROR: Your authentication token has expired. SECRET-DO-NOT-LOG\\n');process.exit(1)})}` , { mode: 0o700 })
+  let logged = ""
+  const originalWrite = process.stderr.write
+  process.stderr.write = ((chunk: string | Uint8Array) => { logged += chunk.toString(); return true }) as typeof process.stderr.write
+  try {
+    await assert.rejects(Effect.runPromise(makeCodexProvider({ executable: bin }).planIntent!("hello")))
+    assert.equal(logged, "")
+    const provider = await builtinProviders.find(entry => entry.key === "codex")!.load({ CODEX_BIN: bin }, "gpt-6-luna")
+    await assert.rejects(Effect.runPromise(provider.planIntent!("hello")))
+  } finally { process.stderr.write = originalWrite }
+  assert.equal(logged, "[chatlasso:error] provider=codex operation=planIntent reason=authentication_failed\n")
+  assert.doesNotMatch(logged, /SECRET|unauthorized/)
 })
 
 test("Codex accepts the exact 0.174.0 release with the same restricted profile", async () => {
@@ -168,7 +233,10 @@ test("Codex metadata preflight bounds output and timeout before any generation i
   t.after(() => rm(dir, { recursive: true, force: true }))
   const timeoutBin = join(dir, "timeout-codex")
   await writeFile(timeoutBin, `#!/usr/bin/env node\nif(process.argv[2]==='--version')setInterval(()=>{},1000);else process.exit(0)`, { mode: 0o700 })
-  await assert.rejects(Effect.runPromise(makeCodexProvider({ executable: timeoutBin, timeoutMs: 250 }).summarize("PRIVATE QUESTION")), /metadata timed out/)
+  const reasons: string[] = []
+  await assert.rejects(Effect.runPromise(makeCodexProvider({ executable: timeoutBin, timeoutMs: 250,
+    onFailure: (_, reason) => reasons.push(reason) }).summarize("PRIVATE QUESTION")), /metadata timed out/)
+  assert.deepEqual(reasons, ["timeout"])
   const oversizedBin = join(dir, "oversized-codex")
   await writeFile(oversizedBin, `#!/usr/bin/env node\nif(process.argv[2]==='--version')process.stdout.write('codex-cli 0.169.0\\n');else if(process.argv[2]==='debug')process.stdout.write('x'.repeat(4*1024*1024+1));else process.exit(0)`, { mode: 0o700 })
   await assert.rejects(Effect.runPromise(makeCodexProvider({ executable: oversizedBin }).summarize("PRIVATE QUESTION")), /metadata exceeded safe limit/)
@@ -259,7 +327,10 @@ test("a saved local driver runs through the CLI without any WhatsApp configurati
 test("missing executable, timeout and excessive input fail without using an alternate model", async t => {
   const dir = await mkdtemp(join(tmpdir(), "codex-boundary-test-")); t.after(() => rm(dir, { recursive: true, force: true }))
   const bin = join(dir, "codex"), marker = join(dir, "cwd")
-  await assert.rejects(Effect.runPromise(makeCodexProvider({ executable: bin }).summarize("example")), /Could not start/)
+  const reasons: string[] = []
+  await assert.rejects(Effect.runPromise(makeCodexProvider({ executable: bin,
+    onFailure: (_, reason) => reasons.push(reason) }).summarize("example")), /Could not start/)
+  assert.deepEqual(reasons, ["spawn_failed"])
   await writeFile(bin, `#!/usr/bin/env node\n${fixturePrelude()};require('node:fs').writeFileSync(${JSON.stringify(marker)},process.cwd());setInterval(()=>{},1000)`, { mode: 0o700 })
   await assert.rejects(Effect.runPromise(makeCodexProvider({ executable: bin, maxInputChars: 4 }).summarize("example")), /safe limit/)
   await assert.rejects(access(marker))

@@ -39,7 +39,8 @@ export const builtinProviders: readonly ProviderRegistration[] = [
     key: "codex",
     load: async (env, model, effort) => {
       const { makeCodexProvider, validateCodexEffort } = await import("../adapters/llms/codex.js")
-      return makeCodexProvider({ model, executable: env.CODEX_BIN, effort: validateCodexEffort(effort) })
+      return makeCodexProvider({ model, executable: env.CODEX_BIN, effort: validateCodexEffort(effort),
+        onFailure: (operation, reason) => process.stderr.write(`[chatlasso:error] provider=codex operation=${operation} reason=${reason}\n`) })
     }
   },
   {
