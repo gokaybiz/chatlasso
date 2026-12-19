@@ -54,6 +54,28 @@ test("additive provenance migration preserves old note text and deletion ownersh
   assert.equal(await run(store.forget(scope, "owner", "preserved note")), true)
 })
 
+test("SQLite group deletion candidates are unique, scoped, and conditional on the original row", async t => {
+  const directory = await mkdtemp(join(tmpdir(), "note-candidate-")); t.after(() => rm(directory, { recursive: true, force: true }))
+  const memory = makeSqliteMemory(directory), scope = { namespace: "account", chatId: "group", threadId: "group" }
+  await run(memory.add(scope, "author-a", "unlabeled exact"))
+  const candidate = await run(memory.groupDeletionCandidate!(scope, "unlabeled exact"))
+  assert.equal(candidate?.author, "author-a"); assert.equal(candidate?.unlabeled, true)
+  assert.equal(await run(memory.groupDeletionCandidate!( { ...scope, chatId: "other" }, "unlabeled exact")), undefined)
+  assert.equal(await run(candidate!.removeIfUnchanged()), true)
+  assert.equal(await run(candidate!.removeIfUnchanged()), false)
+
+  await run(memory.add(scope, "author-a", "replace me"))
+  const stale = await run(memory.groupDeletionCandidate!(scope, "replace me"))
+  assert.equal(await run(memory.forget(scope, "author-a", "replace me")), true)
+  await run(memory.add(scope, "author-a", "replace me"))
+  assert.equal(await run(stale!.removeIfUnchanged()), false)
+  assert.equal((await run(memory.list(scope))).some(note => note.text === "replace me"), true)
+
+  await run(memory.add(scope, "author-b", "duplicate exact"))
+  await run(memory.add(scope, "author-c", "duplicate exact"))
+  assert.equal(await run(memory.groupDeletionCandidate!(scope, "duplicate exact")), undefined)
+})
+
 test("SQLite memory is lazy, private, persistent, scope-separated, owner-exact and bounded", async () => {
   const parent = await mkdtemp(join(tmpdir(), "mention-memory-test-"))
   const directory = join(parent, "private")

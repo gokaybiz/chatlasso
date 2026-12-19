@@ -1,6 +1,6 @@
 import { Effect } from "effect"
 import { createHash } from "node:crypto"
-import { DisconnectReason, jidNormalizedUser, useMultiFileAuthState, type BaileysEventEmitter, type BaileysEventMap, type GroupMetadata, type WAMessage } from "@whiskeysockets/baileys"
+import { DisconnectReason, jidNormalizedUser, useMultiFileAuthState, type BaileysEventEmitter, type BaileysEventMap, type BinaryNode, type GroupMetadata, type WAMessage } from "@whiskeysockets/baileys"
 import qrcode from "qrcode-terminal"
 import { prepareWhatsAppProfile } from "./profile.js"
 import { setTimeout as delay } from "node:timers/promises"
@@ -19,7 +19,7 @@ import { makeWhatsAppParser, participantTag, type WhatsAppPublicLabels } from ".
 export { makeWhatsAppParser } from "./messages.js"
 import { connect, type Socket, type SocketPurpose } from "./transport.js"
 import { directJid, groupJid, isServiceJid, lidJid, pairingPhone, whatsAppGrants, type WhatsAppOptions } from "./config.js"
-import { directPeer, envelopeIdentity, verifiedContactLid } from "./identity.js"
+import { directPeer, envelopeIdentity, nativeUsers, verifiedContactLid } from "./identity.js"
 import { makeWhatsAppReply } from "./delivery.js"
 import { lookupContactLid } from "./contact-lookup.js"
 
@@ -57,6 +57,37 @@ interface ContactLookup { readonly phone: string; readonly account: string }
 type Chats = readonly { id: string; name: string }[]
 interface End { kind: "stop" | "retry" | "restart" | "fatal"; reason?: string }
 const memoryDigest = (...parts: string[]) => createHash("sha256").update(parts.join("\0")).digest("hex")
+function completeGroupRoster(node: BinaryNode, chat: string): Set<string> | undefined {
+  if (node.tag !== "iq" || node.attrs.type !== "result" || node.attrs.error != null || !Array.isArray(node.content)) return
+  const groups = node.content.filter(child => child.tag === "group")
+  if (groups.length !== 1) return
+  const group = groups[0]!
+  const expectedBare = chat.endsWith("@g.us") ? chat.slice(0, -5) : undefined
+  if ((group.attrs.id !== chat && group.attrs.id !== expectedBare) || group.attrs.hidden != null || group.attrs.partial != null || group.attrs.is_community != null ||
+      !/^[1-9]\d*$/u.test(group.attrs.size ?? "")) return
+  const size = Number(group.attrs.size)
+  if (!Number.isSafeInteger(size) || !Array.isArray(group.content) ||
+      group.content.some(child => ["parent", "default_sub_group", "linked_parent", "hidden", "partial"].includes(child.tag))) return
+  const participants = group.content.filter(child => child.tag === "participant")
+  if (participants.length !== size) return
+  const lids = new Set<string>(), phones = new Set<string>()
+  for (const participant of participants) {
+    const attrs: unknown = participant.attrs
+    if (!attrs || typeof attrs !== "object" || Array.isArray(attrs)) return
+    const row = attrs as Record<string, unknown>
+    if (row.hidden != null || row.partial != null || typeof row.jid !== "string") return
+    for (const key of ["lid", "phone_number"]) if (key in row && typeof row[key] !== "string") return
+    const jid = nativeUsers(row.jid), lid = row.lid === undefined ? undefined : nativeUsers(row.lid), phone = row.phone_number === undefined ? undefined : nativeUsers(row.phone_number)
+    if (!jid || row.lid !== undefined && (!lid?.lid || !/^[1-9]\d*@lid$/u.test(lid.lid)) ||
+        row.phone_number !== undefined && (!phone?.pn || !/^[1-9]\d{6,14}@s\.whatsapp\.net$/u.test(phone.pn))) return
+    const users = nativeUsers(row.jid, row.lid, row.phone_number)
+    if (!users?.lid || !/^[1-9]\d*@lid$/u.test(users.lid) || lids.has(users.lid) ||
+        (users.pn !== undefined && phones.has(users.pn))) return
+    lids.add(users.lid)
+    if (users.pn) phones.add(users.pn)
+  }
+  return lids
+}
 
 export function makeWhatsAppDriver(options: WhatsAppOptions = {}, overrides: Partial<Runtime> = {}, selection?: ChatSelection): ChatDriver & { readonly setup: Effect.Effect<void, Error>; readonly listChats: Effect.Effect<Chats, Error>; readonly discoverChats: Effect.Effect<ChatInventory, Error>; withSelection(selection: ChatSelection): ChatDriver } {
   const runtime = { ...defaults, ...overrides }
@@ -513,6 +544,25 @@ export function makeWhatsAppDriver(options: WhatsAppOptions = {}, overrides: Par
       handle.pending = false
     }, catch: () => new Error("WhatsApp direct receipt expired.") }),
     formatSummary: formatWhatsAppSummary,
+    confirmNoteAuthorAbsent: (request, author) => Effect.tryPromise({
+      try: async () => {
+        if (request.revision || !/^[0-9a-f]{64}$/u.test(author) || request.historical !== false || request.isDirect) return false
+        const stored = receipt(request)
+        if (stored.revisionSource || !stored.current() || !stored.author) return false
+        const query = stored.live.socket.query
+        if (!query) return false
+        const response = await query.call(stored.live.socket, {
+          tag: "iq", attrs: { type: "get", xmlns: "w:g2", to: request.chatId },
+          content: [{ tag: "query", attrs: { request: "interactive" } }]
+        }, 2000)
+        if (request.revision || stored.revisionSource) return false
+        const verified = receipt(request)
+        if (verified !== stored || verified.revisionSource || !stored.current()) return false
+        const roster = completeGroupRoster(response, request.chatId)
+        if (!roster?.has(stored.live.accountId) || !roster.has(stored.author)) return false
+        return ![...roster].some(lid => memoryDigest("author", stored.live.accountId, lid) === author)
+      }, catch: () => new Error("WhatsApp membership proof unavailable")
+    }).pipe(Effect.catch(() => Effect.succeed(false))),
     memoryIdentity: (request: ChatMessage): MemoryIdentity | undefined => {
       let stored: ReturnType<typeof receipt>
       try { stored = receipt(request) } catch { return }

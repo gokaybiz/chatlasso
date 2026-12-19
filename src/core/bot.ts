@@ -240,7 +240,8 @@ export const runBot = Effect.fn("ChatLasso.run")(function*(driver: ChatDriver, p
     } : undefined
     const conversationFollowup = parentContext ? { kind: "standalone" as const, language,
       turns: [{ utterance: parentContext.initiator.text, author: "user", reply: parentContext.text, sources: [] }] } : undefined
-    const planned = yield* revisions.generate(message, addressedAction({ planner: provider, memory: options.memory, identity: driver.memoryIdentity && (r => driver.memoryIdentity!(r)), routingTrace: options.routingTrace },
+    const planned = yield* revisions.generate(message, addressedAction({ planner: provider, memory: options.memory, identity: driver.memoryIdentity && (r => driver.memoryIdentity!(r)),
+      confirmNoteAuthorAbsent: driver.confirmNoteAuthorAbsent && ((r, author) => driver.confirmNoteAuthorAbsent!(r, author)), routingTrace: options.routingTrace },
       message, utterance, { language, botName }, max, maxChars, current, intentParent).pipe(
       Effect.catch(() => {
         emitRoutingTrace(options.routingTrace, { stage: "intent", outcome: "invalid", kind: "unknown", chatId: message.chatId, threadId: message.threadId, sourceId: message.id })

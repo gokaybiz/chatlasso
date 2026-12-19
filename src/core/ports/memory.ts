@@ -35,6 +35,12 @@ export interface MemoryStore {
   forget(scope: MemoryScope, author: string, text: string): Effect.Effect<boolean, Error>
   /** Optional bounded, read-only view of this author's notes for safe exact-match recovery. */
   listOwned?(scope: MemoryScope, author: string): Effect.Effect<readonly MemoryEntry[], Error>
+  /** Optional unique exact scoped candidate for guarded group deletion; never used for ordinary reads. */
+  groupDeletionCandidate?(scope: MemoryScope, text: string): Effect.Effect<{
+    readonly author: string
+    readonly unlabeled: boolean
+    readonly removeIfUnchanged: () => Effect.Effect<boolean, Error>
+  } | undefined, Error>
 }
 
 export interface MemoryQuery {

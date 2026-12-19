@@ -31,6 +31,7 @@ interface Services {
   readonly planner: Pick<SummaryProvider, "planIntent" | "pickMemories">
   readonly memory?: MemoryStore
   readonly identity?: (request: ChatMessage) => MemoryIdentity | undefined
+  readonly confirmNoteAuthorAbsent?: (request: ChatMessage, author: string) => Effect.Effect<boolean, Error>
   readonly routingTrace?: RoutingTrace
 }
 
@@ -104,12 +105,37 @@ export const addressedAction = Effect.fn("ChatLasso.addressedAction")(function*(
       return reply(result === "added" ? ui.added : result === "duplicate" ? ui.duplicate : result === "full" ? ui.full : ui.failed)
     }
     case "forget": {
+      const requestSnapshot = { id: message.id, chatId: message.chatId, threadId: message.threadId, text: message.text,
+        timestamp: message.timestamp, fromSelf: message.fromSelf, isDirect: message.isDirect, historical: message.historical, revision: message.revision }
       if ((yield* memory.forget(scope, identity.author, intent.text)) === true) return reply(ui.removed)
       if (!memory.listOwned || (isCurrent && !isCurrent())) return reply(ui.notOwned)
       const owned = yield* memory.listOwned(scope, identity.author)
       if (!Array.isArray(owned) || owned.length > MAX_NOTES || owned.some(note =>
         typeof note?.text !== "string" || !note.text.trim() || note.text.length > MAX_NOTE_CHARS || note.text.includes("\0"))) return reply(ui.notOwned)
       const close = owned.filter(note => oneEditApart(intent.text, note.text))
+      const groupEligible = !message.isDirect && !message.historical && !message.revision && !!memory.groupDeletionCandidate && !(isCurrent && !isCurrent())
+      const candidate = groupEligible ? yield* memory.groupDeletionCandidate!(scope, intent.text) : undefined
+      const unchanged = () => {
+        if (isCurrent && !isCurrent()) return false
+        try {
+          const currentIdentity = services.identity!(message)
+          return currentIdentity?.namespace === identity.namespace && currentIdentity.author === identity.author &&
+            message.id === requestSnapshot.id && message.chatId === requestSnapshot.chatId && message.threadId === requestSnapshot.threadId &&
+            message.text === requestSnapshot.text && message.timestamp === requestSnapshot.timestamp && message.fromSelf === requestSnapshot.fromSelf &&
+            message.isDirect === requestSnapshot.isDirect && message.historical === requestSnapshot.historical && message.revision === requestSnapshot.revision &&
+            message.chatId === scope.chatId && message.threadId === scope.threadId && !message.isDirect && !message.historical && !message.revision
+        } catch { return false }
+      }
+      if (candidate && (!validKey(candidate.author) || !unchanged())) return reply(ui.notOwned)
+      if (candidate && !candidate.unlabeled) {
+        if (!services.confirmNoteAuthorAbsent) return reply(ui.notOwned)
+        const absent = yield* services.confirmNoteAuthorAbsent(message, candidate.author).pipe(Effect.catch(() => Effect.succeed(false)))
+        if (!absent || !unchanged()) return reply(ui.notOwned)
+      }
+      if (candidate) {
+        if (!unchanged()) return reply(ui.notOwned)
+        return reply((yield* candidate.removeIfUnchanged()) ? ui.removed : ui.notOwned)
+      }
       return reply(close.length === 1 ? ui.forgetHint(close[0]!.text) : ui.notOwned)
     }
     case "listNotes": case "recall": {

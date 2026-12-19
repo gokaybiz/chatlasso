@@ -67,6 +67,8 @@ export interface ChatDriver {
   /** Confirm a plain 1:1 turn is conversation, not an instruction to save/read/erase notes or history.
    * Adapters defer its evidence body until this authenticated receipt is confirmed. */
   recordDirectOriginal?(request: ChatMessage): Effect.Effect<void, Error>
+  /** Optional fresh proof that an author is absent from this admitted live group; never cached. */
+  confirmNoteAuthorAbsent?(request: ChatMessage, author: string): Effect.Effect<boolean, Error>
   /** Optional account namespace and author for this admitted live request; never inferred from a label. */
   memoryIdentity?(request: ChatMessage): MemoryIdentity | undefined
   /** Optional synchronous presentation hook; default delivery is readable plain text. */

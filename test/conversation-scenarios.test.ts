@@ -288,8 +288,8 @@ test("OpenAI-decoded note lifecycle persists and enforces author and namespace s
   assert.deepEqual(actual, [
     "remember: Saved to this conversation’s notes.",
     "recall: • green ink 👤 Lea",
-    "wrong-author: I couldn't find that exact note among the ones you saved here. Only the person who saved a note can delete it.",
-    "owner-forget: Removed your note."
+    "wrong-author: I couldn't find that exact note among your notes. In a group, I can also remove an unlabeled note or a named note only after confirming its saver is no longer a member. For a direct message, only the saver can delete it.",
+    "owner-forget: Removed the exact note."
   ])
   t.diagnostic(`Observed note operations/replies: ${JSON.stringify(actual)}; after lifecycle note count=0; foreign room/account reads=0.`)
 })

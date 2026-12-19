@@ -17,6 +17,7 @@ import {
 import { runBot, type ChatDriver, type ChatMessage } from "../src/core/bot.js"
 import { addressedText } from "../src/core/interaction/bot-name.js"
 import { makeWhatsAppDriver } from "../src/adapters/msgplatforms/whatsapp/index.js"
+import { prepareListeners } from "../src/operator/listeners.js"
 import { WhatsAppAttribution } from "../src/adapters/msgplatforms/whatsapp/attribution.js"
 import { activityReport } from "../src/core/evidence/activity.js"
 import { makeWhatsAppParser, participantTag } from "../src/adapters/msgplatforms/whatsapp/messages.js"
@@ -263,6 +264,103 @@ test("WhatsApp memory identities bind an active receipt to account and full part
   await assert.rejects(Effect.runPromise(otherDriver.run(message => { otherIdentity = otherDriver.memoryIdentity?.(message) })), /replaced/)
   assert.ok(otherIdentity)
   assert.notEqual(otherIdentity.namespace, first.namespace, "account changes produce a separate namespace")
+})
+
+test("WhatsApp note deletion requires a complete fresh native group roster", { timeout: 15000 }, async t => {
+  const accountLid = "9999@lid", requester = "90001@lid", target = "5555@lid"
+  const author = (lid: string) => createHash("sha256").update(["author", accountLid, lid].join("\0")).digest("hex")
+  const cases: Array<{ name: string; roster?: unknown[]; attrs?: Record<string, string>; reject?: boolean; expected: boolean }> = [
+    { name: "complete absent", roster: [{ jid: requester }, { jid: accountLid }], expected: true },
+    { name: "bare group ID", attrs: { id: room.slice(0, -5), size: "2" }, roster: [{ jid: requester }, { jid: accountLid }], expected: true },
+    { name: "present", roster: [{ jid: requester }, { jid: accountLid }, { jid: target }], expected: false },
+    { name: "query error", reject: true, expected: false },
+    { name: "query timeout", reject: true, expected: false },
+    { name: "wrong group", attrs: { id: "654321@g.us", size: "2" }, roster: [{ jid: requester }, { jid: accountLid }], expected: false },
+    { name: "missing size", attrs: { id: room }, roster: [{ jid: requester }, { jid: accountLid }], expected: false },
+    { name: "partial roster", attrs: { id: room, size: "3" }, roster: [{ jid: requester }, { jid: accountLid }], expected: false },
+    { name: "malformed participant", attrs: { id: room, size: "2" }, roster: [{ jid: requester }, { jid: "invalid" }], expected: false },
+    { name: "unknown LID mapping", attrs: { id: room, size: "2" }, roster: [{ jid: requester }, { jid: "12345@s.whatsapp.net" }], expected: false },
+    { name: "requester missing", attrs: { id: room, size: "2" }, roster: [{ jid: "1111@lid" }, { jid: accountLid }], expected: false },
+    { name: "duplicate LID", attrs: { id: room, size: "2" }, roster: [{ jid: requester }, { jid: requester }], expected: false },
+    { name: "duplicate PN", attrs: { id: room, size: "2" }, roster: [
+      { jid: requester, phone_number: "2222@s.whatsapp.net" }, { jid: accountLid, phone_number: "2222@s.whatsapp.net" }
+    ], expected: false },
+    { name: "community roster", attrs: { id: room, size: "2" }, roster: [{ jid: requester }, { jid: accountLid }], expected: false }
+  ]
+  for (const fixture of cases) {
+    const { root } = await profile(t, true)
+    let result: Promise<boolean> | undefined, queryArgs: unknown[] = []
+    const driver = selectedGroups({ stateDir: root }, { connect(auth) {
+      const { sock, ev } = fakeSocket(auth.creds.me)
+      sock.query = async (...args) => {
+        queryArgs = args
+        if (fixture.reject) throw new Error("synthetic query timeout")
+        const attrs = fixture.attrs ?? { id: room, size: String(fixture.roster!.length) }
+        return { tag: "iq", attrs: { type: "result" }, content: [{ tag: "group", attrs, content: [
+          ...(fixture.name === "community roster" ? [{ tag: "parent", attrs: {} }] : []),
+          ...fixture.roster!.map(row => ({ tag: "participant", attrs: row as Record<string, string> }))
+        ] }] }
+      }
+      setImmediate(() => {
+        ev.emit("connection.update", { connection: "open" })
+        notify(ev, [{ ...raw("proof-" + fixture.name, 50, "hello"), key: { ...raw("proof", 50, "hello").key, participant: requester } }])
+        setTimeout(() => close(ev, DisconnectReason.connectionReplaced), 20)
+      })
+      return sock
+    } })
+    await assert.rejects(Effect.runPromise(driver.run(message => {
+      result = Effect.runPromise(driver.confirmNoteAuthorAbsent!(message, author(target)))
+    })), /replaced/)
+    assert.equal(await result, fixture.expected, fixture.name)
+    assert.deepEqual(queryArgs[0], { tag: "iq", attrs: { type: "get", xmlns: "w:g2", to: room }, content: [{ tag: "query", attrs: { request: "interactive" } }] }, fixture.name)
+    assert.equal(queryArgs[1], 2000, fixture.name)
+  }
+})
+
+test("a native edited group message cannot trigger membership lookup", { timeout: 5000 }, async t => {
+  const { root } = await profile(t, true), { sock, ev } = fakeSocket(me)
+  const source = raw("note-edit-source", 50, "Original message")
+  source.key = { ...source.key, participant: "90001@lid" }
+  const generated = await generateWAMessageContent({ text: "Revised message", edit: { remoteJid: room, id: source.key.id!, fromMe: false } }, sdkTextGeneration)
+  const protocol = proto.Message.decode(proto.Message.encode(generated).finish()).protocolMessage!
+  const edit: WAMessage = { key: { remoteJid: room, participant: "90001@lid", id: "note-native-edit", fromMe: false },
+    messageTimestamp: 51, message: { protocolMessage: protocol } }
+  let queries = 0, proof: Promise<boolean> | undefined
+  sock.query = async () => { queries++; throw new Error("edited request must not query") }
+  const driver = selectedGroups({ stateDir: root }, { connect() {
+    setImmediate(() => { ev.emit("connection.update", { connection: "open" }); notify(ev, [source]) })
+    return sock
+  } })
+  const observed: ChatDriver = { ...driver, run: (emit, tracked, addressed) => driver.run(message => {
+    emit(message)
+    if (message.id === source.key.id) notify(ev, [edit])
+    if (message.revision) proof = Effect.runPromise(driver.confirmNoteAuthorAbsent!(message, "a".repeat(64)))
+  }, tracked, addressed) }
+  setTimeout(() => close(ev, DisconnectReason.connectionReplaced), 30)
+  await assert.rejects(Effect.runPromise(observed.run(() => {})), /replaced/)
+  assert.equal(await proof, false)
+  assert.equal(queries, 0)
+})
+
+test("operator membership proof wrapper requires the exact admitted message", async () => {
+  const request: ChatMessage = { id: "scoped-request", chatId: room, threadId: room, timestamp: 1, speaker: "Member", speakerKey: "member",
+    text: "hello", fromSelf: false, isDirect: false, mentionsSelf: false, historical: false }
+  let calls = 0
+  let base!: ChatDriver
+  base = { run: emit => Effect.sync(() => emit(request)), history: () => Effect.die("unused"), reply: () => Effect.void,
+    withSelection: () => base, confirmNoteAuthorAbsent: () => Effect.sync(() => { calls++; return true }) }
+  const [listener] = await prepareListeners({ get: () => ({ key: "fake", label: "fake", load: async () => base }) },
+    { version: 1, listeners: [{ driver: "fake", chats: [{ kind: "group", id: room }] }] })
+  const driver = listener!.driver
+  let admitted!: ChatMessage
+  await Effect.runPromise(driver.run(message => { admitted = message }))
+  assert.equal(await Effect.runPromise(driver.confirmNoteAuthorAbsent!({ ...request }, "a".repeat(64))), false)
+  assert.equal(calls, 0)
+  assert.equal(await Effect.runPromise(driver.confirmNoteAuthorAbsent!(admitted, "a".repeat(64))), true)
+  assert.equal(calls, 1)
+  Object.assign(admitted, { text: "mutated" })
+  assert.equal(await Effect.runPromise(driver.confirmNoteAuthorAbsent!(admitted, "a".repeat(64))), false)
+  assert.equal(calls, 1)
 })
 
 test("WhatsApp archive and note ownership survive phone changes while recycled numbers cannot reuse grants", { timeout: 5000 }, async t => {

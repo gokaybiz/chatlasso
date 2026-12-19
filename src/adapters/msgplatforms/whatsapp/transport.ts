@@ -1,5 +1,5 @@
 import makeWASocket, {
-  DEFAULT_CONNECTION_CONFIG, proto, USyncQuery, type AuthenticationState, type BaileysEventEmitter, type Contact, type WAMessage,
+  DEFAULT_CONNECTION_CONFIG, proto, USyncQuery, type AuthenticationState, type BaileysEventEmitter, type BinaryNode, type Contact, type WAMessage,
   type WASocket
 } from "@whiskeysockets/baileys"
 
@@ -15,6 +15,7 @@ export interface Socket {
   readonly user?: Contact
   groupFetchAllParticipating(): Promise<Record<string, { id: string; subject: string }>>
   groupMetadata?(jid: string): ReturnType<WASocket["groupMetadata"]>
+  query?(node: BinaryNode, timeoutMs?: number): Promise<BinaryNode>
   onWhatsApp?(phone: string): ReturnType<WASocket["onWhatsApp"]>
   executeUSyncQuery?(query: USyncQuery): ReturnType<WASocket["executeUSyncQuery"]>
   readonly fetchMessageHistory: WASocket["fetchMessageHistory"]
@@ -47,7 +48,7 @@ export function connect(auth: AuthenticationState, purpose: SocketPurpose = "liv
   logger.level = "silent"
   const socket = makeWASocket({ auth, logger, markOnlineOnConnect: false, ...socketHistoryOptions(purpose) })
   return { get user() { return socket.user }, ev: socket.ev, end: socket.end,
-    groupFetchAllParticipating: socket.groupFetchAllParticipating, groupMetadata: socket.groupMetadata, onWhatsApp: socket.onWhatsApp,
+    groupFetchAllParticipating: socket.groupFetchAllParticipating, groupMetadata: socket.groupMetadata, query: socket.query, onWhatsApp: socket.onWhatsApp,
     executeUSyncQuery: socket.executeUSyncQuery, fetchMessageHistory: socket.fetchMessageHistory,
     requestPairingCode: socket.requestPairingCode, sendMessage: checkedTextSender(socket.sendMessage),
     editMessage: checkedEditSender(socket.relayMessage) }

@@ -195,6 +195,95 @@ test("notes require an explicit live address and stable identity; recall renders
   assert.deepEqual(await Effect.runPromise(memory.list({namespace:"mock/one",chatId:"test-room",threadId:"test-thread"})),[])
 })
 
+test("group forget deletes only unique unlabeled or confirmed-absent notes; direct messages stay owner-only", async t => {
+  const dir = await mkdtemp(join(tmpdir(), "group-note-delete-")); t.after(() => rm(dir, { recursive: true, force: true }))
+  const memory = makeSqliteMemory(dir), scope = { namespace: "account", chatId: "test-room", threadId: "test-thread" }
+  const request = async (label: string | undefined, direct = false, proof: "absent" | "present" | "error" = "absent", staleIdentity = false) => {
+    const note = `${label ?? "unlabeled"} group note`
+    await Effect.runPromise(memory.add(scope, "saver", note, label ? { savedByLabel: label } : undefined))
+    const event = row(`forget-${note}`, `@Gokai forget ${note}`, { isDirect: direct })
+    const calls = { proof: 0, deletes: 0 }
+    const guardedMemory = { ...memory, forget: (s: typeof scope, author: string, text: string) => {
+      calls.deletes++; return memory.forget(s, author, text)
+    } }
+    let output = "", proofStarted = false
+    await Effect.runPromise(runBot({ run: emit => Effect.sync(() => emit(event)), history: unused,
+      memoryIdentity: () => ({ namespace: scope.namespace, author: staleIdentity && proofStarted ? "changed-requester" : "requester" }),
+      confirmNoteAuthorAbsent: () => { calls.proof++; proofStarted = true; return proof === "error" ? Effect.fail(new Error("offline")) : Effect.succeed(proof === "absent") },
+      reply: (_request, text) => Effect.sync(() => { output = text }) },
+    { summarize: unused, planIntent: () => Effect.succeed(plan("forget", null, note)) },
+    { botName: "Gokai", memory: guardedMemory }))
+    return { output, calls, remaining: await Effect.runPromise(memory.list(scope)) }
+  }
+  const unlabeled = await request(undefined)
+  assert.equal(unlabeled.remaining.length, 0); assert.equal(unlabeled.calls.proof, 0); assert.equal(unlabeled.calls.deletes, 1)
+  const named = await request("Saver")
+  assert.equal(named.remaining.length, 0); assert.equal(named.calls.proof, 1); assert.equal(named.calls.deletes, 1)
+  const present = await request("Present", false, "present")
+  assert.equal(present.remaining.length, 1); assert.equal(present.calls.proof, 1)
+  const failed = await request("Offline", false, "error")
+  assert.equal(failed.remaining.length, 2); assert.equal(failed.calls.proof, 1)
+  const stale = await request("Stale", false, "absent", true)
+  assert.equal(stale.remaining.length, 3); assert.equal(stale.calls.proof, 1)
+  const dm = await request(undefined, true)
+  assert.equal(dm.remaining.length, 4); assert.equal(dm.calls.proof, 0)
+})
+
+test("group forget keeps an identical named row replaced during author proof", async t => {
+  const dir = await mkdtemp(join(tmpdir(), "group-note-replaced-")); t.after(() => rm(dir, { recursive: true, force: true }))
+  const memory = makeSqliteMemory(dir), scope = { namespace: "account", chatId: "test-room", threadId: "test-thread" }
+  const note = "replacement survives proof", event = row("forget-replaced", `@Gokai forget ${note}`)
+  await Effect.runPromise(memory.add(scope, "saver", note, { savedByLabel: "Saver" }))
+  await Effect.runPromise(runBot({ run: emit => Effect.sync(() => emit(event)), history: unused,
+    memoryIdentity: () => ({ namespace: scope.namespace, author: "requester" }),
+    confirmNoteAuthorAbsent: () => Effect.gen(function*() {
+      yield* memory.forget(scope, "saver", note)
+      yield* memory.add(scope, "saver", note, { savedByLabel: "Saver" })
+      return true
+    }), reply: () => Effect.void },
+  { summarize: unused, planIntent: () => Effect.succeed(plan("forget", null, note)) },
+  { botName: "Gokai", memory }))
+  assert.deepEqual(await Effect.runPromise(memory.list(scope)), [{ text: note, savedByLabel: "Saver" }])
+})
+
+test("group forget preserves both rows when another owner duplicates the note during proof", async t => {
+  const dir = await mkdtemp(join(tmpdir(), "group-note-duplicate-")); t.after(() => rm(dir, { recursive: true, force: true }))
+  const memory = makeSqliteMemory(dir), scope = { namespace: "account", chatId: "test-room", threadId: "test-thread" }
+  const note = "ambiguous group note", event = row("forget-duplicate", `@Gokai forget ${note}`)
+  await Effect.runPromise(memory.add(scope, "saver", note, { savedByLabel: "Saver" }))
+  await Effect.runPromise(runBot({ run: emit => Effect.sync(() => emit(event)), history: unused,
+    memoryIdentity: () => ({ namespace: scope.namespace, author: "requester" }),
+    confirmNoteAuthorAbsent: () => Effect.gen(function*() {
+      yield* memory.add(scope, "another-owner", note, { savedByLabel: "Another" })
+      return true
+    }), reply: () => Effect.void },
+  { summarize: unused, planIntent: () => Effect.succeed(plan("forget", null, note)) },
+  { botName: "Gokai", memory }))
+  assert.deepEqual(await Effect.runPromise(memory.list(scope)), [
+    { text: note, savedByLabel: "Saver" }, { text: note, savedByLabel: "Another" }
+  ])
+})
+
+test("group forget leaves exact-text notes in other namespaces, chats, and threads", async t => {
+  const dir = await mkdtemp(join(tmpdir(), "group-note-scope-")); t.after(() => rm(dir, { recursive: true, force: true }))
+  const memory = makeSqliteMemory(dir), scope = { namespace: "account", chatId: "test-room", threadId: "test-thread" }
+  const note = "same text, separate scope", event = row("forget-scoped", `@Gokai forget ${note}`)
+  const foreignScopes = [
+    { ...scope, namespace: "other-account" },
+    { ...scope, chatId: "other-room" },
+    { ...scope, threadId: "other-thread" }
+  ]
+  await Effect.runPromise(memory.add(scope, "saver", note))
+  for (const foreignScope of foreignScopes) await Effect.runPromise(memory.add(foreignScope, "saver", note))
+  await Effect.runPromise(runBot({ run: emit => Effect.sync(() => emit(event)), history: unused,
+    memoryIdentity: () => ({ namespace: scope.namespace, author: "requester" }),
+    reply: () => Effect.void },
+  { summarize: unused, planIntent: () => Effect.succeed(plan("forget", null, note)) },
+  { botName: "Gokai", memory }))
+  assert.deepEqual(await Effect.runPromise(memory.list(scope)), [])
+  for (const foreignScope of foreignScopes) assert.deepEqual(await Effect.runPromise(memory.list(foreignScope)), [{ text: note }])
+})
+
 test("misspelled deletion suggests only one owned note and requires a fresh exact request", async t => {
   const dir = await mkdtemp(join(tmpdir(), "note-hint-"))
   t.after(() => rm(dir, { recursive:true, force:true }))

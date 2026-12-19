@@ -28,6 +28,7 @@ export function makeSqliteNoteStore(directory: string): MemoryStore {
           if (!columns.has("saved_by_label")) db.exec("ALTER TABLE notes ADD COLUMN saved_by_label TEXT")
           if (!columns.has("source_label")) db.exec("ALTER TABLE notes ADD COLUMN source_label TEXT")
           if (!columns.has("source_time")) db.exec("ALTER TABLE notes ADD COLUMN source_time INTEGER")
+          if (!columns.has("row_token")) db.exec("ALTER TABLE notes ADD COLUMN row_token TEXT")
           db.exec("COMMIT")
         } catch (error) {
           try { db.exec("ROLLBACK") } catch { /* transaction may already have ended */ }
@@ -67,7 +68,7 @@ export function makeSqliteNoteStore(directory: string): MemoryStore {
         if (!validLabel(savedByLabel) || !validLabel(sourceLabel) || sourceTime !== undefined && (!Number.isSafeInteger(sourceTime) || Math.abs(sourceTime) > 8_640_000_000_000_000)) {
           db.exec("ROLLBACK"); throw new Error("Invalid memory provenance")
         }
-        db.prepare("INSERT INTO notes(namespace,chat,thread,author,text,saved_by_label,source_label,source_time) VALUES(?,?,?,?,?,?,?,?)")
+        db.prepare("INSERT INTO notes(namespace,chat,thread,author,text,saved_by_label,source_label,source_time,row_token) VALUES(?,?,?,?,?,?,?,?,hex(randomblob(16)))")
           .run(scope.namespace, scope.chatId, scope.threadId, author, text, savedByLabel ?? null, sourceLabel ?? null, sourceTime ?? null)
         db.exec("COMMIT")
         return "added" as const
@@ -87,7 +88,29 @@ export function makeSqliteNoteStore(directory: string): MemoryStore {
     return withDatabase(db => db.prepare("SELECT text FROM notes WHERE namespace=? AND chat=? AND thread=? AND author=? ORDER BY rowid LIMIT ?")
       .all(scope.namespace, scope.chatId, scope.threadId, author, MAX_NOTES).map(row => ({ text: String(row.text) })))
   }
-  return { list, add, forget, listOwned }
+  const groupDeletionCandidate: NonNullable<MemoryStore["groupDeletionCandidate"]> = (scope, text) => {
+    if (!validScope(scope) || !validNote(text)) return Effect.fail(new Error("Invalid memory entry"))
+    const namespace = scope.namespace, chat = scope.chatId, thread = scope.threadId, exactText = text
+    return withDatabase(db => {
+      const rows = db.prepare("SELECT author,saved_by_label,row_token FROM notes WHERE namespace=? AND chat=? AND thread=? AND text=? LIMIT 2")
+        .all(namespace, chat, thread, exactText) as { author: unknown; saved_by_label: unknown; row_token: unknown }[]
+      if (rows.length !== 1) return undefined
+      const row = rows[0]!
+      if (typeof row.author !== "string" || !validKey(row.author) ||
+          row.saved_by_label !== null && (typeof row.saved_by_label !== "string" || row.saved_by_label !== "" && publicMemoryLabel(row.saved_by_label) !== row.saved_by_label) ||
+          row.row_token !== null && (typeof row.row_token !== "string" || !/^[0-9A-F]{32}$/u.test(row.row_token))) return undefined
+      const author = row.author, savedByLabel = row.saved_by_label as string | null, rowToken = row.row_token as string | null
+      return { author, unlabeled: savedByLabel === null || savedByLabel === "", removeIfUnchanged: () => withDatabase(current => {
+        const deleted = current.prepare(`DELETE FROM notes WHERE namespace=? AND chat=? AND thread=? AND author=? AND text=?
+          AND saved_by_label IS ? AND row_token IS ?
+          AND (SELECT count(*) FROM notes WHERE namespace=? AND chat=? AND thread=? AND text=?)=1`)
+          .run(namespace, chat, thread, author, exactText, savedByLabel, rowToken,
+            namespace, chat, thread, exactText)
+        return deleted.changes === 1
+      }) }
+    })
+  }
+  return { list, add, forget, listOwned, groupDeletionCandidate }
 }
 
 /** Stable public factory name retained for chat-lasso/adapters/storage/sqlite-memory. */

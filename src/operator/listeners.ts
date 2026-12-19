@@ -77,6 +77,10 @@ function scopedDriver(driver: ChatDriver, selection: ChatSelection, driverKey: s
     ...(driver.recordDirectOriginal ? { recordDirectOriginal: (r: ChatMessage) => admitted(r) && r.isDirect ? driver.recordDirectOriginal!(r) : deny() } : {}),
     ...(driver.listenOnly ? { listenOnly: driver.listenOnly.bind(driver) } : {}),
     ...(driver.formatSummary ? { formatSummary: driver.formatSummary.bind(driver) } : {}),
+    ...(driver.confirmNoteAuthorAbsent ? { confirmNoteAuthorAbsent: (r: ChatMessage, author: string) => Effect.suspend(() => {
+      if (!admitted(r)) return Effect.succeed(false)
+      return driver.confirmNoteAuthorAbsent!(r, author).pipe(Effect.map(absent => admitted(r) && absent))
+    }) } : {}),
     ...(driver.memoryIdentity ? { memoryIdentity: (r: ChatMessage) => admitted(r) ? driver.memoryIdentity!(r) : undefined } : {})
   }
 }

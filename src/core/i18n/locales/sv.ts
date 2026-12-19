@@ -16,7 +16,7 @@ export const sv = {
     failed:"Jag kunde inte slutföra förfrågan.", unavailable:"Anteckningar är inte tillgängliga för den här förfrågan.", quotedUnavailable:"Jag kan inte verifiera det arkiverade originalet just nu och använder därför inte texten.", quotedTooLarge:"Det arkiverade meddelandet är för stort för att användas säkert som sammanhang.", editedNote:"Redigeringar ändrar inte sparade anteckningar; skicka ett nytt meddelande.",
     added:"Sparat i samtalets anteckningar.", duplicate:"Du har redan sparat den anteckningen här.", full:"Samtalets anteckningar är fulla. Ta först bort en av dina egna.",
     forgetHint: text => `Inget raderades. Menade du ”${text}”? Be mig ta bort anteckningen igen med exakt den texten.`,
-    removed:"Din anteckning är borttagen.", notOwned:"Jag hittade ingen av dina anteckningar med exakt den texten. Bara den som sparade anteckningen kan radera den.", noNotes:"Jag hittade inga matchande anteckningar här."
+    removed:"Den exakta anteckningen är borttagen.", notOwned:"Jag hittade ingen anteckning med exakt den texten bland dina. I en grupp kan jag också ta bort en omärkt anteckning, eller en namngiven anteckning först efter att ha bekräftat att den som sparade den inte längre är medlem. I ett direktmeddelande kan bara spararen ta bort den.", noNotes:"Jag hittade inga matchande anteckningar här."
   },
   reply: {
     summaryTooLarge: "Intervallet är för stort för att sammanfatta. Försök med färre meddelanden eller kortare tid.",

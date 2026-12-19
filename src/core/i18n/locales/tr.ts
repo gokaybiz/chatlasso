@@ -16,7 +16,7 @@ export const tr = {
     failed:"Bu isteği tamamlayamadım.", unavailable:"Bu istek için kayıtlı notlara erişilemiyor.", quotedUnavailable:"Arşivlenmiş özgün mesajı şu anda doğrulayamıyorum; bu yüzden metnini kullanmayacağım.", quotedTooLarge:"Arşivlenmiş mesaj güvenli bağlam kullanımı için çok büyük.", editedNote:"Düzenlemeler kayıtlı notları değiştirmez; yeni bir mesaj gönderin.",
     added:"Bu konuşmanın notlarına kaydettim.", duplicate:"Bu notu zaten kaydetmişsin.", full:"Bu konuşmanın notları dolu. Önce kendi notlarından birini silebilirsin.",
     forgetHint: text => `Hiçbir notu silmedim. “${text}” notunu mu kastettin? Silmek için notun metnini aynen yazıp tekrar iste.`,
-    removed:"Notunu sildim.", notOwned:"Kaydettiğin notlar arasında bu metni bulamadım. Yalnızca kendi kaydettiğin notları, metni aynen yazarak silebilirsin.", noNotes:"Burada eşleşen bir not bulamadım."
+    removed:"Tam eşleşen notu sildim.", notOwned:"Kaydettiğin notlar arasında bu metni aynen bulamadım. Grupta etiketsiz bir notu veya yalnızca kaydeden kişinin artık üye olmadığını doğruladıktan sonra isimli bir notu da silebilirim. Özel mesajda yalnızca kaydeden kişi silebilir.", noNotes:"Burada eşleşen bir not bulamadım."
   },
   reply: {
     summaryTooLarge: "Bu aralık özetlenemeyecek kadar büyük. Daha az mesaj veya daha kısa bir süre deneyin.",
