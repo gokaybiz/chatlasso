@@ -35,7 +35,8 @@ for (const own of [false, true]) for (const sameId of [false, true]) for (const 
   const auth = await useMultiFileAuthState(join(root, "whatsapp-account-default", "auth"))
   auth.state.creds.me = me
   await auth.saveCreds()
-  const stop = new AbortController(), ready = Promise.withResolvers(), sent = Promise.withResolvers(), changed = Promise.withResolvers()
+  const stop = new AbortController(), ready = Promise.withResolvers(), planned = Promise.withResolvers()
+  const sent = Promise.withResolvers(), changed = Promise.withResolvers(), restored = Promise.withResolvers()
   const ev = makeEventBuffer(logger), originalEmit = ev.emit, updates = [], upserts = [], upsertFlags = [], plans = [], sends = [], edits = [], requests = []
   // messages-recv.js cleanMessage(msg) then awaits chats.js upsertMessage(msg, type).
   // Execute that installed chats.js initializer; no positive raw upsert is emitted by this fixture.
@@ -55,7 +56,11 @@ for (const own of [false, true]) for (const sameId of [false, true]) for (const 
     requestPairingCode: async () => { throw Error("No pairing permitted") },
     fetchMessageHistory: async () => { throw Error("No native network permitted") },
     sendMessage: async (chat, content, options) => { sends.push({ chat, content, options }); sent.resolve() },
-    editMessage: async (chat, message, options) => { edits.push({ chat, message, options }); changed.resolve() } }
+    editMessage: async (chat, message, options) => {
+      edits.push({ chat, message, options })
+      if (edits.length === 1) changed.resolve()
+      if (edits.length === 2) restored.resolve()
+    } }
   const account = "whatsapp:" + createHash("sha256").update("namespace\0" + me.lid).digest("hex")
   const driver = makeWhatsAppDriver({ stateDir: root }, { connect: () => {
     setImmediate(async () => {
@@ -73,7 +78,7 @@ for (const own of [false, true]) for (const sameId of [false, true]) for (const 
     if (message.id === marker.key.id) ready.resolve()
   }, tracked, addressed) }
   const provider = { summarize: () => Effect.die("No summary expected"),
-    planIntent: text => Effect.sync(() => { plans.push(text); return { kind: "chat", window: null, text: null } }),
+    planIntent: text => Effect.sync(() => { plans.push(text); planned.resolve(); return { kind: "chat", window: null, text: null } }),
     answerGeneral: text => Effect.succeed({ status: "answered", answer: text === "@gokai naber" ? "İyiyim, sen nasılsın?" : "Yeniden selam!" }) }
   const running = Effect.runPromise(runBot(observed, provider, { botName: "Gokai", defaultLanguage: "tr" }), { signal: AbortSignal.any([stop.signal, t.signal]) })
   const settled = running.catch(() => {})
@@ -136,16 +141,17 @@ for (const own of [false, true]) for (const sameId of [false, true]) for (const 
       assert.deepEqual(carrier.message, codec(wrap({ protocolMessage: { type: proto.Message.ProtocolMessage.Type.MESSAGE_EDIT,
         key: { ...key, remoteJid: room }, timestampMs: editTimes[0], editedMessage: { conversation: "@gokai naber" } } })))
     }
-    await new Promise(resolve => setImmediate(resolve))
+    await planned.promise
     assert.deepEqual(plans, ["naber"], "the SDK's same-ID edit carrier is a live addressed revision")
     if (!own) {
       await hostileCoalesce("@gokai ATTACKER MUST NOT ROUTE AFTER")
       assert.deepEqual(plans, ["naber"], "a later hostile coalesced body cannot replace the authenticated raw revision")
-      assert.equal(sends.length, 1)
-      assert.equal(edits.length, 0)
     }
   }
+  // Planning can finish several event-loop turns before native dispatch.
   await sent.promise
+  assert.equal(sends.length, 1)
+  assert.equal(edits.length, 0)
   await new Promise(resolve => setImmediate(resolve))
   await publish("native-edit-2", "@gokai tekrar selam ver", editTimes[1])
   await changed.promise
@@ -161,7 +167,7 @@ for (const own of [false, true]) for (const sameId of [false, true]) for (const 
   assert.deepEqual(plans, ["naber", "tekrar selam ver"], "removing the mention triggers no new semantic work")
   assert.equal(edits.length, 1, "the already delivered reply remains unchanged")
   await publish("restored-addressing", "@gokai tekrar selam ver", editTimes[3])
-  for (let i = 0; i < 50 && edits.length < 2; i++) await new Promise(resolve => setTimeout(resolve, 10))
+  await restored.promise
   assert.deepEqual(plans, ["naber", "tekrar selam ver", "tekrar selam ver"])
   assert.equal(sends.length, 1, "re-addressing reuses the retained owned reply")
   assert.equal(edits.length, 2)
