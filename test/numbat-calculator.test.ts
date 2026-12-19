@@ -2,6 +2,7 @@ import assert from "node:assert/strict"
 import { test } from "node:test"
 import { Effect, Fiber } from "effect"
 import { makeNumbatCalculator } from "../src/adapters/calculator/numbat.js"
+import { validate } from "../src/adapters/calculator/policy.mjs"
 
 const now = Date.parse("2026-01-02T12:00:00Z")
 const xml = `<?xml version="1.0" encoding="UTF-8"?>\n<gesmes:Envelope xmlns:gesmes="http://www.gesmes.org/xml/2002-08-01" xmlns="http://www.ecb.int/vocabulary/2002-08-01/eurofxref"><Cube><Cube time="2026-01-02"><Cube currency="SEK" rate="11"/><Cube currency="USD" rate="1.1"/><Cube currency="GBP" rate="0.8"/><Cube currency="CAD" rate="1.5"/><Cube currency="JPY" rate="160"/></Cube></Cube></gesmes:Envelope>`
@@ -16,11 +17,33 @@ test("bundled Numbat calculates math and unit conversions in an isolated worker"
   const calculator = makeNumbatCalculator({ fetch: fixtureFetch as typeof fetch, now: () => now })
   assert.equal((await run(calculator, "2 + 2")).value, "4")
   assert.equal((await run(calculator, "50 m / (5 km/h) -> s")).value, "36 s")
+  assert.equal((await run(calculator, "2 min -> s")).value, "120 s")
+  assert.equal((await run(calculator, "sqr(3) + hypot2(3,4)")).value, "14")
+  assert.equal((await run(calculator, "2 kWh + 3 MWh -> Wh")).value, "3002000 Wh")
+  assert.equal((await run(calculator, "2 kilowatthour + 3 megawatthour -> watthour")).value, "3002000 Wh")
+  assert.equal((await run(calculator, "10 m^2 -> cm^2")).value, "100000 cm²")
+  assert.equal((await run(calculator, "1 BTU -> J")).value, "1055.06 J")
+  assert.equal((await run(calculator, "10 °C -> °F")).value, "50 °F")
+  assert.equal((await run(calculator, "1 m * s")).value, "1 m·s")
+  assert.equal((await run(calculator, "1 m^2 * s")).value, "1 m²·s")
+  assert.equal((await run(calculator, "1 m/(s*kg)")).value, "1 m/(kg·s)")
+  assert.equal((await run(calculator, "2 GiB -> MiB")).value, "2048 MiB")
+  assert.equal((await run(calculator, "1 m^3 -> km * m^2")).value, "0.001 km·m²")
+  assert.equal((await run(calculator, "2 mWh -> Wh")).value, "0.002 Wh")
+  assert.equal((await run(calculator, "14.7 PSI -> Pa")).value, "101353 Pa")
+  assert.equal((await run(calculator, "1 km -> m")).value, "1000 m")
+  assert.equal((await run(calculator, "1‰")).value, "0.001")
   assert.equal((await run(calculator, "sqrt(9) + sin(pi/2)")).value, "4")
   assert.equal((await run(calculator, "sqrt((3 m)^2 + (4 m)^2) -> m")).value, "5 m")
   assert.equal((await run(calculator, "(15 GBP + 18 EUR) -> CAD", ["GBP", "EUR", "CAD"])).value, "55.125 CAD")
   assert.equal((await run(calculator, "(15 GBP + 18 EUR) -> JPY", ["GBP", "EUR", "JPY"])).value, "5880 JPY")
   assert.equal((await run(calculator, "(10 EUR + 20 CAD) -> CAD", ["EUR", "CAD"])).value, "35 CAD")
+  for (const expression of ["1 euro -> euro", "1 € -> €", "1 eur -> eur", "1 kiloeuro -> kiloeuro", "1 k€ -> k€"]) {
+    assert.throws(() => validate(expression, []))
+    await assert.rejects(run(calculator, expression))
+  }
+  assert.throws(() => validate("min(3,4)", []))
+  await assert.rejects(run(calculator, "min(3,4)"))
   await assert.rejects(run(calculator, "1 / 0"))
   await assert.rejects(run(calculator, "1; quit"))
   await assert.rejects(run(calculator, "1 + (2 * 3"))

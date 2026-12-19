@@ -19,10 +19,11 @@ export const CalculationProposalSchema = Schema.Struct({
   ...CalculationPlanSchema.fields,
   calls: Schema.Array(Schema.Struct({ expression: CalculationCallSchema.fields.expression, final: Schema.Boolean })).check(Schema.isMaxLength(6))
 })
-export const expressionCurrencies = (expression: string) => [...new Set(expression.match(/\b[A-Z]{3}\b/g) ?? [])]
+const CURRENCY_CODES = new Set("AUD BGN BRL CAD CHF CNY CZK DKK EUR GBP HKD HUF IDR ILS INR ISK JPY KRW MXN MYR NOK NZD PHP PLN RON RUB SEK SGD THB TRY USD ZAR".split(" "))
+export const expressionCurrencies = (expression: string) => [...new Set((expression.match(/\b[A-Z]{3}\b/g) ?? []).filter(code => CURRENCY_CODES.has(code)))]
 export const CalculationObservationSchema = Schema.Struct({
   request: Schema.Struct({ expression: Schema.String.check(Schema.isMaxLength(256)), currencies: Schema.Array(Code).check(Schema.isMaxLength(6)), final: Schema.Boolean }),
-  result: Schema.Struct({ value: Schema.String.check(Schema.isMaxLength(128)), rateDate: Schema.optional(Schema.String.check(Schema.isPattern(/^\d{4}-\d{2}-\d{2}$/))) })
+  result: Schema.Struct({ value: Schema.String.check(Schema.isMaxLength(128)), rateDate: Schema.optional(Schema.String.check(Schema.isPattern(/^\d{4}-\d{2}-\d{2}$/))), convertedTo: Schema.optional(Schema.String.check(Schema.isMaxLength(64))) })
 })
 export const CalculationInputSchema = Schema.Struct({
   utterance: Schema.String.check(Schema.isMaxLength(2000)),
@@ -55,16 +56,20 @@ export function resolveCalculationPlan(proposal: unknown): CalculationPlan | und
     if (new Set(call.currencies).size !== call.currencies.length || unique.length !== call.currencies.length ||
       unique.some(code => !call.currencies.includes(code))) return
     const target = call.expression.trim().match(/->\s*([A-Z]{3})$/)?.[1]
-    if (unique.length && !target) return
+    if (unique.length && (!target || !unique.includes(target))) return
     calls.push({ ...call, currencies: unique })
   }
   return { ...value, calls }
 }
 
+const canonicalUnit = (unit: string) => unit.replaceAll("²", "^2").replaceAll("³", "^3").replaceAll("⁻¹", "^-1")
+const resultUnit = (value: string) => value.trim().match(/\s([^\s]+)$/)?.[1]
+const conversionTarget = (expression: string) => expression.trim().match(/->\s*(.+)$/u)?.[1]?.trim()
 export function validRateProvenance(request: CalculationRequest, result: CalculationResult): boolean {
   if (!result.value.trim() || !calculationAnswerMatches(result.value, result)) return false
-  const target = request.expression.trim().match(/->\s*([A-Za-z][A-Za-z0-9]*(?:\/[A-Za-z][A-Za-z0-9]*)*)$/)?.[1]
-  if (target && !result.value.endsWith(` ${target}`)) return false
+  const target = conversionTarget(request.expression)
+  const actualUnit = resultUnit(result.value)
+  if (target && actualUnit !== target && (request.currencies.length || result.convertedTo !== target)) return false
   if (!request.currencies.length) return result.rateDate === undefined
   if (!result.rateDate || !/^\d{4}-\d{2}-\d{2}$/.test(result.rateDate) || !target ||
       !/^[A-Z]{3}$/.test(target)) return false
@@ -80,7 +85,10 @@ export function calculationAnswerMatches(answer: string, result: CalculationResu
   const numbers = prose.matchAll(/-?\d+(?:[.,\u00a0\u202f ]\d+)*(?:e[+-]?\d+)?/gi)
   return [...numbers].some(match => {
     const token = match[0]
-    if (target && prose.slice(match.index + token.length).match(/^\s+([A-Za-z][A-Za-z0-9/]*)/)?.[1] !== target) return false
+    if (target) {
+      const answerUnit = prose.slice(match.index + token.length).match(/^\s+([^\s,.;]+)/u)?.[1]
+      if (!answerUnit || canonicalUnit(answerUnit) !== canonicalUnit(target)) return false
+    }
     const compact = token.replace(/[\u00a0\u202f ]/g, "")
     return [compact, compact.replace(/[.,]/g, mark => mark === "," ? "." : ",")].some(form => {
       if (!/^-?(?:\d+|\d{1,3}(?:,\d{3})+)(?:\.\d+)?(?:e[+-]?\d+)?$/i.test(form)) return false
@@ -95,9 +103,10 @@ export function calculationAnswerMatches(answer: string, result: CalculationResu
 export function calculationAnswerCoversFinals(answer: string, observations: CalculationPacket["observations"]): boolean {
   const finals = observations.filter(observation => observation.request.final)
   return finals.length > 0 && finals.every(observation => {
-    const target = observation.request.expression.trim().match(/->\s*([A-Za-z][A-Za-z0-9]*(?:\/[A-Za-z][A-Za-z0-9]*)*)$/)?.[1]
-    if (!calculationAnswerMatches(answer, observation.result, target)) return false
-    if (target && !observation.result.value.endsWith(` ${target}`)) return false
+    const target = conversionTarget(observation.request.expression)
+    const actualUnit = resultUnit(observation.result.value)
+    if (!calculationAnswerMatches(answer, observation.result, actualUnit)) return false
+    if (target && actualUnit !== target && (observation.request.currencies.length || observation.result.convertedTo !== target)) return false
     return !observation.request.currencies.length || !!target && /^[A-Z]{3}$/.test(target)
   })
 }

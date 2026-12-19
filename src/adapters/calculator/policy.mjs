@@ -1,16 +1,27 @@
-const identifierAllowlist = new Set((
-  "pi e tau sqrt sin cos tan asin acos atan sinh cosh tanh ln log log2 exp abs floor ceil round trunc " +
-  "m km cm mm um nm mile ft inch yd s sec ms us min h hour day week kg g mg lb oz " +
-  "L mL liter litre gal l kmh mph celsius fahrenheit kelvin rad deg percent pct " +
-  "N J kJ W kW Pa kPa bar atm psi Hz kHz mol bit byte"
-).split(/\s+/))
-const fail = () => { throw new Error("Calculation rejected") }
+import { units as listedUnits } from "./unit-vocabulary.mjs"
 
-export function validate(expression, currencies) {
-  if (typeof expression !== "string" || expression.length < 1 || expression.length > 256 || !/^[\x20-\x7e]+$/.test(expression)) fail()
+const fail = () => { throw new Error("Calculation rejected") }
+const functions = new Set("sqrt cbrt sin cos tan asin acos atan sinh cosh tanh asinh acosh atanh ln log log2 log10 exp abs floor ceil round trunc sqr hypot hypot2 hypot3 mod gcd lcm circle_area circle_circumference sphere_area sphere_volume percentage_change increase_by decrease_by".split(" "))
+const constants = new Set("pi e tau phi".split(" "))
+const currencyAliases = new Set(["EUR", "eur", "euro", "euros", "€"])
+const prefixes = new Set("q r y z a f p n u μ µ m c d da h k M G T P E Z Y R Q Ki Mi Gi Ti Pi Ei Zi Yi quecto ronto yocto zepto atto femto pico nano micro milli centi deci deca hecto kilo mega giga tera peta exa zetta yotta ronna quetta kibi mebi gibi tebi pebi exbi zebi yobi".split(" "))
+const nonCurrencyUnits = [...listedUnits].filter(unit => !currencyAliases.has(unit))
+const units = new Set(nonCurrencyUnits)
+// Check prefixes on demand rather than allocating every combination in each worker.
+function allowedIdentifier(token, currencyCodes) {
+  if (functions.has(token) || constants.has(token) || units.has(token)) return true
+  if (/^[A-Z]{3}$/.test(token) && currencyCodes.includes(token)) return true
+  for (const prefix of prefixes) {
+    if (token.startsWith(prefix) && units.has(token.slice(prefix.length))) return true
+  }
+  return false
+}
+
+export function validate(expression, currencyCodes = []) {
+  if (typeof expression !== "string" || expression.length < 1 || expression.length > 256 || !/^[\p{L}\p{N}\p{M}\p{Zs}_.,+*/^(),%°µμΩ′″€$£¥‰>-]+$/u.test(expression)) fail()
   if (expression.includes("**")) fail()
-  const tokens = expression.match(/[A-Za-z_][A-Za-z_0-9]*|(?:\d(?:[\d_]*\d)?(?:\.\d(?:[\d_]*\d)?)?|\.\d(?:[\d_]*\d)?)(?:[eE][+-]?\d+)?|->|[+*/^(),-]/g) ?? []
-  if (!tokens.length || tokens.length > 96 || tokens.join("") !== expression.replace(/\s+/g, "")) fail()
+  const tokens = expression.match(/(?:\d(?:[\d_]*\d)?(?:\.\d(?:[\d_]*\d)?)?|\.\d(?:[\d_]*\d)?)(?:[eE][+-]?\d+)?|[\p{L}_][\p{L}\p{M}\p{N}_]*|[°µμΩ′″%€$£¥‰]|->|[+*/^(),-]/gu) ?? []
+  if (!tokens.length || tokens.length > 96 || tokens.join("") !== expression.replace(/\s+/gu, "")) fail()
   let depth = 0
   for (let i = 0; i < tokens.length; i++) {
     const token = tokens[i]
@@ -18,9 +29,9 @@ export function validate(expression, currencies) {
       if (/__|^_|_$|_\.|\._|(?:^|\D)_|_(?:\D|$)/.test(token)) fail()
       const n = Number(token.replaceAll("_", ""))
       if (!Number.isFinite(n) || Math.abs(n) > 1e12 || /[eE][+-]?(?:\d{3,}|[2-9]\d)/.test(token)) fail()
-    } else if (/^[A-Za-z_]/.test(token)) {
-      if (!identifierAllowlist.has(token) && !(currencies.includes(token) && /^[A-Z]{3}$/.test(token))) fail()
-      if (["sqrt", "sin", "cos", "tan", "asin", "acos", "atan", "sinh", "cosh", "tanh", "ln", "log", "log2", "exp", "abs", "floor", "ceil", "round", "trunc"].includes(token) && tokens[i + 1] !== "(") fail()
+    } else if (/^[\p{L}_°µμΩ′″%€$£¥‰]/u.test(token)) {
+      if (!allowedIdentifier(token, currencyCodes)) fail()
+      if (functions.has(token) ? tokens[i + 1] !== "(" : tokens[i + 1] === "(") fail()
     } else if (token === "(") { if (++depth > 16) fail() }
     else if (token === ")") { if (--depth < 0) fail() }
     else if (!/^(?:->|[+*/^,-])$/.test(token)) fail()

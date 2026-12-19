@@ -6,7 +6,10 @@ import { validate } from "./policy.mjs"
 const fail = () => { throw new Error("Calculation rejected") }
 
 function cleanResult(html) {
-  const match = /^\s*<span class="numbat-operator">=<\/span> <span class="numbat-value">([^<>\r\n]{1,64})<\/span>(?: <span class="numbat-unit">([^<>\r\n]{1,48})<\/span>)?(?:<span class="numbat-dimmed">    \[<\/span><span class="numbat-type-identifier">[A-Za-z][A-Za-z ]{0,31}<\/span><span class="numbat-dimmed">\]<\/span>)?\n$/.exec(html)
+  if (html.length > 4096) fail()
+  // The optional dimension is display metadata. Accept only the renderer's typed spans.
+  const match = /^\s*<span class="numbat-operator">=<\/span> <span class="numbat-value">([^<>\r\n]{1,64})<\/span>(?: <span class="numbat-unit">([^<>\r\n]{1,48})<\/span>)?(?:<span class="numbat-dimmed">    \[<\/span>([^\r\n]+)<span class="numbat-dimmed">\]<\/span>)?\n$/.exec(html)
+  if (match?.[3] && !/^(?: ?<span class="numbat-(?:type-identifier">[A-Za-z][A-Za-z⁰¹²³⁴⁵⁶⁷⁸⁹⁻]{0,47}|operator">[×÷/()]|dimmed"> or )<\/span>)+$/u.test(match[3])) fail()
   if (!match) fail()
   const value = match[1].trim().replaceAll(/(?<=\d)_(?=\d)/g, "")
   if (!/^[+-]?(?:\d(?:[\d_]*\d)?(?:\.\d(?:[\d_]*\d)?)?|\.\d(?:[\d_]*\d)?)(?:e[+-]?\d+)?$/i.test(value) || !Number.isFinite(Number(value))) fail()
@@ -21,8 +24,10 @@ parentPort.on("message", async ({ expression, currencies, ratesXml }) => {
     initSync({ module: wasm })
     const numbat = Numbat.new(true, false, FormatType.Html)
     if (ratesXml) numbat.set_exchange_rates(ratesXml)
-    const result = cleanResult(numbat.interpret(expression).output).replace(/ ([€$¥£])$/, (_, symbol) =>
+    let result = cleanResult(numbat.interpret(expression).output).replace(/ ([€$¥£])$/, (_, symbol) =>
       ` ${{ '€': 'EUR', '$': 'USD', '¥': 'JPY', '£': 'GBP' }[symbol]}`)
+    const temperatureTarget = /->\s*(°[CF])\s*$/.exec(expression)?.[1]
+    if (temperatureTarget && /^[-+]?(?:\d+(?:\.\d+)?|\.\d+)(?:e[-+]?\d+)?$/i.test(result)) result += ` ${temperatureTarget}`
     parentPort.postMessage({ ok: true, value: result })
   } catch {
     parentPort.postMessage({ ok: false })

@@ -10,6 +10,8 @@ export interface CalculationResult {
   /** Plain text numeric result, including any units. */
   readonly value: string
   readonly rateDate?: string
+  /** Adapter attestation for a successful non-FX conversion to this exact requested unit expression. */
+  readonly convertedTo?: string
 }
 
 export interface CalculatorService {

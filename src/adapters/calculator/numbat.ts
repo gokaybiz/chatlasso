@@ -2,6 +2,7 @@ import { Effect } from "effect"
 import { validate } from "./policy.mjs"
 import { Worker } from "node:worker_threads"
 import type { CalculationRequest, CalculatorService } from "../../core/ports/calculator.js"
+import { expressionCurrencies } from "../../core/calculation.js"
 
 const ECB_URL = "https://www.ecb.europa.eu/stats/eurofxref/eurofxref-daily.xml"
 const MAX_XML_BYTES = 64 * 1024
@@ -68,11 +69,10 @@ function validateRequest(request: CalculationRequest): string[] {
   if (!request || typeof request.expression !== "string" || !Array.isArray(request.currencies) || request.currencies.length > MAX_CURRENCIES) throw failed()
   const codes = Array.from(request.currencies)
   if (request.expression.length < 1 || request.expression.length > 256 || codes.some(code => typeof code !== "string" || !/^[A-Z]{3}$/.test(code)) || new Set(codes).size !== codes.length) throw failed()
-  const mentioned = [...request.expression.matchAll(/\b[A-Z]{3}\b/g)].map(match => match[0])
-  const unique = [...new Set(mentioned)]
+  const unique = expressionCurrencies(request.expression)
   if (unique.length !== codes.length || unique.some(code => !codes.includes(code))) throw failed()
   validate(request.expression, codes)
-  if (codes.length && !/->\s*[A-Z]{3}$/.test(request.expression.trim())) throw failed()
+  if (codes.length && !codes.includes(request.expression.trim().match(/->\s*([A-Z]{3})$/)?.[1] ?? "")) throw failed()
   return codes
 }
 
@@ -145,7 +145,9 @@ export function makeNumbatCalculator(options: NumbatCalculatorOptions = {}): Cal
         try {
           const rates = currencies.length ? await loadRates(signal, currencies) : undefined
           const output = await runWorker(signal, snapshot.expression, currencies, rates)
-          return { value: output.value, ...(rates ? { rateDate: rates.date } : {}) }
+          const target = snapshot.expression.trim().match(/->\s*(.+)$/u)?.[1]?.trim()
+          const actualUnit = output.value.trim().match(/\s([^\s]+)$/u)?.[1]
+          return { value: output.value, ...(rates ? { rateDate: rates.date } : {}), ...(!rates && target && actualUnit && actualUnit !== target ? { convertedTo: target } : {}) }
         } finally { release() }
       },
       catch: () => failed()

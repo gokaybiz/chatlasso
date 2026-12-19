@@ -11,6 +11,8 @@ const calculate = (service, expression, currencies = []) => Effect.runPromise(se
 test("built calculator includes the bundled WASM, worker and fixture FX path", async () => {
   const service = makeNumbatCalculator({ fetch, now: () => now })
   assert.deepEqual(await calculate(service, "50 m / (5 km/h) -> s"), { value: "36 s" })
+  assert.deepEqual(await calculate(service, "1 BTU -> J"), { value: "1055.06 J" })
+  assert.deepEqual(await calculate(service, "10 °C -> °F"), { value: "50 °F" })
   assert.deepEqual(await calculate(service, "10 EUR -> SEK", ["EUR", "SEK"]), { value: "110 SEK", rateDate: "2026-01-02" })
   await assert.rejects(calculate(service, "import os"))
   await assert.rejects(calculate(service, "1".repeat(257)))

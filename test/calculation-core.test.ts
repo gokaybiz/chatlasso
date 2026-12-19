@@ -42,6 +42,23 @@ test("calculate intent is strict and does not infer a quantitative operation fro
   assert.equal(resolveCalculationPlan({ kind:"calculate", calls:[], more:false }), undefined)
 })
 
+test("real compound conversions retain canonical units through the bot packet", async () => {
+  replies = []
+  const expressions = ["1 m^2 * s -> cm^2 * s", "1 m/(s*kg) -> m/(s*kg)"]
+  const answer = "10000 cm²·s and 1 m/(s·kg)."
+  await Effect.runPromise(runBot(driver, {
+    ...provider,
+    planCalculation: () => Effect.succeed({ kind:"calculate", more:false,
+      calls: expressions.map(expression => ({ expression, final:true, currencies:[] })) }),
+    answerCalculation: input => {
+      assert.deepEqual(input.observations.map(o => o.result.convertedTo), ["cm^2 * s", "m/(s*kg)"])
+      assert.equal(calculationAnswerCoversFinals("10000 cm² and 1 m/(s·kg).", input.observations), false)
+      return Effect.succeed({ answer })
+    }
+  }, { botName:"Gokai", calculator:makeNumbatCalculator({ fetch:async () => { throw new Error("unexpected FX") } }) }))
+  assert.deepEqual(replies, [answer])
+})
+
 test("fresh chat can recover a missed conversion exactly once through the verified calculator", async () => {
   const request = { ...user, text: "Gokai what is a Danish krone worth in Canadian dollars today?" }
   const xml = `<gesmes:Envelope xmlns:gesmes="http://www.gesmes.org/xml/2002-08-01" xmlns="http://www.ecb.int/vocabulary/2002-08-01/eurofxref"><Cube><Cube time="2026-01-02"><Cube currency="DKK" rate="7.5"/><Cube currency="CAD" rate="1.5"/></Cube></Cube></gesmes:Envelope>`
@@ -324,4 +341,11 @@ test("unverified or numerically inconsistent prose cannot pass local result chec
   const targetObservation = [{ request:{ expression:"10 km -> m", currencies:[], final:true }, result:{ value:"10000 m" } }]
   assert.equal(calculationAnswerCoversFinals("The result is 10000 m.", targetObservation), true)
   assert.equal(calculationAnswerCoversFinals("The result is 10000.", targetObservation), false)
+  const powered = [{ request:{ expression:"10 m^2 -> cm^2", currencies:[], final:true }, result:{ value:"100000 cm²", convertedTo:"cm^2" } }]
+  assert.equal(calculationAnswerCoversFinals("100000 cm²", powered), true)
+  assert.equal(calculationAnswerCoversFinals("100000 cm²", [{ ...powered[0]!, result:{ value:"100000 cm²" } }]), false)
+  assert.equal(calculationAnswerCoversFinals("100000 cm²", [{ ...powered[0]!, request:{ ...powered[0]!.request, expression:"10 m^2 -> cm^2", currencies:["EUR"] } }]), false)
+  const compound = [{ request:{ expression:"1 m/(s*kg) -> m/(s*kg)", currencies:[], final:true }, result:{ value:"1 m/(s*kg)" } }]
+  assert.equal(calculationAnswerCoversFinals("1 m/(s*kg)", compound), true)
+  assert.equal(calculationAnswerCoversFinals("1 m/s/kg", compound), false)
 })
