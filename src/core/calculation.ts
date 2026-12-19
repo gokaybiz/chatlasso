@@ -11,7 +11,7 @@ export const CalculationCallSchema = Schema.Struct({
 })
 export type CalculationCall = typeof CalculationCallSchema.Type
 export const CalculationPlanSchema = Schema.Struct({
-  kind: Schema.Literals(["calculate", "finish", "clarify", "unavailable"]),
+  kind: Schema.Literals(["calculate", "finish", "clarify", "unavailable", "nonQuantitative"]),
   calls: Schema.Array(CalculationCallSchema).check(Schema.isMaxLength(6)),
   more: Schema.Boolean
 })

@@ -42,7 +42,7 @@ interface Job {
   /** A just-confirmed native conversational parent, admitted only for this exact general-answer task. */
   ambientParent?: () => OwnedReplyContext | undefined
   /** Fresh addressed general tasks may escalate only typed calculation outcomes. */
-  recoverCalculation?: (reason: "unknown" | "calculate") => Effect.Effect<void, Error>
+  recoverCalculation?: (reason: "unknown" | "calculate" | "audit") => Effect.Effect<boolean, Error>
 }
 
 function referenceFor(job: Job): AskOrigin | undefined {
@@ -410,7 +410,14 @@ export function makeTaskRunner(context: TaskContext, replies: AskReplies, defaul
           emitRoutingTrace(context.routingTrace, { stage: "source", outcome: "current-drop", chatId: job.message.chatId, threadId: job.message.threadId, sourceId: job.message.id })
           return
         }
-        if (reply.generalStatus && job.recoverCalculation) return yield* job.recoverCalculation(reply.generalStatus)
+        if (reply.generalStatus && job.recoverCalculation) {
+          yield* job.recoverCalculation(reply.generalStatus)
+          return
+        }
+        if (job.task.kind === "general" && reply.standalone && job.recoverCalculation && /\p{Nd}/u.test(reply.text)) {
+          const handled = yield* job.recoverCalculation("audit")
+          if (handled) return
+        }
         const text = privateTags.size ? redactSenderHashes(reply.text, h => privateTags.has(h)) : reply.text
         if ((job.task.kind === "general" || reply.standalone) && assertsBotIdentity(text)) {
           emitRoutingTrace(context.routingTrace, { stage: "source", outcome: "filtered", kind: "general", chatId: job.message.chatId, threadId: job.message.threadId, sourceId: job.message.id })

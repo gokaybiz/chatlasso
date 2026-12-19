@@ -253,7 +253,7 @@ export const runBot = Effect.fn("ChatLasso.run")(function*(driver: ChatDriver, p
     }
     const action = planned.value
     if (action.kind === "weather") return yield* handleWeather(message, utterance, language, parent, current, deliveryCheckpoint)
-    const calculate = Effect.fnUntraced(function*(reason: "direct" | "calculate" | "unknown") {
+    const calculate = Effect.fnUntraced(function*(reason: "direct" | "calculate" | "unknown" | "audit") {
       const unavailable = reason === "unknown" ? replyText(language).generalUnknown : replyText(language).generalFailed
       const calculator = options.calculator
       if (!calculator || !provider.planCalculation || !provider.answerCalculation || !provider.verifyCalculation) return yield* sendReply(message, unavailable)
@@ -268,6 +268,10 @@ export const runBot = Effect.fn("ChatLasso.run")(function*(driver: ChatDriver, p
         if (Option.isNone(planned) || !current() || (contextParent && !parentConfirmed(contextParent, message))) return
         const plan = planned.value
         if (!plan) return yield* sendReply(message, unavailable)
+        if (plan.kind === "nonQuantitative") {
+          if (reason === "audit" && round === 0 && observations.length === 0) return false
+          return yield* sendReply(message, unavailable)
+        }
         if (plan.kind === "clarify") return reason === "unknown" || observations.length ? yield* sendReply(message, unavailable) : yield* sendReply(message, mentionText(language).clarify)
         if (plan.kind === "unavailable") return yield* sendReply(message, unavailable)
         if (plan.kind === "finish") {
@@ -312,7 +316,7 @@ export const runBot = Effect.fn("ChatLasso.run")(function*(driver: ChatDriver, p
       const text = answerText + attribution
       return yield* sendReply(message, text, { kind: "standalone", language, turns: appendStandaloneTurn([], utterance, text) })
     })
-    if (action.kind === "calculate") return yield* calculate("direct")
+    if (action.kind === "calculate") return yield* calculate("direct").pipe(Effect.asVoid)
     if (action.kind === "reply") {
       const sender = senderHashOf(message)
       const text = sender ? redactSenderHashes(action.text, h => h === sender) : action.text
@@ -347,7 +351,11 @@ export const runBot = Effect.fn("ChatLasso.run")(function*(driver: ChatDriver, p
       if (message.isDirect && !message.revision && driver.recordDirectOriginal) yield* driver.recordDirectOriginal(message)
       if (target?.kind === "grounded") return yield* groundedJob(target, message.text)
       const recoverCalculation = !contextParent && !parent && !message.replyToId && options.calculator &&
-        provider.planCalculation && provider.answerCalculation && provider.verifyCalculation ? calculate : undefined
+        provider.planCalculation && provider.answerCalculation && provider.verifyCalculation
+        ? (reason: "unknown" | "calculate" | "audit") => reason === "audit"
+          ? calculate("audit").pipe(Effect.map(value => value !== false))
+          : calculate(reason).pipe(Effect.as(true))
+        : undefined
       return yield* handleTask({ message, task: { kind: "general", question: message.text }, recoverCalculation,
         followup: target?.kind === "standalone" ? target : undefined, ambientParent, deliveryCheckpoint })
     }
