@@ -289,9 +289,17 @@ export const runBot = Effect.fn("ChatLasso.run")(function*(driver: ChatDriver, p
           if (reason === "audit" && round === 0 && observations.length === 0) return false
           return yield* sendReply(message, unavailable)
         }
-        // Reassess missing inputs once, inside the existing planning budget and before any tool work.
-        if (plan.kind === "clarify" && round === 0 && reason === "direct") continue
-        if (plan.kind === "clarify") return reason === "unknown" || observations.length ? yield* sendReply(message, unavailable) : yield* sendReply(message, mentionText(language).clarify)
+        if (plan.kind === "clarify") {
+          if (reason === "direct" && round === 0) continue
+          if (observations.length) {
+            if (reason !== "direct" || observations.some(item => item.request.final)) return yield* sendReply(message, unavailable)
+            if (round < 2) {
+              correction = "missingInputs"
+              continue
+            }
+          }
+          return yield* sendReply(message, reason === "unknown" ? unavailable : mentionText(language).clarify)
+        }
         if (plan.kind === "unavailable") return yield* sendReply(message, unavailable)
         if (plan.kind === "finish") {
           if (!observations.some(observation => observation.request.final)) return yield* sendReply(message, unavailable)

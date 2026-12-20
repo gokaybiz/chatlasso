@@ -29,7 +29,7 @@ export const CalculationInputSchema = Schema.Struct({
   utterance: Schema.String.check(Schema.isMaxLength(2000)),
   parent: Schema.optional(Schema.Struct({ question: Schema.String.check(Schema.isMaxLength(600)), response: Schema.String.check(Schema.isMaxLength(600)) })),
   observations: Schema.Array(CalculationObservationSchema).check(Schema.isMaxLength(6)),
-  correction: Schema.optional(Schema.Literals(["invalidPlan", "unusedResult", "repeatedCall"])),
+  correction: Schema.optional(Schema.Literals(["invalidPlan", "unusedResult", "repeatedCall", "missingInputs"])),
   round: Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 2 }))
 })
 export type CalculationInput = typeof CalculationInputSchema.Type

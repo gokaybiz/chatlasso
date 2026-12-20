@@ -45,6 +45,56 @@ test("direct clarification is reconsidered once before tool work", async () => {
   }
 })
 
+test("intermediate clarification retries with verified observations and publishes only the checked final", async () => {
+  replies = []
+  const rounds: number[] = []
+  const inputs: import("../src/core/calculation.js").CalculationInput[] = []
+  const requests: string[] = []
+  let answers = 0
+  let verifications = 0
+  const model: SummaryProvider = { ...provider,
+    planCalculation: input => {
+      rounds.push(input.round)
+      inputs.push(input)
+      if (input.round === 0) return Effect.succeed({ kind:"calculate", calls:[{ expression:"20 USD -> CAD", currencies:["USD", "CAD"], final:false }], more:true })
+      if (input.round === 1) return Effect.succeed({ kind:"clarify", calls:[], more:false })
+      return Effect.succeed({ kind:"calculate", calls:[{ expression:"31.75 * 2", currencies:[], final:true }], more:false })
+    },
+    answerCalculation: () => { answers++; return Effect.succeed({ answer:"63.5 CAD" }) },
+    verifyCalculation: () => { verifications++; return Effect.succeed(true) }
+  }
+  await Effect.runPromise(runBot(driver, model, { botName:"Gokai", calculator:{ calculate: request => {
+    requests.push(request.expression)
+    return Effect.succeed({ value:request.expression.includes("->") ? "31.75 CAD" : "63.5", ...(request.expression.includes("->") && { rateDate:"2025-01-01" }) })
+  } } }))
+  assert.deepEqual(rounds, [0, 1, 2])
+  assert.equal(inputs[2]!.correction, "missingInputs")
+  assert.equal(inputs[2]!.observations[0]!.result.value, "31.75 CAD")
+  assert.deepEqual(requests, ["20 USD -> CAD", "31.75 * 2"])
+  assert.equal(answers, 1)
+  assert.equal(verifications, 1)
+  assert.deepEqual(replies, ["63.5 CAD\nECB · 2025-01-01"])
+})
+
+test("initial and intermediate clarifications stay localized when the three-round budget is exhausted", async () => {
+  replies = []
+  const rounds: number[] = []
+  let calls = 0
+  const model: SummaryProvider = { ...provider, planCalculation: input => {
+    rounds.push(input.round)
+    if (input.round === 0) return Effect.succeed({ kind:"clarify", calls:[], more:false })
+    if (input.round === 1) return Effect.succeed({ kind:"calculate", calls:[{ expression:"20 USD -> CAD", currencies:["USD", "CAD"], final:false }], more:true })
+    return Effect.succeed({ kind:"clarify", calls:[], more:false })
+  } }
+  await Effect.runPromise(runBot(driver, model, { botName:"Gokai", calculator:{ calculate: () => {
+    calls++
+    return Effect.succeed({ value:"31.75 CAD", rateDate:"2025-01-01" })
+  } } }))
+  assert.deepEqual(rounds, [0, 1, 2])
+  assert.equal(calls, 1)
+  assert.deepEqual(replies, ["What would you like me to do?"])
+})
+
 test("calculation instructions stay generic across requests and verified conversions", async () => {
   const requests: ModelRequest<"planCalculation" | "answerCalculation" | "verifyCalculation">[] = []
   const provider = makeModelProvider(() => Effect.die("unused"), { generateCalculationText: request => Effect.sync(() => {
@@ -77,8 +127,8 @@ test("calculation instructions stay generic across requests and verified convers
 
 test("dependent products apply typed rounding after scaling and keep unit ratios symbolic", async () => {
   const calls = [
-    { rounding:"floor", numerator:[600], denominator:[2], unitRatios:[{ numerator:"day", denominator:"month" }], final:true },
-    { rounding:"ceil", numerator:[600], denominator:[7], unitRatios:[], final:true }
+    { rounding:"floor", numerator:[600], denominator:[2], rateBasis:{ givenPer:"month", requestedPer:"day" }, final:true },
+    { rounding:"ceil", numerator:[600], denominator:[7], rateBasis:null, final:true }
   ]
   const model = makeModelProvider(never, { generateCalculationText: () =>
     Effect.succeed(JSON.stringify({ kind:"calculate", calls, more:false })) })
