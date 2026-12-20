@@ -65,12 +65,12 @@ test("the built-in planner can ask for one missing quantity and accept a reply w
   const followup = { ...original, id: "more", text: "Three.", mentionsSelf: false, replyToId: "prompt" }
   let sent!: () => void
   const delivered = new Promise<void>(resolve => { sent = resolve })
-  const inputs: Array<{ parent?: { question: string; response: string } }> = []
+  const inputs: unknown[] = []
   const generated = makeModelProvider(never, { generateCalculationText: r => Effect.sync(() => {
     inputs.push(JSON.parse(r.input))
     return JSON.stringify(inputs.length === 1
       ? { kind:"clarify", calls:[], more:false, question }
-      : { kind:"calculate", calls:[{ expression:"3 * 7 EUR -> EUR", final:true }], more:false, question:null })
+      : { quantities:"Three tickets", recurrence:null, decision:{ kind:"calculate", calls:[{ expression:"3 * 7 EUR", currencyTarget:"EUR", final:true }], more:false } })
   }) })
   const conversation: ChatDriver = { ...driver, providesReplyIds:true,
     run: emit => Effect.gen(function*() {
@@ -88,8 +88,45 @@ test("the built-in planner can ask for one missing quantity and accept a reply w
     calculate: () => Effect.succeed({ value:"21 EUR", rateDate:"2025-01-02" })
   } }))
   assert.equal(inputs.length, 2)
-  assert.deepEqual(inputs[1]!.parent, { question:original.text, response:question })
+  assert.deepEqual(inputs[1], { originalRequest:original.text, earlierExchanges:[], clarificationAsked:question, userAnswer:"Three." })
   assert.deepEqual(replies, [question, "21 EUR\nECB · 2025-01-02"])
+})
+
+test("confirmed calculation collects distinct inputs even after chat classification", async () => {
+  const messages = ["Gokai, calculate the mass of my order.", "Two boxes for each of four teams.", "3 kg"]
+  const prompts = ["How many boxes?", "What does one box weigh?"]
+  const sent: string[] = []
+  let resume!: () => void
+  const channel: ChatDriver = { ...driver, providesReplyIds:true,
+    run: emit => Effect.gen(function*() {
+      for (const [i, text] of messages.entries()) {
+        const ready = new Promise<void>(resolve => { resume = resolve })
+        emit({ ...user, id:String(i), text, mentionsSelf:i === 0, ...(i && { replyToId:"out" + i }) })
+        yield* Effect.promise(() => ready)
+      }
+    }),
+    reply: (_, text, onId) => Effect.sync(() => {
+      sent.push(text)
+      onId?.("out" + sent.length)
+      setImmediate(resume)
+    })
+  }
+  let plans = 0
+  const parent = { question:messages[0], response:prompts[1], clarifications:[{ prompt:prompts[0], answer:messages[1] }] }
+  await Effect.runPromise(runBot(channel, { ...provider,
+    planIntent: () => Effect.succeed({ kind:plans ? "chat" : "calculate", window:null, text:null, activity:null, needle:null }),
+    answerGeneral: never,
+    planCalculation: input => {
+      if (plans < 2) return Effect.succeed({ kind:"clarify", question:prompts[plans++]!, more:false, calls:[] })
+      assert.deepEqual(input.parent, parent)
+      plans++
+      return Effect.succeed({ kind:"calculate", more:false, calls:[{ expression:"2 * 4 * 3 kg", currencies:[], final:true }] })
+    },
+    answerCalculation: input => { assert.deepEqual(input.parent, parent); return Effect.succeed({ answer:"24 kg" }) },
+    verifyCalculation: input => { assert.deepEqual(input.packet.parent, parent); return Effect.succeed(true) }
+  }, { botName:"Gokai", calculator:{ calculate: () => Effect.succeed({ value:"24 kg" }) } }))
+  assert.equal(plans, 3)
+  assert.deepEqual(sent, [...prompts, "24 kg"])
 })
 
 test("intermediate clarification retries with verified observations and publishes only the checked final", async () => {

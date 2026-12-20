@@ -27,9 +27,18 @@ export const CalculationObservationSchema = Schema.Struct({
   request: Schema.Struct({ expression: Schema.String.check(Schema.isMaxLength(256)), currencies: Schema.Array(Code).check(Schema.isMaxLength(6)), final: Schema.Boolean }),
   result: Schema.Struct({ value: Schema.String.check(Schema.isMaxLength(128)), rateDate: Schema.optional(Schema.String.check(Schema.isPattern(/^\d{4}-\d{2}-\d{2}$/))), convertedTo: Schema.optional(Schema.String.check(Schema.isMaxLength(64))) })
 })
+const CalculationParentSchema = Schema.Struct({
+  question: Schema.String.check(Schema.isMaxLength(600)),
+  response: Schema.String.check(Schema.isMaxLength(600)),
+  clarifications: Schema.optional(Schema.Array(Schema.Struct({
+    prompt: Schema.String.check(Schema.isMaxLength(500)),
+    answer: Schema.String.check(Schema.isMaxLength(600))
+  })).check(Schema.isMaxLength(4)))
+})
+export type CalculationParent = typeof CalculationParentSchema.Type
 export const CalculationInputSchema = Schema.Struct({
   utterance: Schema.String.check(Schema.isMaxLength(2000)),
-  parent: Schema.optional(Schema.Struct({ question: Schema.String.check(Schema.isMaxLength(600)), response: Schema.String.check(Schema.isMaxLength(600)) })),
+  parent: Schema.optional(CalculationParentSchema),
   observations: Schema.Array(CalculationObservationSchema).check(Schema.isMaxLength(6)),
   correction: Schema.optional(Schema.Literals(["invalidPlan", "unusedResult", "repeatedCall", "missingInputs"])),
   round: Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 2 }))
@@ -37,7 +46,7 @@ export const CalculationInputSchema = Schema.Struct({
 export type CalculationInput = typeof CalculationInputSchema.Type
 export const CalculationPacketSchema = Schema.Struct({
   utterance: Schema.String.check(Schema.isMaxLength(2000)),
-  parent: Schema.optional(Schema.Struct({ question: Schema.String.check(Schema.isMaxLength(600)), response: Schema.String.check(Schema.isMaxLength(600)) })),
+  parent: Schema.optional(CalculationParentSchema),
   observations: Schema.Array(CalculationObservationSchema).check(Schema.isMinLength(1), Schema.isMaxLength(6))
 })
 export type CalculationPacket = typeof CalculationPacketSchema.Type

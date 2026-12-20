@@ -19,6 +19,7 @@ export interface IntentParentContext {
   /** Confirmed bot exchange, offered only to interpret the current request. */
   readonly question: string
   readonly response: string
+  readonly clarifications?: import("../calculation.js").CalculationParent["clarifications"]
 }
 export const intentInput = (utterance: string, missing?: SummarySlot["missing"], parent?: IntentParentContext, clock?: IntentClockContext, addressedForm?: string) => ({
   utterance,

@@ -243,10 +243,11 @@ export const runBot = Effect.fn("ChatLasso.run")(function*(driver: ChatDriver, p
     const parentContext = contextParent && parentConfirmed(contextParent, message) &&
       (contextParent.kind === "conversation" || contextParent.kind === "standalone")
       ? replies.ownedParent(contextParent, message) : undefined
-    const intentParent = parentContext ? {
+    const pending = parentContext && contextParent?.kind === "standalone" ? contextParent.pendingCalculation : undefined
+    const intentParent = pending ?? (parentContext ? {
       question: parentContext.initiator.text.slice(0, 600),
       response: parentContext.text.slice(0, 600)
-    } : undefined
+    } : undefined)
     const conversationFollowup = parentContext ? { kind: "standalone" as const, language,
       turns: [{ utterance: parentContext.initiator.text, author: "user", reply: parentContext.text, sources: [] }] } : undefined
     const planned = yield* revisions.generate(message, addressedAction({ planner: provider, memory: options.memory, identity: driver.memoryIdentity && (r => driver.memoryIdentity!(r)),
@@ -288,6 +289,7 @@ export const runBot = Effect.fn("ChatLasso.run")(function*(driver: ChatDriver, p
           return yield* sendReply(message, unavailable)
         }
         if (plan.kind === "nonQuantitative") {
+          if (pending && round === 0 && (action.kind === "chat" || action.kind === "clarify")) return "unrelated" as const
           return yield* sendReply(message, unavailable)
         }
         if (plan.kind === "clarify") {
@@ -297,7 +299,15 @@ export const runBot = Effect.fn("ChatLasso.run")(function*(driver: ChatDriver, p
             if (text !== text.trim() || !/^[^?？؟\x00-\x1f\x7f]+[?？؟]$/u.test(text)) {
               return yield* sendReply(message, mentionText(language).clarify)
             }
-            return yield* sendReply(message, text, { kind: "standalone", language, turns: appendStandaloneTurn([], utterance, text) })
+            const clarifications = pending
+              ? [...(pending.clarifications ?? []), { prompt: pending.response, answer: utterance }] : []
+            const question = pending?.question ?? message.text
+            if (question.length > 600 || utterance.length > 600 || clarifications.length > 4) {
+              return yield* sendReply(message, unavailable)
+            }
+            return yield* sendReply(message, text, { kind: "standalone", language,
+              pendingCalculation: { question, response: text, clarifications },
+              turns: appendStandaloneTurn([], utterance, text) })
           }
           if (observations.length) {
             if (reason !== "direct" || observations.some(item => item.request.final)) return yield* sendReply(message, unavailable)
@@ -359,6 +369,10 @@ export const runBot = Effect.fn("ChatLasso.run")(function*(driver: ChatDriver, p
       return yield* sendReply(message, text, { kind: "standalone", language, turns: appendStandaloneTurn([], utterance, text) })
     })
     if (action.kind === "calculate") return yield* withTyping(driver, message, current, calculate("direct").pipe(Effect.asVoid))
+    if (pending && (action.kind === "chat" || action.kind === "clarify")) {
+      const outcome = yield* withTyping(driver, message, current, calculate("direct"))
+      if (outcome !== "unrelated" || !current() || !contextParent || !parentConfirmed(contextParent, message)) return
+    }
     if (action.kind === "reply") {
       const sender = senderHashOf(message)
       const text = sender ? redactSenderHashes(action.text, h => h === sender) : action.text

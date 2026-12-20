@@ -38,7 +38,7 @@ export interface WeatherContext {
 }
 export type AskOrigin =
   | { readonly kind: "grounded"; readonly root: ChatMessage; readonly question: string; readonly window: HistoryWindow; readonly language: string; readonly turns: readonly StoredTurn[]; readonly activity?: ActivitySnapshot; readonly neighborhood?: QuotedNeighborhood; readonly quoted?: QuotedContext }
-  | { readonly kind: "standalone"; readonly language: string; readonly turns: readonly StoredTurn[]; readonly quoted?: QuotedContext }
+  | { readonly kind: "standalone"; readonly pendingCalculation?: import("../calculation.js").CalculationParent; readonly language: string; readonly turns: readonly StoredTurn[]; readonly quoted?: QuotedContext }
 type SummaryPrompt = { readonly kind: "summary-scope"; readonly root: ChatMessage; readonly slot: SummarySlot; readonly language: string }
 interface Receipt {
   readonly key: string
