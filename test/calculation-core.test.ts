@@ -70,7 +70,7 @@ test("the built-in planner can ask for one missing quantity and accept a reply w
     inputs.push(JSON.parse(r.input))
     return JSON.stringify(inputs.length === 1
       ? { kind:"clarify", calls:[], more:false, question }
-      : { quantities:"Three tickets", recurrence:null, decision:{ kind:"calculate", calls:[{ expression:"3 * 7 EUR", currencyTarget:"EUR", final:true }], more:false } })
+      : { quantities:"Three tickets", decision:{ kind:"calculate", calls:[{ expression:"3 * 7 EUR", currencyTarget:"EUR", period:null, final:true }], more:false } })
   }) })
   const conversation: ChatDriver = { ...driver, providesReplyIds:true,
     run: emit => Effect.gen(function*() {
@@ -202,6 +202,63 @@ test("calculation instructions stay generic across requests and verified convers
   assert.doesNotMatch(requests[3]!.instructions, /31\.75|budget|installment|monthly|savings|floor\(|ceil\(/i)
   assert.match(JSON.stringify(requests[3]!.schema), /rounding/)
   assert.match(requests[3]!.input, /31\.75 CAD/)
+})
+
+test("resumed period bindings execute their exact count and reject missing or mismatched references", async () => {
+  const parent = { question:"How much for recurring items?", response:"How many per period?", clarifications:[{ prompt:"How many per period?", answer:"Two" }] }
+  for (const [count, estimated] of [[4, true], [11, false]] as const) {
+    const model = makeModelProvider(never, { generateCalculationText: request => Effect.succeed(request.operation === "planCalculation"
+      ? JSON.stringify({ quantities:"Two items per period", decision:{ kind:"calculate", more:false,
+        calls:[{ expression:"2 * periods", currencyTarget:null, final:true, period:{ count, unit:"week", estimated } }] } })
+      : JSON.stringify({ result:`${count * 2} units` })) })
+    const proposal = await Effect.runPromise(model.planCalculation!({ utterance:"Two", parent, observations:[], round:0 }))
+    const planned = resolveCalculationPlan(proposal)!
+    assert.equal(planned.calls[0]?.expression, `2 * (${count})`)
+    assert.deepEqual(planned.calls[0]?.period, { count, unit:"week", estimated })
+    const packet = { utterance:"Two", parent, observations:[{ request:{ expression:planned.calls[0]!.expression,
+      currencies:[], final:true, period:planned.calls[0]!.period }, result:{ value:String(count * 2) + " units" } }] }
+    const answer = await Effect.runPromise(model.answerCalculation!(packet))
+    assert.equal(answer.answer, `${count * 2} units`)
+  }
+  const validBinding = { kind:"calculate", more:false, calls:[{ expression:"2 * periods", currencies:[], final:true,
+    period:{ count:5, unit:"day", estimated:true } }] }
+  assert.equal(resolveCalculationPlan(validBinding)?.calls[0]?.expression, "2 * (5)")
+  assert.equal(resolveCalculationPlan({ ...validBinding, calls:[{ ...validBinding.calls[0]!, expression:"2 * 3" }] }), undefined)
+  assert.equal(resolveCalculationPlan({ ...validBinding, calls:[{ ...validBinding.calls[0]!, expression:"5 kg * periods" }] })?.calls[0]?.expression, "5 kg * (5)")
+  for (const expression of ["2 * periods * periods", "2 * 5 * periods", "2 * periods * (5.0)", "2 / periods * 3"]) {
+    assert.equal(resolveCalculationPlan({ ...validBinding, calls:[{ ...validBinding.calls[0]!, expression }] }), undefined)
+  }
+  assert.equal(resolveCalculationPlan({ kind:"calculate", more:false, calls:[{ expression:"2 * periods", currencies:[], final:true }] }), undefined)
+  const calculator = makeNumbatCalculator({ fetch:async () => { throw new Error("unexpected lookup") } })
+  assert.equal((await Effect.runPromise(calculator.calculate({ expression:"2 * (5)", currencies:[] }))).value, "10")
+  const evidence = [{ request:{ expression:"2 * (5)", currencies:[], final:true, period:{ count:5, unit:"day" as const, estimated:true } },
+    result:{ value:"10 units" } }]
+  assert.equal(calculationAnswerCoversFinals("10 units", evidence), true)
+  assert.equal(calculationAnswerCoversFinals("10 units over 4 days", evidence), false)
+})
+
+test("host executes and publishes the bound period, while verification sees only answer prose", async () => {
+  replies = []
+  let requested = ""
+  const model: SummaryProvider = { ...provider,
+    planCalculation: () => Effect.succeed({ kind:"calculate", more:false, calls:[{ expression:"2 * periods", currencies:[], final:true,
+      period:{ count:5, unit:"day", estimated:true } }] }),
+    answerCalculation: input => {
+      assert.deepEqual(input.observations[0]?.request.period, { count:5, unit:"day", estimated:true })
+      return Effect.succeed({ answer:"10 units" })
+    },
+    verifyCalculation: input => {
+      assert.equal(input.answer, "10 units\n⏱ ≈ 5 days")
+      assert.deepEqual(input.packet.observations[0]?.request.period, { count:5, unit:"day", estimated:true })
+      return Effect.succeed(true)
+    }
+  }
+  await Effect.runPromise(runBot(driver, model, { botName:"Gokai", calculator:{ calculate: request => {
+    requested = request.expression
+    return Effect.succeed({ value:"10 units" })
+  } } }))
+  assert.equal(requested, "2 * (5)")
+  assert.deepEqual(replies, ["10 units\n⏱ ≈ 5 days"] )
 })
 
 test("dependent products apply typed rounding after scaling and keep unit ratios symbolic", async () => {

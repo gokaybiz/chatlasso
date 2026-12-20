@@ -4,10 +4,17 @@ import { canonicalUnit, conversionTarget, dimensionlessCurrencyRatio, expression
 export { expressionCurrencies } from "./ports/calculator-contract.js"
 
 const Code = Schema.String.check(Schema.isPattern(/^[A-Z]{3}$/))
+export const PeriodBindingSchema = Schema.Struct({
+  count: Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 100_000 })),
+  unit: Schema.Literals(["day", "week", "month", "year"]),
+  estimated: Schema.Boolean
+})
+export type PeriodBinding = typeof PeriodBindingSchema.Type
 export const CalculationCallSchema = Schema.Struct({
   expression: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(256)),
   currencies: Schema.Array(Code).check(Schema.isMaxLength(6)),
-  final: Schema.Boolean
+  final: Schema.Boolean,
+  period: Schema.optional(PeriodBindingSchema)
 })
 export type CalculationCall = typeof CalculationCallSchema.Type
 export const CalculationPlanSchema = Schema.Struct({
@@ -24,7 +31,7 @@ export const CalculationProposalSchema = Schema.Struct({
   calls: Schema.Array(Schema.Struct({ expression: CalculationCallSchema.fields.expression, final: Schema.Boolean })).check(Schema.isMaxLength(6))
 })
 export const CalculationObservationSchema = Schema.Struct({
-  request: Schema.Struct({ expression: Schema.String.check(Schema.isMaxLength(256)), currencies: Schema.Array(Code).check(Schema.isMaxLength(6)), final: Schema.Boolean }),
+  request: Schema.Struct({ expression: Schema.String.check(Schema.isMaxLength(256)), currencies: Schema.Array(Code).check(Schema.isMaxLength(6)), final: Schema.Boolean, period: Schema.optional(PeriodBindingSchema) }),
   result: Schema.Struct({ value: Schema.String.check(Schema.isMaxLength(128)), rateDate: Schema.optional(Schema.String.check(Schema.isPattern(/^\d{4}-\d{2}-\d{2}$/))), convertedTo: Schema.optional(Schema.String.check(Schema.isMaxLength(64))) })
 })
 const CalculationParentSchema = Schema.Struct({
@@ -65,12 +72,30 @@ export function resolveCalculationPlan(proposal: unknown): CalculationPlan | und
   if (!value.calls.length || new Set(value.calls.map(call => call.expression)).size !== value.calls.length) return
   const calls = []
   for (const call of value.calls) {
-    const unique = expressionCurrencies(call.expression)
+    const token = /(?<![\w.])periods(?![\w.])/g
+    const matches = [...call.expression.matchAll(token)]
+    let expression = call.expression
+    if (call.period) {
+      if (matches.length !== 1) return
+      const start = matches[0]!.index!
+      const left = expression.slice(0, start).trimEnd()
+      const right = expression.slice(start + "periods".length).trimStart()
+      if (!(left.endsWith("*") || right.startsWith("*")) ||
+          (left && !/[(*+\-]$/.test(left)) || (right && !/^[)*+\-/]/.test(right))) return
+      // An additional scalar equal to the period count can apply the duration twice.
+      // Reject ambiguous products rather than guessing which factor to remove.
+      const count = call.period.count
+      if (count > 1 && [...expression.matchAll(numericTokens)].some(match =>
+        Math.abs(numericValue(match[0])) === count &&
+        !/^\s*\p{L}/u.test(expression.slice(match.index! + match[0].length)))) return
+      expression = expression.replace(token, `(${call.period.count})`)
+    } else if (matches.length) return
+    const unique = expressionCurrencies(expression)
     if (new Set(call.currencies).size !== call.currencies.length || unique.length !== call.currencies.length ||
       unique.some(code => !call.currencies.includes(code))) return
-    const target = conversionTarget(call.expression)
-    if (unique.length && (!target || !unique.includes(target)) && !dimensionlessCurrencyRatio(call.expression)) return
-    calls.push({ ...call, currencies: unique })
+    const target = conversionTarget(expression)
+    if (unique.length && (!target || !unique.includes(target)) && !dimensionlessCurrencyRatio(expression)) return
+    calls.push({ ...call, expression, currencies: unique })
   }
   return { ...value, calls }
 }
@@ -117,11 +142,16 @@ export function calculationAnswerMatches(answer: string, result: CalculationResu
 
 export function calculationAnswerCoversFinals(answer: string, observations: CalculationPacket["observations"], rounds?: readonly number[]): boolean {
   const finals = observations.filter(observation => observation.request.final)
-  return finals.length > 0 && validCalculationDependencies(observations, rounds) && finals.every(observation => {
+  if (!finals.length || !validCalculationDependencies(observations, rounds) || !finals.every(observation => {
     const { request, result } = observation
     if (!validRateProvenance(request, result)) return false
     return calculationAnswerMatches(answer, result, resultUnit(result.value))
-  })
+  })) return false
+  const bound = finals.filter(observation => observation.request.period)
+  if (!bound.length) return true
+  const actual = [...answer.matchAll(numericTokens)].map(match => numericValue(match[0]))
+  const expected = finals.map(({ result }) => numericLiteral(result.value))
+  return actual.length === expected.length && actual.every((value, index) => value === expected[index])
 }
 
 /** Each intermediate FX amount must flow into a later-round expression as a numeric token. */

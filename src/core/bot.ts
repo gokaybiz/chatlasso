@@ -8,7 +8,7 @@ import { appendStandaloneTurn } from "./conversation/dialogue.js"
 import { MAX_MESSAGES, parseCalendarWindow, type QuotedNeighborhood } from "./conversation/windows.js"
 import { senderHashOf, redactSenderHashes } from "./evidence/sender-privacy.js"
 import { languageCode, questionLanguage } from "./i18n/language.js"
-import { mentionText, replyText } from "./i18n/catalog.js"
+import { mentionText, replyText, uiLanguage } from "./i18n/catalog.js"
 import { addressedAction, fillSummaryScope } from "./interaction/addressed.js"
 import { addressedText } from "./interaction/bot-name.js"
 import { readPersona } from "./interaction/persona.js"
@@ -338,7 +338,7 @@ export const runBot = Effect.fn("ChatLasso.run")(function*(driver: ChatDriver, p
           const result = yield* revisions.generate(message, calculator.calculate(request).pipe(Effect.catch(() => Effect.succeed(undefined))))
           if (Option.isNone(result) || !current() || (contextParent && !parentConfirmed(contextParent, message))) return
           if (!result.value || !validRateProvenance(request, result.value)) return yield* sendReply(message, unavailable)
-          observations.push({ request: { ...request, final: call.final }, result: result.value })
+          observations.push({ request: { ...request, final: call.final, ...(call.period && { period: call.period }) }, result: result.value })
           observationRounds.push(round)
           const rateDates = new Set(observations.filter(item => item.request.currencies.length).map(item => item.result.rateDate))
           if (rateDates.size > 1 || (rateDates.has(undefined) && observations.some(item => item.request.currencies.length))) return yield* sendReply(message, unavailable)
@@ -357,15 +357,24 @@ export const runBot = Effect.fn("ChatLasso.run")(function*(driver: ChatDriver, p
       if (Option.isNone(answer) || !current() || (contextParent && !parentConfirmed(contextParent, message))) return
       if (!answer.value) return yield* sendReply(message, unavailable)
       const answerText = answer.value.answer
-      const check = { packet, answer: answerText }
+      const periods = packet.observations.flatMap(({ request }) => {
+        if (!request.final || !request.period) return []
+        const { count, unit, estimated } = request.period
+        const duration = new Intl.NumberFormat(uiLanguage(language) ?? "en", {
+          style: "unit", unit, unitDisplay: "long", useGrouping: false
+        }).format(count)
+        return [`⏱ ${estimated ? "≈ " : ""}${duration}`]
+      })
+      const checkedText = [answerText, ...periods].join("\n")
+      const check = { packet, answer: checkedText }
       const verified = yield* revisions.generate(message, provider.verifyCalculation(check, { language, botName }).pipe(
         Effect.mapError(() => new Error("Calculation verification unavailable")),
         Effect.map(value => value && calculationAnswerCoversFinals(answerText, packet.observations, observationRounds)), Effect.catch(() => Effect.succeed(false))))
       if (Option.isNone(verified) || !current() || (contextParent && !parentConfirmed(contextParent, message))) return
       if (!verified.value) return yield* sendReply(message, unavailable)
       const rateDate = packet.observations.find(item => item.request.currencies.length)?.result.rateDate
-      const attribution = rateDate ? `\nECB · ${rateDate}` : ""
-      const text = answerText + attribution
+      const attribution = rateDate ? `ECB · ${rateDate}` : ""
+      const text = [checkedText, attribution].filter(Boolean).join("\n")
       return yield* sendReply(message, text, { kind: "standalone", language, turns: appendStandaloneTurn([], utterance, text) })
     })
     if (action.kind === "calculate") return yield* withTyping(driver, message, current, calculate("direct").pipe(Effect.asVoid))
