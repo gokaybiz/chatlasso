@@ -10,6 +10,7 @@ import { loadProvider } from "./operator/providers.js"
 import { MAX_MESSAGES } from "./core/bot.js"
 import { readPersona } from "./core/interaction/persona.js"
 import { MAX_RATE_LIMIT, type RateLimitOptions } from "./core/runtime/rate-limit.js"
+import { builtAt, commit } from "./operator/build-info.js"
 import { builtinDrivers, builtinProviders } from "./operator/builtins.js"
 
 const help = `ChatLasso — messaging assistant for selected conversations
@@ -108,6 +109,8 @@ export async function main(args = process.argv.slice(2)): Promise<void> {
     const calculatorFlag = env.CHAT_CALCULATOR ?? "1"
     if (calculatorFlag !== "0" && calculatorFlag !== "1") throw new Error("CHAT_CALCULATOR must be 0 or 1.")
     const calculator = calculatorFlag === "1" ? (await import("./adapters/calculator/numbat.js")).makeNumbatCalculator() : undefined
+    console.error(`[chatlasso] Version: ${commit}`)
+    console.error(`[chatlasso] Built: ${builtAt}`)
     const activeRun = activeListeners(listeners, provider, { ...persona, rateLimit, defaultLanguage: env.CHAT_DEFAULT_LANGUAGE, maxMonthMessages, weather, calculator, routingTrace },
       join(stateRoot(stateDir), "memory"))
     const run = activeRun.pipe(Effect.provide((await import("./operator/sqlite-note-store-layer.js")).liveNoteStores))

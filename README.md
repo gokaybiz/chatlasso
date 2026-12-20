@@ -234,7 +234,7 @@ Removing a grant stops future listening but does not erase stored history or not
 
 ## Library and plugins
 
-The package name is `chat-lasso`. Install a pinned Git revision in another ESM project with `npm install <git-url>#<commit>`. npm's `prepare` script builds JavaScript and declarations; source builds need development dependencies. Imports previously using `chat-summarizer` must use the new package name.
+The package name is `chat-lasso`. Install a pinned Git revision in another ESM project with `npm install <git-url>#<commit>`. npm's `prepare` script builds JavaScript and declarations; source builds need development dependencies. Active CLI startup logs the commit and UTC build time embedded during that build; after deploying a Git update, rebuild with `npm run build` (or reinstall) before restarting to refresh this provenance. Imports previously using `chat-summarizer` must use the new package name.
 
 The shared pipeline is:
 

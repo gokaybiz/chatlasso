@@ -1,6 +1,7 @@
 import assert from "node:assert/strict"
-import { spawnSync } from "node:child_process"
-import { mkdtempSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs"
+import { spawn, spawnSync } from "node:child_process"
+import { createHash } from "node:crypto"
+import { cpSync, mkdtempSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { dirname, join, resolve } from "node:path"
 import { fileURLToPath, pathToFileURL } from "node:url"
@@ -63,6 +64,58 @@ registerHooks({ resolve(specifier, context, nextResolve) {
   writeFileSync(marker, "")
   return { dir, marker, node, run, assertSafe, before }
 }
+
+test("build identity is compiled into dist and Git-free builds use unknown", async t => {
+  const info = await import(pathToFileURL(join(root, "dist/operator/build-info.js")))
+  assert.match(info.commit, /^(?:[0-9a-f]{7,40}|unknown)$/iu)
+  assert.match(info.builtAt, /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/u)
+
+  const dir = mkdtempSync(join(tmpdir(), "chat-lasso-no-git-build-"))
+  try {
+    mkdirSync(join(dir, "scripts"))
+    cpSync(join(root, "scripts/write-build-info.mjs"), join(dir, "scripts/write-build-info.mjs"))
+    const result = spawnSync(process.execPath, [join(dir, "scripts/write-build-info.mjs")], { cwd: dir, encoding: "utf8", timeout: 5000 })
+    assert.equal(result.status, 0, result.stderr)
+    const fallback = readFileSync(join(dir, "dist/operator/build-info.js"), "utf8")
+    assert.match(fallback, /commit = "unknown"/u)
+    assert.match(fallback, /builtAt = "\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z"/u)
+  } finally { rmSync(dir, { recursive: true, force: true }) }
+})
+
+test("active built CLI logs embedded build identity exactly once", async t => {
+  const f = fixture(t)
+  const driver = join(f.dir, "driver.mjs"), provider = join(f.dir, "provider.mjs")
+  writeFileSync(driver, `import { Effect } from ${JSON.stringify(import.meta.resolve("effect"))}; export default {
+    withSelection() { return this }, run: () => Effect.never,
+    history: () => Effect.die("unused"), reply: () => Effect.die("unused")
+  }`)
+  writeFileSync(provider, `export default { planIntent: () => ({ kind: "help", text: null, window: null }), summarize: () => { throw Error("unused") } }`)
+  const binding = createHash("sha256").update(driver).digest("hex")
+  const folder = join(f.dir, "state", "operator")
+  mkdirSync(folder, { mode: 0o700 })
+  writeFileSync(join(folder, "listeners.json"), JSON.stringify({ version: 1, listeners: [
+    { driver: "plugin:fixture", binding, chats: [{ kind: "group", id: "fixture-room" }] }
+  ] }), { mode: 0o600 })
+  const child = spawn(process.execPath, [entry], { cwd: f.dir, env: { PATH: process.env.PATH ?? "/usr/bin:/bin",
+    HOME: join(f.dir, "home"), CHAT_SUMMARIZER_STATE_DIR: join(f.dir, "state"),
+    CHAT_DRIVER_PLUGINS: JSON.stringify({ fixture: driver }), CHAT_PROVIDER_MODULE: provider,
+    AI_BOT_NAME: "Fixture", CHAT_WEATHER: "0", CHAT_CALCULATOR: "0" }, stdio: ["ignore", "ignore", "pipe"] })
+  let stderr = ""
+  child.stderr.setEncoding("utf8")
+  child.stderr.on("data", chunk => { stderr += chunk })
+  const exited = new Promise((resolve, reject) => {
+    child.once("error", reject)
+    child.once("close", (code, signal) => resolve({ code, signal }))
+  })
+  const deadline = Date.now() + 10_000
+  while (!stderr.includes("[chatlasso] Built:") && Date.now() < deadline) await new Promise(resolve => setTimeout(resolve, 10))
+  if (!stderr.includes("[chatlasso] Built:")) child.kill("SIGKILL")
+  else child.kill("SIGTERM")
+  await exited
+  const info = await import(pathToFileURL(join(root, "dist/operator/build-info.js")))
+  assert.equal(stderr.split(`[chatlasso] Version: ${info.commit}`).length - 1, 1, stderr)
+  assert.equal(stderr.split(`[chatlasso] Built: ${info.builtAt}`).length - 1, 1)
+})
 
 test("built CLI help and empty no-selection startup stay offline and leave state untouched", t => {
   const f = fixture(t)
