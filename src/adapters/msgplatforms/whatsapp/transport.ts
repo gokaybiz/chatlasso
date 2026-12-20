@@ -19,6 +19,7 @@ export interface Socket {
   onWhatsApp?(phone: string): ReturnType<WASocket["onWhatsApp"]>
   executeUSyncQuery?(query: USyncQuery): ReturnType<WASocket["executeUSyncQuery"]>
   readonly fetchMessageHistory: WASocket["fetchMessageHistory"]
+  sendPresenceUpdate?: WASocket["sendPresenceUpdate"]
   readonly requestPairingCode: WASocket["requestPairingCode"]
   /** Resolves only after Baileys returns the matching outgoing native message. */
   sendMessage(chat: string, content: { text: string; linkPreview: null }, options: { quoted: WAMessage; messageId: string }): Promise<void>

@@ -41,6 +41,7 @@ function scopedDriver(driver: ChatDriver, selection: ChatSelection, driverKey: s
       if (!permitted) return
       issued.set(m, { scope: scope(m), body: m.text }); emit(m)
     }, tracked, addressed),
+    ...(driver.typing ? { typing: (request: ChatMessage) => Effect.suspend(() => admitted(request) ? driver.typing!(request) : Effect.void) } : {}),
     history: (request, q) => !admitted(request) ? deny() : driver.history(request, q).pipe(Effect.flatMap(page =>
       page.messages.every(m => m.chatId === request.chatId && m.threadId === request.threadId && m.isDirect === request.isDirect) ? Effect.succeed(page) : deny())),
     ...(driver.quotedOriginal ? { quotedOriginal: (request: ChatMessage) => Effect.suspend(() => {

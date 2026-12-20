@@ -46,6 +46,7 @@ export interface TelegramClient {
   iterMessages(entity: Peer, params: { limit: number; offsetId: number; offsetDate?: number; fromUser?: Peer; topMsgId?: number }): AsyncIterable<NativeMessage>
   readonly session: { save(): string }
   readonly sendMessage: Send
+  setTyping?(peer: Peer, topMsgId?: number): Promise<void>
   editMessage?(peer: Peer, params: NativeEditParams): Promise<NativeMessage>
   deleteMessages?(peer: Peer, ids: number[], options: { revoke: true }): Promise<readonly unknown[]>
   destroy(): Promise<void>
@@ -64,6 +65,6 @@ export interface HistoryReader {
 export interface Handlers {
   readonly ready: (account: string) => void
   /** Absent in passive mode: don't even register a message callback. */
-  readonly receive?: (update: RawUpdate, send: Send, history?: HistoryReader, nativeEditOps?: NativeEditOps) => void
+  readonly receive?: (update: RawUpdate, send: Send, history?: HistoryReader, nativeEditOps?: NativeEditOps, typing?: (peer: Peer, topMsgId?: number) => Promise<void>) => void
 }
 export type ServeTelegram = (auth: Credentials, profile: TelegramProfile, handlers: Handlers) => Effect.Effect<void, Error>

@@ -1,4 +1,5 @@
 import { createRequire } from "node:module"
+import type { Api as TeleprotoApi } from "teleproto"
 import { Effect } from "effect"
 import { directThreadOf, groupId, longId, messageId, threadOf, userPeerId } from "./messages.js"
 import { humanId, type Credentials } from "./config.js"
@@ -8,6 +9,7 @@ import type { UserAuthParams } from "teleproto/client/methods/auth.js"
 
 interface TeleprotoSdk {
   readonly version: string
+  readonly Api: typeof TeleprotoApi
   TelegramClient: new (session: unknown, apiId: number, apiHash: string, options: object) => TelegramClient
   sessions: { StringSession: new (session: string) => unknown }
   Logger: new (level: "none") => unknown
@@ -20,12 +22,22 @@ function loadClient(auth: Credentials, session: string): TelegramClient {
   let sdk: TeleprotoSdk
   try { sdk = require("teleproto") as TeleprotoSdk }
   catch { throw new DependencyError("Install the optional teleproto@1.236.0 dependency where the Telegram driver can resolve it.") }
-  if (sdk.version !== "1.236.0" || !sdk.TelegramClient || !sdk.sessions?.StringSession || !sdk.Logger)
+  if (sdk.version !== "1.236.0" || !sdk.Api || !sdk.TelegramClient || !sdk.sessions?.StringSession || !sdk.Logger)
     throw new DependencyError("The Telegram driver requires teleproto@1.236.0.")
-  return new sdk.TelegramClient(new sdk.sessions.StringSession(session), auth.apiId, auth.apiHash, {
+  const client = new sdk.TelegramClient(new sdk.sessions.StringSession(session), auth.apiId, auth.apiHash, {
     baseLogger: new sdk.Logger("none"), catchUp: false, channelGapBackfill: 0,
     connectionRetries: 2, requestRetries: 2, reconnectRetries: 0, autoReconnect: false
   })
+  const native = client as TelegramClient & { invoke(request: TeleprotoApi.AnyRequest): Promise<unknown> }
+  client.setTyping = typingSender(sdk.Api, request => native.invoke(request))
+  return client
+}
+
+export function typingSender(api: typeof TeleprotoApi, invoke: (request: TeleprotoApi.AnyRequest) => Promise<unknown>): NonNullable<TelegramClient["setTyping"]> {
+  return async (peer, topMsgId) => {
+    await invoke(new api.messages.SetTyping({ peer: peer as TeleprotoApi.TypeEntityLike,
+      ...(topMsgId === undefined ? {} : { topMsgId }), action: new api.SendMessageTypingAction() }))
+  }
 }
 
 const authenticationError = () => new Error("Telegram user authentication failed or the stored account identity changed.")
@@ -195,7 +207,13 @@ export function makeTeleprotoTransport(createClient: CreateTelegramClient = load
                   session.signal.throwIfAborted(); await verify(); session.signal.throwIfAborted()
                   return sent
                 } catch { throw new Error("Telegram message delivery failed.") }
-              }, history, nativeEditOps)
+              }, history, nativeEditOps, async (peer, topMsgId) => {
+                if (session.signal.aborted || peer !== to || peer !== native.peerId || !client.setTyping ||
+                    (topMsgId !== undefined && (!Number.isSafeInteger(topMsgId) || topMsgId <= 0))) throw new Error("Invalid Telegram typing target.")
+                await verify(); session.signal.throwIfAborted()
+                await client.setTyping(to, topMsgId)
+                session.signal.throwIfAborted(); await verify(); session.signal.throwIfAborted()
+              })
             } catch { stop(new Error("Could not process Telegram update.")) }
           }
           stops.push(client.updates.on(["newMessage", "newChannelMessage"], handle))

@@ -475,3 +475,22 @@ test("an expired weather parent cannot authorize a new API lookup after planning
   } finally { Date.now = actualNow }
   assert.equal(calls, 1); assert.equal(replies.length, 1)
 })
+
+test("admitted weather work refreshes typing only for its current request", { timeout: 5000 }, async () => {
+  const request = row("typing-weather", "@Gokai weather in Stockholm")
+  const targets: ChatMessage[] = []
+  const driver: ChatDriver = { run: emit => Effect.sync(() => emit(request)), history: unused,
+    reply: () => Effect.void, typing: message => Effect.sync(() => { targets.push(message) }) }
+  const provider: SummaryProvider = { summarize: unused, planIntent: () => Effect.succeed(intent),
+    planWeather: () => Effect.promise(async () => {
+      await new Promise(resolve => setTimeout(resolve, 1250))
+      return plan
+    }), answerWeather: () => Effect.succeed({ answer: "Supported forecast." }), verifyWeatherAnswer: () => Effect.succeed(true) }
+  const weather: WeatherService = { search: () => Effect.succeed([place]), forecast: () => Effect.succeed(data) }
+  await Effect.runPromise(runBot(driver, provider, { botName: "Gokai", weather }))
+  assert.ok(targets.length >= 1)
+  assert.ok(targets.every(target => target.chatId === request.chatId && target.id === request.id))
+  const count = targets.length
+  await new Promise(resolve => setTimeout(resolve, 1100))
+  assert.equal(targets.length, count)
+})

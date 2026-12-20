@@ -56,6 +56,8 @@ export interface ChatDriver {
   /** Emit only authorized conversation messages. Drivers may use isNameAddress on the original text
    * to exclude bot interactions before history limits. It does not authenticate a mention or a sender. */
   run(onMessage: (message: ChatMessage) => void, isTrackedReply?: (chatId: string, threadId: string, nativeParentId: string) => boolean, isNameAddress?: (text: string) => boolean): Effect.Effect<void, Error>
+  /** Optional, ephemeral native typing pulse for this exact admitted request. Drivers must not inspect content. */
+  typing?(request: ChatMessage): Effect.Effect<void, Error>
   history(request: ChatMessage, query: HistoryQuery): Effect.Effect<HistoryPage, Error>
   /** Optional exact lookup of an eligible archived human original named by this admitted request. No preview or server-freshness guarantee. */
   quotedOriginal?(request: ChatMessage): Effect.Effect<ChatMessage | undefined, Error>
@@ -108,7 +110,7 @@ export interface SummaryProvider {
   answerWeather?(input: WeatherAnswerPacket, language?: LanguageContext): Effect.Effect<WeatherAnswer, Error>
   verifyWeatherAnswer?(input: WeatherAnswerCheck, language?: LanguageContext): Effect.Effect<boolean, Error>
   /** Strict tool-free calculation planner, writer, and independent answer verifier. */
-  planCalculation?(input: CalculationInput, language?: LanguageContext, audit?: boolean): Effect.Effect<CalculationPlan, Error>
+  planCalculation?(input: CalculationInput, language?: LanguageContext): Effect.Effect<CalculationPlan, Error>
   answerCalculation?(input: CalculationPacket, language?: LanguageContext): Effect.Effect<CalculationAnswer, Error>
   verifyCalculation?(input: { readonly packet: CalculationPacket; readonly answer: string }, language?: LanguageContext): Effect.Effect<boolean, Error>
   /** A fresh request carries only the utterance. A native scope reply may also name the missing summary argument. */

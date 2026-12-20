@@ -3,7 +3,7 @@ import assert from "node:assert/strict"
 import { EventEmitter } from "node:events"
 import { createRequire } from "node:module"
 import { Effect, Exit, Fiber } from "effect"
-import { makeTeleprotoTransport, loginTelegramAccount } from "../src/adapters/msgplatforms/telegram/transport.ts"
+import { makeTeleprotoTransport, loginTelegramAccount, typingSender } from "../src/adapters/msgplatforms/telegram/transport.ts"
 import { privateAuthPrompts } from "../src/adapters/msgplatforms/telegram/auth.ts"
 
 const require = createRequire(import.meta.url)
@@ -16,7 +16,7 @@ function clientFor(getMe = async () => new sdk.Api.User({ id: 987654, bot: false
     baseLogger: new sdk.Logger("none"), catchUp: false, channelGapBackfill: 0,
     connectionRetries: 0, requestRetries: 0, autoReconnect: false
   })
-  const calls = { starts: [], connects: 0, sends: [], destroyed: 0 }
+  const calls = { starts: [], connects: 0, sends: [], typings: [], destroyed: 0 }
   client.start = async params => { calls.starts.push(params) }
   client.connect = async () => { calls.connects++; return true }
   client.isUserAuthorized = async () => true
@@ -25,6 +25,11 @@ function clientFor(getMe = async () => new sdk.Api.User({ id: 987654, bot: false
     calls.sends.push({ peer, params })
     return new sdk.Api.Message({ id: 77, peerId: peer, date: 1, message: params.message, out: true })
   }
+  client.setTyping = typingSender(sdk.Api, async request => {
+    assert.ok(request instanceof sdk.Api.messages.SetTyping)
+    assert.ok(request.action instanceof sdk.Api.SendMessageTypingAction)
+    calls.typings.push({ peer: request.peer, topMsgId: request.topMsgId })
+  })
   client.destroy = async () => { calls.destroyed++ }
   return { client, calls }
 }
@@ -71,7 +76,7 @@ test("verified user receives actual TL events and session-bound native sends; in
   const transport = makeTeleprotoTransport(() => client)
   const fiber = Effect.runFork(transport(auth, profile, {
     ready: account => { ready = account },
-    receive: (raw, send) => { received = { raw, send } }
+    receive: (raw, send, history, nativeEditOps, typing) => { received = { raw, send, typing } }
   }))
   await waitFor(() => ready !== undefined)
   assert.equal(ready, profile.accountId)
@@ -91,6 +96,12 @@ test("verified user receives actual TL events and session-bound native sends; in
   assert.equal(sent.id, 77)
   assert.equal(calls.sends[0].peer, peer)
   assert.deepEqual(calls.sends[0].params, params)
+  await received.typing(peer)
+  assert.deepEqual(calls.typings, [{ peer, topMsgId: undefined }])
+  await received.typing(peer, 81)
+  assert.deepEqual(calls.typings[1], { peer, topMsgId: 81 })
+  await assert.rejects(received.typing(new sdk.Api.PeerChat({ chatId: 999 })), /Invalid Telegram typing target/)
+  assert.equal(calls.typings.length, 2)
   await Effect.runPromise(Fiber.interrupt(fiber))
   await waitFor(() => calls.destroyed === 1)
   await assert.rejects(received.send(peer, params), /session is closed/)

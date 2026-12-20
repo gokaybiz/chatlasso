@@ -725,8 +725,9 @@ test("WhatsApp lookup close aborts an in-flight native query and removes session
 test("WhatsApp direct selection is exact and account-bound before native history or delivery", async t => {
   const { root } = await profile(t, true)
   const { sock, ev } = fakeSocket(me)
-  const received: ChatMessage[] = [], sends: Parameters<Socket["sendMessage"]>[] = []
+  const received: ChatMessage[] = [], sends: Parameters<Socket["sendMessage"]>[] = [], typingTargets: string[] = []
   sock.sendMessage = async (...args) => { sends.push(args) }
+  sock.sendPresenceUpdate = async (state, jid) => { assert.equal(state, "composing"); typingTargets.push(jid ?? "") }
   sock.groupFetchAllParticipating = async () => ({ [room]: { id: room, subject: "Fixture group" } })
   let discoveryHistoryReads = 0
   sock.fetchMessageHistory = async () => { discoveryHistoryReads++; throw new Error("selection must not fetch message bodies") }
@@ -774,7 +775,7 @@ test("WhatsApp direct selection is exact and account-bound before native history
   const fiber = Effect.runFork(selected.run(message => {
     received.push(message)
     if (message.id !== command.key.id) return
-    void Effect.runPromise(selected.history(message, { limit: 1 })).then(page => {
+    void Effect.runPromise(selected.typing!(message)).then(() => Effect.runPromise(selected.history(message, { limit: 1 }))).then(page => {
       assert.deepEqual(page.messages.map(row => row.id), ["old-direct"])
       return Effect.runPromise(selected.reply(message, "native direct reply"))
     }).catch(error => { handlingError = error }).finally(finish)
@@ -786,6 +787,7 @@ test("WhatsApp direct selection is exact and account-bound before native history
   assert.equal(sends.length, 1)
   assert.equal(sends[0]![0], "8888@lid")
   assert.equal(sends[0]![2].quoted.key.id, "direct-command")
+  assert.deepEqual(typingTargets, ["8888@lid"])
 })
 
 test("a changed live WhatsApp account is rejected before selected traffic is retained", { timeout: 5000 }, async t => {

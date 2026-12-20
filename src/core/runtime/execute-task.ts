@@ -24,6 +24,7 @@ import { renderSummary, type SummaryReport } from "../summary/render.js"
 import type { SummaryWindow } from "../summary/scope.js"
 import type { QuotedSubject } from "../interaction/quoted-task.js"
 import { emitRoutingTrace, type RoutingTrace } from "../ports/routing-trace.js"
+import { withTyping } from "./typing.js"
 
 type Task = { kind: "summary"; window: SummaryWindow; root: ChatMessage; language: string } | { kind: "ask"; window: HistoryWindow; question: string; activity?: ActivityIntent; neighborhood?: QuotedNeighborhood; subject?: QuotedSubject } | { kind: "general"; question: string; subject?: QuotedSubject }
 interface Job {
@@ -42,7 +43,7 @@ interface Job {
   /** A just-confirmed native conversational parent, admitted only for this exact general-answer task. */
   ambientParent?: () => OwnedReplyContext | undefined
   /** Fresh addressed general tasks may escalate only typed calculation outcomes. */
-  recoverCalculation?: (reason: "unknown" | "calculate" | "audit") => Effect.Effect<boolean, Error>
+  recoverCalculation?: (reason: "unknown" | "calculate") => Effect.Effect<boolean, Error>
 }
 
 function referenceFor(job: Job): AskOrigin | undefined {
@@ -53,7 +54,7 @@ function referenceFor(job: Job): AskOrigin | undefined {
   return { kind: "grounded", root: job.message, window: job.task.window, question: job.task.question,
     language: prior.language, turns: prior.turns.map(t => ({ ...t, sources: [] })), ...(prior.quoted && { quoted: prior.quoted }) }
 }
-interface ReportReply extends BotReply { readonly generalStatus?: "unknown" | "calculate" | "audit"; readonly standalone?: true; readonly sources?: readonly SourceRef[]; readonly activity?: ActivitySnapshot; readonly language?: string; readonly retryableMissing?: true; readonly inspected?: number; readonly exhausted?: true; readonly effectiveWindow?: HistoryWindow }
+interface ReportReply extends BotReply { readonly generalStatus?: "unknown" | "calculate"; readonly standalone?: true; readonly sources?: readonly SourceRef[]; readonly activity?: ActivitySnapshot; readonly language?: string; readonly retryableMissing?: true; readonly inspected?: number; readonly exhausted?: true; readonly effectiveWindow?: HistoryWindow }
 const MemoryIdentitySchema = Schema.Struct({ namespace: Schema.String, author: Schema.String })
 
 interface TaskContext {
@@ -198,7 +199,7 @@ const report = Effect.fn("ChatLasso.report")(function*(
     if (decoded.status === "refused") return botReply(ui.generalRefused)
     const answer = decoded.answer.trim()
     if (!answer || answer.length > MAX_ANSWER_CHARS) return botReply(ui.generalFailed)
-    return { ...botReply(answer, provider.planFollowUp && provider.verifyFollowUp ? "answer" : null), standalone: true, language: fallback, generalStatus: "audit" }
+    return { ...botReply(answer, provider.planFollowUp && provider.verifyFollowUp ? "answer" : null), standalone: true, language: fallback }
   }
   const identity = { botName: persona.botName }
   const snapshot = followup?.kind === "grounded" ? followup.activity : undefined
@@ -394,7 +395,7 @@ export function makeTaskRunner(context: TaskContext, replies: AskReplies, defaul
         return Effect.succeed(botReply(job.task.kind === "general" ? ui.generalFailed : job.task.kind === "ask" ? ui.askFailed : ui.summaryFailed))
       })
     )
-    return (job.generate ? job.generate(generated) : Effect.map(generated, Option.some)).pipe(
+    const work = (job.generate ? job.generate(generated) : Effect.map(generated, Option.some)).pipe(
       // Do not retry sends blindly: a rejected send may already have reached the chat.
       Effect.flatMap(result => Effect.gen(function*() {
         if (Option.isNone(result)) {
@@ -410,9 +411,7 @@ export function makeTaskRunner(context: TaskContext, replies: AskReplies, defaul
           emitRoutingTrace(context.routingTrace, { stage: "source", outcome: "current-drop", chatId: job.message.chatId, threadId: job.message.threadId, sourceId: job.message.id })
           return
         }
-        if (reply.generalStatus === "audit" && job.recoverCalculation) {
-          if (yield* job.recoverCalculation("audit")) return
-        } else if (reply.generalStatus && job.recoverCalculation) {
+        if (reply.generalStatus && job.recoverCalculation) {
           yield* job.recoverCalculation(reply.generalStatus)
           return
         }
@@ -442,5 +441,6 @@ export function makeTaskRunner(context: TaskContext, replies: AskReplies, defaul
           activity: reply.activity ?? origin?.activity, ...(job.quoted && { quoted: job.quoted }) })
       }))
     )
+    return withTyping(driver, job.message, () => !job.isCurrent || job.isCurrent(), work)
   }
 }

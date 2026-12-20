@@ -509,6 +509,13 @@ export function makeWhatsAppDriver(options: WhatsAppOptions = {}, overrides: Par
   })
   return {
     providesReplyIds: true,
+    typing: request => Effect.suspend(() => {
+      let stored: ReturnType<typeof receipt>
+      try { stored = receipt(request) } catch { return Effect.void }
+      if (!stored.current() || !stored.live.socket.sendPresenceUpdate) return Effect.void
+      return Effect.tryPromise({ try: () => stored.live.socket.sendPresenceUpdate!("composing", request.chatId),
+        catch: () => new Error("WhatsApp typing indicator unavailable") }).pipe(Effect.catch(() => Effect.void))
+    }),
     setup: session("setup", () => {}).pipe(Effect.asVoid),
     listChats: session("list", () => {}).pipe(Effect.map(i => i.chats.filter(c => c.kind === "group").map(({ id, name }) => ({ id, name })))),
     discoverChats: session("list", () => {}),

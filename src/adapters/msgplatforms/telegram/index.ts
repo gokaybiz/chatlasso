@@ -15,7 +15,7 @@ import type { UserAuthParams } from "teleproto/client/methods/auth.js"
 import { TelegramLiveEdits } from "./live-edits.js"
 import type { ChatMessage } from "../../../core/message.js"
 
-interface Receipt { readonly update: RawUpdate; readonly message: ChatMessage; readonly author: string; readonly send: Send; readonly history?: HistoryReader; readonly ops?: NativeEditOps }
+interface Receipt { readonly update: RawUpdate; readonly message: ChatMessage; readonly author: string; readonly send: Send; readonly typing?: (peer: import("./native.js").Peer, topMsgId?: number) => Promise<void>; readonly history?: HistoryReader; readonly ops?: NativeEditOps }
 const closed = () => Effect.fail(new Error("Telegram request has no active listener."))
 type Chats = readonly { readonly id: string; readonly name: string }[]
 const setupPrompt = (signal: AbortSignal) => privateAuthPrompts(signal)
@@ -135,7 +135,7 @@ export function makeTelegramDriver(env: NodeJS.ProcessEnv = process.env, supplie
             if (id !== account || archive) throw new Error("Telegram account changed after selection.")
             archive = new TelegramHistory(telegramProfile(stateDir).accountDir, account, addressed)
           },
-          receive: (update, send, history, nativeEditOps) => {
+          receive: (update, send, history, nativeEditOps, typing) => {
             if (current !== driver || !archive || session.signal.aborted || history?.lifetime.aborted) return
             const author = update.message && peerAuthor(update.message)
             if (!author) return
@@ -147,7 +147,7 @@ export function makeTelegramDriver(env: NodeJS.ProcessEnv = process.env, supplie
               })
               if (!revised) return
               archive.invalidateOriginal(revised, author)
-              receive({ update, message: revised, send, author, history, ops: nativeEditOps })
+              receive({ update, message: revised, send, author, history, ops: nativeEditOps, typing })
               return
             }
             const header = telegramHeader(update, account, grants, archive.pseudonymKey, directChats)
@@ -157,10 +157,16 @@ export function makeTelegramDriver(env: NodeJS.ProcessEnv = process.env, supplie
             const parent = m.replyToId
             if (archive.remember(m, author, !!parent && tracked?.(m.chatId, m.threadId, parent), m.isDirect && addressed !== undefined) === undefined) return
             if (Number.isSafeInteger(update.pts) && update.pts! > 0) edits.remember(m, author, update.pts!)
-            receive({ update, message: m, send, author, history, ops: nativeEditOps })
+            receive({ update, message: m, send, author, history, ops: nativeEditOps, typing })
           }
         }),
         normalize: snapshot,
+        typing: (r, request) => Effect.suspend(() => {
+          const topMsgId = request.threadId.startsWith("topic:") ? Number(request.threadId.slice("topic:".length)) : undefined
+          return r.typing && live(r) && r.update.message?.peerId
+            ? Effect.tryPromise({ try: () => r.typing!(r.update.message!.peerId!, topMsgId), catch: () => new Error("Telegram typing indicator unavailable") }).pipe(Effect.catch(() => Effect.void))
+            : Effect.void
+        }),
         memoryIdentity: r => live(r) ? { namespace: `telegram:user:${account}`, author: `user:${r.author}` } : undefined,
         recordDirectOriginal: (r, m) => Effect.try({ try: () => {
           if (!archive || !live(r) || m.revision || m.chatId !== `user:${r.author}`) throw new Error()

@@ -35,6 +35,8 @@ export interface ChatDriverOptions<Native> extends Pick<ChatDriver, "setup" | "l
   readonly quotedOriginal?: (native: Native, request: ChatMessage) => Effect.Effect<ChatMessage | undefined, Error>
   /** Pure projection of authenticated account/author metadata. A live receipt snapshots it and rechecks it before use. */
   readonly memoryIdentity?: (native: Native, request: ChatMessage) => MemoryIdentity | undefined
+  /** Optional best-effort native indicator using this admitted request receipt only. */
+  readonly typing?: (native: Native, request: ChatMessage) => Effect.Effect<void, Error>
 }
 
 const invalid = () => Effect.fail(new Error("Chat request was not admitted by this driver"))
@@ -42,7 +44,7 @@ const keyOf = (m: ChatMessage) => JSON.stringify([m.chatId, m.threadId, m.id])
 
 /** Platform-specific authentication, raw events, and I/O remain inside the adapter. */
 export function makeChatDriver<Native>(options: ChatDriverOptions<Native>): ChatDriver {
-  const { allowedChats, allowedDirectChats = [], subscribe, normalize, history, delivery, memoryIdentity, recordDirectOriginal, quotedOriginal, ...lifecycle } = options
+  const { allowedChats, allowedDirectChats = [], subscribe, normalize, history, delivery, memoryIdentity, recordDirectOriginal, quotedOriginal, typing, ...lifecycle } = options
   const parse = platformParser(normalize)
   const allowed = new Set(allowedChats)
   const allowedDirect = new Set(allowedDirectChats)
@@ -142,6 +144,10 @@ export function makeChatDriver<Native>(options: ChatDriverOptions<Native>): Chat
           (original.speakerKey == null || (typeof original.speakerKey === "string" && !!original.speakerKey.trim())) && original.revision === undefined
         return valid ? Effect.succeed(Object.freeze({ ...original })) : invalid()
       }))
+    }) } : {}),
+    ...(typing ? { typing: (request: ChatMessage) => Effect.suspend(() => {
+      const handle = handles.get(request)
+      return handle && !request.historical && sameNativeTarget(handle.native, request) ? typing(handle.native, request) : Effect.void
     }) } : {}),
     history: (request, query) => Effect.suspend((): Effect.Effect<HistoryPage, Error> => {
       const handle = handles.get(request)
