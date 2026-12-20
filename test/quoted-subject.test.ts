@@ -216,6 +216,24 @@ for (const withdrawn of [false, true]) test(`program-owned continuation ${withdr
   assert.deepEqual(replies, withdrawn ? ["The answer is four."] : ["The answer is four.", "Because two plus two equals four."])
 })
 
+test("URL-only reactions return a localized content-unavailable notice only under respond permission", { timeout: 5000 }, async () => {
+  const linkSource = { ...source, text: "https://example.invalid/post" }
+  const replies: string[] = []
+  const provider: SummaryProvider = { summarize: unused,
+    planIntent: () => Effect.succeed({ kind: "chat", window: null, text: null }),
+    planQuotedTask: input => Effect.succeed(input.phase === "authorize" ? { kind: "respond" } : { kind: "link" }) }
+  await Effect.runPromise(runBot({ ...driverFor(request("@Gokai what do you think?"), text => replies.push(text), undefined, () => linkSource),
+    quotedOriginal: () => Effect.succeed(linkSource) }, provider, { botName: "Gokai", defaultLanguage: "en" }))
+  assert.deepEqual(replies, ["I can't access the post's content from the link. Please paste its text or describe the image."])
+
+  const guarded: string[] = []
+  await Effect.runPromise(runBot({ ...driverFor(request("@Gokai remember this"), text => guarded.push(text), undefined, () => linkSource),
+    quotedOriginal: () => Effect.succeed(linkSource) }, { ...provider,
+      planQuotedTask: input => Effect.succeed(input.phase === "authorize" ? { kind: "remember" } : { kind: "link" }) },
+    { botName: "Gokai", defaultLanguage: "en" }))
+  assert.equal(guarded[0], "What would you like me to do?")
+})
+
 test("providers without the optional quote hook preserve legacy addressed replies without archive lookup", { timeout: 5000 }, async t => {
   const replies: string[] = []
   const driver = { ...driverFor(request("@Gokai hello"), text => replies.push(text)), quotedOriginal: () => { throw new Error("must not look up quote") } }

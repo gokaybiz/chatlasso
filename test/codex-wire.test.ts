@@ -57,7 +57,7 @@ test("vetted Codex advertises no tools and rejects unsolicited calls before retu
     if (top || inBand) { res.writeHead(400); res.end("fixture refuses advertised tools"); return }
     for (const x of request.input) if (x.type === "function_call_output" || x.type === "custom_tool_call_output") refusals.push(String(x.output))
     const call = Math.ceil(wire.length / 2)
-    const outputs = [answer, { kind: "respond" }, { kind: "general", question: "What was asked?", window: null, text: null }, answer]
+    const outputs = [answer, { kind: "respond" }, { decision: { kind: "general", question: "What was asked?", window: null, text: null } }, answer]
     reply(res, wire.length, outputs[call - 1])
   })
   await new Promise<void>((ok, fail) => { server.once("error", fail); server.listen(0, "127.0.0.1", ok) })

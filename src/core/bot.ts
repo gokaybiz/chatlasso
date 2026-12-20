@@ -206,6 +206,12 @@ export const runBot = Effect.fn("ChatLasso.run")(function*(driver: ChatDriver, p
       return true
     }
     if (permission !== "respond" && permission !== "remember") { yield* sendReply(message, ui.clarify); return true }
+    if (result.kind === "link") {
+      if (permission !== "respond") { yield* sendReply(message, ui.clarify); return true }
+      if (!(yield* stillCurrent()) || !current()) { yield* sendReply(message, ui.quotedUnavailable); return true }
+      yield* sendReply(message, ui.quotedLinkUnavailable)
+      return true
+    }
     if (result.kind === "clarify") { yield* sendReply(message, ui.clarify); return true }
     if (result.kind === "refuse") { yield* sendReply(message, replyText(language).generalRefused); return true }
     if (!(yield* stillCurrent()) || !current()) { yield* sendReply(message, ui.quotedUnavailable); return true }

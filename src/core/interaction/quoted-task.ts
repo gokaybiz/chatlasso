@@ -27,6 +27,7 @@ export const QuotedResolveResultSchema = Schema.Union([
   Schema.Struct({ kind: Schema.Literal("general"), question: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(MAX_UTTERANCE_CHARS)) }),
   Schema.Struct({ kind: Schema.Literal("ask"), question: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(MAX_UTTERANCE_CHARS)), window: Schema.NullOr(Schema.String.check(Schema.isMaxLength(MAX_UTTERANCE_CHARS))) }),
   Schema.Struct({ kind: Schema.Literal("remember"), text: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(MAX_NOTE_CHARS)) }),
+  Schema.Struct({ kind: Schema.Literal("link") }),
   Schema.Struct({ kind: Schema.Literals(["clarify", "refuse"]) })
 ])
 export type QuotedAuthorizeInput = typeof QuotedAuthorizeInputSchema.Type

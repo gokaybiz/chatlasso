@@ -34,7 +34,7 @@ test("stock OpenAI quote phases and typed answer decode successfully through the
   type QuoteWire = { input: string; tools: readonly unknown[]; tool_choice: string; store: boolean;
     text: { format: { strict: boolean; schema: { type: string; required: readonly string[] } } } }
   const requests: QuoteWire[] = []
-  const outputs = [{ kind: "respond" }, { kind: "general", question: "Answer the quoted question.", window: null, text: null }, { status: "answered", answer: "4" }]
+  const outputs = [{ kind: "respond" }, { decision: { kind: "general", question: "Answer the quoted question.", window: null, text: null } }, { status: "answered", answer: "4" }]
   const provider = makeOpenAIProvider({ apiKey: "synthetic", model: "fixture", fetch: async (url, init) => {
     assert.equal(String(url), "https://api.openai.com/v1/responses")
     const request = JSON.parse(String(init?.body)) as QuoteWire
@@ -54,7 +54,7 @@ test("stock OpenAI quote phases and typed answer decode successfully through the
     assert.equal(request.text.format.strict, true); assert.equal(request.text.format.schema.type, "object")
     assertStrictSchema(request.text.format.schema)
   }
-  assert.deepEqual([...requests[1]!.text.format.schema.required].sort(), ["kind", "question", "text", "window"])
+  assert.deepEqual(requests[1]!.text.format.schema.required, ["decision"])
 })
 
 test("OpenAI omits reasoning by default and sends every supported explicit effort exactly", async () => {
