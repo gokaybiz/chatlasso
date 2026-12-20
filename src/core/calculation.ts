@@ -1,6 +1,6 @@
 import { Option, Schema } from "effect"
 import type { CalculationRequest, CalculationResult } from "./ports/calculator.js"
-import { canonicalUnit, conversionTarget, expressionCurrencies, resultUnit, validRequestedResultUnit } from "./ports/calculator-contract.js"
+import { canonicalUnit, conversionTarget, dimensionlessCurrencyRatio, expressionCurrencies, finiteScalar, resultUnit, validRequestedResultUnit } from "./ports/calculator-contract.js"
 export { expressionCurrencies } from "./ports/calculator-contract.js"
 
 const Code = Schema.String.check(Schema.isPattern(/^[A-Z]{3}$/))
@@ -29,6 +29,7 @@ export const CalculationInputSchema = Schema.Struct({
   utterance: Schema.String.check(Schema.isMaxLength(2000)),
   parent: Schema.optional(Schema.Struct({ question: Schema.String.check(Schema.isMaxLength(600)), response: Schema.String.check(Schema.isMaxLength(600)) })),
   observations: Schema.Array(CalculationObservationSchema).check(Schema.isMaxLength(6)),
+  correction: Schema.optional(Schema.Literals(["invalidPlan", "unusedResult", "repeatedCall"])),
   round: Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 2 }))
 })
 export type CalculationInput = typeof CalculationInputSchema.Type
@@ -56,7 +57,7 @@ export function resolveCalculationPlan(proposal: unknown): CalculationPlan | und
     if (new Set(call.currencies).size !== call.currencies.length || unique.length !== call.currencies.length ||
       unique.some(code => !call.currencies.includes(code))) return
     const target = conversionTarget(call.expression)
-    if (unique.length && (!target || !unique.includes(target))) return
+    if (unique.length && (!target || !unique.includes(target)) && !dimensionlessCurrencyRatio(call.expression)) return
     calls.push({ ...call, currencies: unique })
   }
   return { ...value, calls }
@@ -64,11 +65,19 @@ export function resolveCalculationPlan(proposal: unknown): CalculationPlan | und
 
 export function validRateProvenance(request: CalculationRequest, result: CalculationResult): boolean {
   if (!result.value.trim() || !calculationAnswerMatches(result.value, result)) return false
+  if (dimensionlessCurrencyRatio(request.expression)) {
+    return request.currencies.length === 1 && request.currencies[0] === expressionCurrencies(request.expression)[0] &&
+      finiteScalar(result.value) && result.convertedTo === undefined && Boolean(result.rateDate && validRateDate(result.rateDate))
+  }
   if (!validRequestedResultUnit(request, result)) return false
   if (!request.currencies.length) return result.rateDate === undefined
   if (!result.rateDate || !/^\d{4}-\d{2}-\d{2}$/.test(result.rateDate)) return false
-  const day = Date.parse(result.rateDate + "T00:00:00Z")
-  return Number.isFinite(day) && new Date(day).toISOString().slice(0, 10) === result.rateDate
+  return validRateDate(result.rateDate)
+}
+
+const validRateDate = (date: string) => {
+  const day = Date.parse(date + "T00:00:00Z")
+  return Number.isFinite(day) && new Date(day).toISOString().slice(0, 10) === date
 }
 
 export function calculationAnswerMatches(answer: string, result: CalculationResult, target?: string): boolean {
@@ -94,14 +103,41 @@ export function calculationAnswerMatches(answer: string, result: CalculationResu
   })
 }
 
-export function calculationAnswerCoversFinals(answer: string, observations: CalculationPacket["observations"]): boolean {
+export function calculationAnswerCoversFinals(answer: string, observations: CalculationPacket["observations"], rounds?: readonly number[]): boolean {
   const finals = observations.filter(observation => observation.request.final)
-  return finals.length > 0 && finals.every(observation => {
+  return finals.length > 0 && validCalculationDependencies(observations, rounds) && finals.every(observation => {
     const { request, result } = observation
     if (!validRateProvenance(request, result)) return false
     return calculationAnswerMatches(answer, result, resultUnit(result.value))
   })
 }
+
+/** Each intermediate FX amount must flow into a later-round expression as a numeric token. */
+export function validCalculationDependencies(observations: CalculationPacket["observations"], rounds?: readonly number[],
+  proposal?: { readonly expressions: readonly string[]; readonly round: number }): boolean {
+  if (rounds && rounds.length !== observations.length) return false
+  return observations.every((observation, index) => {
+    if (observation.request.final || !observation.request.currencies.length) return true
+    const output = numericLiteral(observation.result.value)
+    if (output === undefined) return false
+    if (proposal && rounds && proposal.round > rounds[index]! &&
+      proposal.expressions.some(expression => expressionNumbers(expression).includes(output))) return true
+    return observations.some((candidate, candidateIndex) => candidateIndex > index &&
+      (!rounds || rounds[candidateIndex]! > rounds[index]!) && expressionNumbers(candidate.request.expression).includes(output))
+  })
+}
+
+export function calculationPlanUsesDependencies(observations: CalculationPacket["observations"], rounds: readonly number[], expressions: readonly string[], round: number): boolean {
+  return validCalculationDependencies(observations, rounds, { expressions, round })
+}
+
+const numericTokens = /(?<![\w.])-?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?(?![\w.])/gi
+const numericValue = (token: string) => Number(token.replaceAll(",", ""))
+const numericLiteral = (value: string) => {
+  const token = value.trim().match(/^-?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?/i)?.[0]
+  return token === undefined ? undefined : numericValue(token)
+}
+const expressionNumbers = (expression: string) => [...expression.matchAll(numericTokens)].map(match => numericValue(match[0]))
 
 export type CalculationPlanRequest = CalculationInput
 export type CalculationOperationRequest = CalculationRequest

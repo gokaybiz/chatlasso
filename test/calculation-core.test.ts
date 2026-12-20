@@ -4,9 +4,11 @@ import { Effect } from "effect"
 import { runBot, type ChatDriver, type ChatMessage, type SummaryProvider } from "../src/core/bot.js"
 import type { CalculatorService } from "../src/core/ports/calculator.js"
 import { makeNumbatCalculator } from "../src/adapters/calculator/numbat.js"
-import { calculationAnswerMatches, calculationAnswerCoversFinals, expressionCurrencies, resolveCalculationPlan, validRateProvenance } from "../src/core/calculation.js"
+import { calculationAnswerMatches, calculationAnswerCoversFinals, calculationPlanUsesDependencies, expressionCurrencies, resolveCalculationPlan, validCalculationDependencies, validRateProvenance } from "../src/core/calculation.js"
 import { makeModelProvider, type ModelRequest } from "../src/core/model.js"
 import { resolveIntent } from "../src/core/interaction/intent.js"
+
+import { finiteScalar } from "../src/core/ports/calculator-contract.js"
 
 const now = Date.UTC(2025, 0, 1)
 const user: ChatMessage = { chatId:"room", threadId:"thread", speaker:"Peer", historical:false, isDirect:false, fromSelf:false,
@@ -43,7 +45,7 @@ test("direct clarification is reconsidered once before tool work", async () => {
   }
 })
 
-test("calculation model guidance covers periodic whole-unit allocations and discloses inferred duration", async () => {
+test("calculation instructions stay generic across requests and verified conversions", async () => {
   const requests: ModelRequest<"planCalculation" | "answerCalculation" | "verifyCalculation">[] = []
   const provider = makeModelProvider(() => Effect.die("unused"), { generateCalculationText: request => Effect.sync(() => {
     requests.push(request)
@@ -56,12 +58,41 @@ test("calculation model guidance covers periodic whole-unit allocations and disc
   await Effect.runPromise(provider.answerCalculation!(packet))
   await Effect.runPromise(provider.verifyCalculation!({ packet, answer:"Use the stated 30-day planning assumption." }))
   const plan = requests[0]!.instructions
-  assert.match(plan, /Keep units consistent throughout each calculation.*conversions and averages/s)
-  assert.match(plan, /floor or ceil only when the requested whole-unit result requires it/)
-  assert.match(plan, /unspecified.*choose and disclose a reasonable duration.*explicit or exact periods/s)
-  assert.doesNotMatch(plan, /30-day|2\.4 M CAD|8000 USD|10937 CAD/)
-  assert.match(requests[1]!.instructions, /state any inferred planning duration explicitly/)
-  assert.match(requests[2]!.instructions, /require an answer to disclose an inferred planning duration/)
+  assert.doesNotMatch(requests.map(r => r.instructions).join(" "), /budget|installment|monthly|savings|floor\(|ceil\(|30-day/i)
+  assert.match(plan, /unit ratios/)
+  assert.match(requests[1]!.instructions, /Disclose assumptions/)
+  assert.match(requests[2]!.instructions, /incompatible dimensions/)
+  await Effect.runPromise(provider.planCalculation!({ utterance:"Compare two amounts.", round:1, observations:[
+    { request:{ expression:"20 USD -> CAD", currencies:["USD","CAD"], final:false }, result:{ value:"31.75 CAD", rateDate:"2025-01-01" } }
+  ] }))
+  assert.doesNotMatch(requests[3]!.instructions, /31\.75|budget|installment|monthly|savings|floor\(|ceil\(/i)
+  assert.match(JSON.stringify(requests[3]!.schema), /rounding/)
+  assert.match(requests[3]!.input, /31\.75 CAD/)
+  await Effect.runPromise(provider.planCalculation!({ utterance:"Hello", observations:[], round:0 }, undefined, true))
+  const audit = requests[4]!
+  assert.deepEqual(audit.schema, requests[0]!.schema)
+  assert.match(audit.instructions, /nonQuantitative/)
+  assert.ok(audit.instructions.length < plan.length / 2)
+})
+
+test("dependent products apply typed rounding after scaling and keep unit ratios symbolic", async () => {
+  const calls = [
+    { rounding:"floor", numerator:[600], denominator:[2], unitRatios:[{ numerator:"day", denominator:"month" }], final:true },
+    { rounding:"ceil", numerator:[600], denominator:[7], unitRatios:[], final:true }
+  ]
+  const model = makeModelProvider(never, { generateCalculationText: () =>
+    Effect.succeed(JSON.stringify({ kind:"calculate", calls, more:false })) })
+  const plan = await Effect.runPromise(model.planCalculation!({
+    utterance:"Compare rates.", round:1, observations:[
+      { request:{ expression:"6 * 100", currencies:[], final:false }, result:{ value:"600" } }
+    ]
+  }))
+  const calculator = makeNumbatCalculator({ fetch:async () => { throw new Error("unexpected lookup") } })
+  const results = []
+  for (const { expression, currencies } of plan.calls) {
+    results.push((await Effect.runPromise(calculator.calculate({ expression, currencies }))).value)
+  }
+  assert.deepEqual(results, ["9", "86"])
 })
 
 test("calculate intent is strict and does not infer a quantitative operation from arbitrary text", () => {
@@ -72,6 +103,9 @@ test("calculate intent is strict and does not infer a quantitative operation fro
   assert.deepEqual(resolveCalculationPlan({ kind:"calculate", calls:[{ expression:"(15 GBP + 18 EUR) -> CAD", currencies:["GBP","EUR","CAD"], final:true }], more:false }),
     { kind:"calculate", calls:[{ expression:"(15 GBP + 18 EUR) -> CAD", currencies:["GBP","EUR","CAD"], final:true }], more:false })
   assert.deepEqual(resolveCalculationPlan({ kind:"calculate", calls:[{ expression:"42000 SEK -> EUR", currencies:["EUR","SEK"], final:true }], more:false })?.kind, "calculate")
+  assert.deepEqual(resolveCalculationPlan({ kind:"calculate", calls:[{ expression:"90 CAD / 30 CAD", currencies:["CAD"], final:true }], more:false })?.kind, "calculate")
+  assert.equal(resolveCalculationPlan({ kind:"calculate", calls:[{ expression:"90 CAD / 30 USD", currencies:["CAD","USD"], final:true }], more:false }), undefined)
+  assert.equal(resolveCalculationPlan({ kind:"calculate", calls:[{ expression:"90 CAD", currencies:["CAD"], final:true }], more:false }), undefined)
   assert.equal(resolveCalculationPlan({ kind:"calculate", calls:[{ expression:"80 * 15 / 100", currencies:["USD","EUR"], final:true }], more:false }), undefined)
   assert.deepEqual(resolveCalculationPlan({ kind:"finish", calls:[], more:false }), { kind:"finish", calls:[], more:false })
   assert.equal(resolveCalculationPlan({ kind:"calculate", calls:[{ expression:"2+2", currencies:[], final:true }, { expression:"2+2", currencies:[], final:true }], more:false }), undefined)
@@ -480,6 +514,54 @@ test("unavailable calculation and rejected writer never fall back to unverified 
   assert.doesNotMatch(replies[0]!, /12/)
 })
 
+test("intermediate FX outputs require exact numeric use in a later round", () => {
+  const observations = [
+    { request:{ expression:"20 USD -> CAD", currencies:["USD", "CAD"], final:false }, result:{ value:"30 CAD", rateDate:"2025-01-01" } },
+    { request:{ expression:"90 / 30", currencies:[], final:true }, result:{ value:"3", convertedTo:"" } }
+  ]
+  assert.equal(validCalculationDependencies(observations, [0, 1]), true)
+  assert.equal(calculationPlanUsesDependencies(observations, [0, 1], ["3 * 2"], 2), true)
+  assert.equal(validCalculationDependencies([observations[0]!, { ...observations[1]!, request:{ ...observations[1]!.request, expression:"90 / 20" } }], [0, 1]), false)
+  assert.equal(validCalculationDependencies([observations[0]!, { ...observations[1]!, request:{ ...observations[1]!.request, expression:"90 / 300" } }], [0, 1]), false)
+  assert.equal(validCalculationDependencies([observations[0]!, observations[1]!], [0, 0]), false)
+  assert.equal(calculationPlanUsesDependencies([observations[0]!], [0], ["ceil(90 / 30)"], 1), true)
+  assert.equal(calculationPlanUsesDependencies([observations[0]!], [0], ["ceil(90 / 300)"], 1), false)
+  assert.equal(validCalculationDependencies([{ ...observations[0]!, request:{ ...observations[0]!.request, final:true } }], [0]), true)
+  assert.equal(validCalculationDependencies([
+    observations[0]!,
+    { request:{ expression:"10 EUR -> CAD", currencies:["EUR", "CAD"], final:false }, result:{ value:"15 CAD", rateDate:"2025-01-01" } },
+    { request:{ expression:"90 / 30 + 15", currencies:[], final:true }, result:{ value:"4.5" } }
+  ], [0, 0, 1]), true)
+  assert.equal(validCalculationDependencies([
+    observations[0]!,
+    { request:{ expression:"10 EUR -> CAD", currencies:["EUR", "CAD"], final:false }, result:{ value:"15 CAD", rateDate:"2025-01-01" } },
+    { request:{ expression:"90 / 30", currencies:[], final:true }, result:{ value:"3" } }
+  ], [0, 0, 1]), false)
+  assert.equal(validCalculationDependencies([
+    observations[0]!,
+    { request:{ expression:"10 EUR -> CAD", currencies:["EUR", "CAD"], final:false }, result:{ value:"15 CAD", rateDate:"2025-01-01" } },
+    { request:{ expression:"90 / 30 + 15", currencies:[], final:true }, result:{ value:"18" } },
+    { request:{ expression:"ceil(90 / 15)", currencies:[], final:true }, result:{ value:"6" } }
+  ], [0, 0, 1, 1]), true)
+})
+
+test("orphaned intermediate FX cannot reach a final answer", async () => {
+  replies = []
+  let calls = 0
+  let answers = 0
+  const model: SummaryProvider = { ...provider,
+    planCalculation: input => Effect.succeed(input.round === 0
+      ? { kind:"calculate", calls:[{ expression:"20 USD -> CAD", currencies:["USD", "CAD"], final:false }], more:true }
+      : { kind:"calculate", calls:[{ expression:"90 / 20", currencies:[], final:true }], more:false }),
+    answerCalculation: () => { answers++; return Effect.succeed({ answer:"4.5" }) }
+  }
+  await Effect.runPromise(runBot(driver, model, { botName:"Gokai", calculator:{ calculate: () => { calls++; return Effect.succeed({ value:calls === 1 ? "30 CAD" : "4.5", rateDate:"2025-01-01" }) } } }))
+  assert.equal(calls, 1)
+  assert.equal(answers, 0)
+  assert.equal(replies.length, 1)
+  assert.doesNotMatch(replies[0]!, /4\.5/)
+})
+
 test("unverified or numerically inconsistent prose cannot pass local result checking", () => {
   assert.equal(calculationAnswerMatches("The answer is 12.", { value:"12" }), true)
   assert.equal(calculationAnswerMatches("Yaklaşık 2.519,52 EUR", { value: "2519.52 EUR" }), true)
@@ -503,6 +585,14 @@ test("unverified or numerically inconsistent prose cannot pass local result chec
     { value:"1.1 USD", rateDate:"2025-01-01" }), true)
   assert.equal(validRateProvenance({ expression:"1 EUR -> USD", currencies:["EUR", "USD"] },
     { value:"1.1 USD" }), false)
+  assert.equal(finiteScalar("1e999"), false)
+  assert.equal(finiteScalar("1e-3"), true)
+  const ratio = { expression:"90 CAD / 30 CAD", currencies:["CAD"] }
+  assert.equal(validRateProvenance(ratio, { value:"3", rateDate:"2025-01-01" }), true)
+  assert.equal(validRateProvenance(ratio, { value:"3 CAD", rateDate:"2025-01-01" }), false)
+  assert.equal(validRateProvenance(ratio, { value:"3", rateDate:"2025-01-01", convertedTo:"CAD" }), false)
+  assert.equal(validRateProvenance(ratio, { value:"3", rateDate:"2025-02-30" }), false)
+  assert.equal(validRateProvenance(ratio, { value:"3" }), false)
   assert.deepEqual(expressionCurrencies("5 MIN -> min"), [])
   assert.deepEqual(expressionCurrencies("5 EUR -> USD"), ["EUR", "USD"])
 })

@@ -16,6 +16,8 @@ const run = (calculator: ReturnType<typeof makeNumbatCalculator>, expression: st
 test("bundled Numbat calculates math and unit conversions in an isolated worker", async () => {
   const calculator = makeNumbatCalculator({ fetch: fixtureFetch as typeof fetch, now: () => now })
   assert.equal((await run(calculator, "2 + 2")).value, "4")
+  // The average month is longer than 30 days. A fixed divisor would yield 10.
+  assert.equal((await run(calculator, "floor(600 / (2 * (month / day)))")).value, "9")
   assert.equal((await run(calculator, "50 m / (5 km/h) -> s")).value, "36 s")
   assert.equal((await run(calculator, "2 min -> s")).value, "120 s")
   assert.equal((await run(calculator, "sqr(3) + hypot2(3,4)")).value, "14")
@@ -38,6 +40,11 @@ test("bundled Numbat calculates math and unit conversions in an isolated worker"
   assert.equal((await run(calculator, "(15 GBP + 18 EUR) -> CAD", ["GBP", "EUR", "CAD"])).value, "55.125 CAD")
   assert.equal((await run(calculator, "(15 GBP + 18 EUR) -> JPY", ["GBP", "EUR", "JPY"])).value, "5880 JPY")
   assert.equal((await run(calculator, "(10 EUR + 20 CAD) -> CAD", ["EUR", "CAD"])).value, "35 CAD")
+  assert.deepEqual(await run(calculator, "90 CAD / 30 CAD", ["CAD"]), { value: "3", rateDate: "2026-01-02" })
+  assert.deepEqual(await run(calculator, "floor(90 CAD / (30 CAD * 2))", ["CAD"]), { value: "1", rateDate: "2026-01-02" })
+  await assert.rejects(run(calculator, "90 CAD / 30 USD", ["CAD", "USD"]))
+  await assert.rejects(run(calculator, "90 CAD", ["CAD"]))
+  await assert.rejects(run(calculator, "90 CAD / 30 CAD * CAD", ["CAD"]))
   for (const expression of ["1 euro -> euro", "1 € -> €", "1 eur -> eur", "1 kiloeuro -> kiloeuro", "1 k€ -> k€"]) {
     assert.throws(() => validate(expression, []))
     await assert.rejects(run(calculator, expression))
@@ -87,6 +94,9 @@ test("invalid requests, unavailable rates, and oversized inputs fail closed", as
   await assert.rejects(run(noFetch, "1+1", ["EUR", "SEK"]))
   await assert.rejects(run(noFetch, "2 + 2", ["EUR", "SEK"]))
   await assert.rejects(run(noFetch, "random() EUR -> SEK", ["EUR", "SEK"]))
+  await assert.rejects(run(noFetch, "90 CAD / 30 CAD", []))
+  await assert.rejects(run(noFetch, "90 CAD / 30 CAD", ["CAD", "USD"]))
+  await assert.rejects(run(noFetch, "90 CAD", ["CAD"]))
   assert.equal(requests, 0)
   assert.equal((await run(noFetch, "1_000_001")).value, "1000001")
   await assert.rejects(run(calculator, "2".repeat(257)))

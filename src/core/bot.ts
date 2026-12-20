@@ -22,7 +22,7 @@ import { isEligibleQuotedOriginal, QuotedAuthorizeResultSchema, QuotedResolveRes
 import type { SummaryDecision } from "./summary/scope.js"
 import { makeWeatherHandler } from "./weather/handler.js"
 import { emitRoutingTrace } from "./ports/routing-trace.js"
-import { CalculationInputSchema, CalculationPacketSchema, resolveCalculationPlan, calculationAnswerCoversFinals, validRateProvenance, type CalculationPacket } from "./calculation.js"
+import { type CalculationInput, CalculationInputSchema, CalculationPacketSchema, resolveCalculationPlan, calculationAnswerCoversFinals, calculationPlanUsesDependencies, validRateProvenance, type CalculationPacket } from "./calculation.js"
 
 export type { TopicInput, TopicReport } from "./evidence/activity-topics.js"
 export { SummarySchema, type Summary } from "./summary/content.js"
@@ -266,16 +266,25 @@ export const runBot = Effect.fn("ChatLasso.run")(function*(driver: ChatDriver, p
       const calculator = options.calculator
       if (!calculator || !provider.planCalculation || !provider.answerCalculation || !provider.verifyCalculation) return yield* sendReply(message, unavailable)
       const observations: CalculationPacket["observations"][number][] = []
+      const observationRounds: number[] = []
       const expressions = new Set<string>()
       let finished = false
+      let correction: CalculationInput["correction"]
       for (let round = 0; round < 3 && !finished; round++) {
-        const input = { utterance, ...(intentParent && { parent: intentParent }), observations: [...observations], round }
+        const input = { utterance, ...(intentParent && { parent: intentParent }), observations: [...observations], round, ...(correction && { correction }) }
+        correction = undefined
         if (JSON.stringify(input).length > maxChars || Option.isNone(Schema.decodeUnknownOption(CalculationInputSchema, { onExcessProperty: "error" })(input))) return yield* sendReply(message, unavailable)
-        const planned = yield* revisions.generate(message, provider.planCalculation(input, { language, botName }).pipe(
-          Effect.map(resolveCalculationPlan), Effect.catch(() => Effect.succeed(undefined))))
+        const planned = yield* revisions.generate(message, provider.planCalculation(input, { language, botName }, reason === "audit" && round === 0).pipe(
+          Effect.map(resolveCalculationPlan), Effect.catch(() => Effect.succeed(null))))
         if (Option.isNone(planned) || !current() || (contextParent && !parentConfirmed(contextParent, message))) return
         const plan = planned.value
-        if (!plan) return yield* sendReply(message, unavailable)
+        if (!plan) {
+          if (plan === undefined && observations.length && round < 2) {
+            correction = "invalidPlan"
+            continue
+          }
+          return yield* sendReply(message, unavailable)
+        }
         if (plan.kind === "nonQuantitative") {
           if (reason === "audit" && round === 0 && observations.length === 0) return false
           return yield* sendReply(message, unavailable)
@@ -290,14 +299,21 @@ export const runBot = Effect.fn("ChatLasso.run")(function*(driver: ChatDriver, p
           break
         }
         if (observations.length + plan.calls.length > 6) return yield* sendReply(message, unavailable)
+        if (plan.calls.some(call => expressions.has(call.expression))) correction = "repeatedCall"
+        else if (!plan.more && !calculationPlanUsesDependencies(observations, observationRounds,
+          plan.calls.map(call => call.expression), round)) correction = "unusedResult"
+        if (correction) {
+          if (round < 2) continue
+          return yield* sendReply(message, unavailable)
+        }
         for (const call of plan.calls) {
-          if (expressions.has(call.expression)) return yield* sendReply(message, unavailable)
           expressions.add(call.expression)
           const request = { expression: call.expression, currencies: call.currencies }
           const result = yield* revisions.generate(message, calculator.calculate(request).pipe(Effect.catch(() => Effect.succeed(undefined))))
           if (Option.isNone(result) || !current() || (contextParent && !parentConfirmed(contextParent, message))) return
           if (!result.value || !validRateProvenance(request, result.value)) return yield* sendReply(message, unavailable)
           observations.push({ request: { ...request, final: call.final }, result: result.value })
+          observationRounds.push(round)
           const rateDates = new Set(observations.filter(item => item.request.currencies.length).map(item => item.result.rateDate))
           if (rateDates.size > 1 || (rateDates.has(undefined) && observations.some(item => item.request.currencies.length))) return yield* sendReply(message, unavailable)
         }
@@ -318,7 +334,7 @@ export const runBot = Effect.fn("ChatLasso.run")(function*(driver: ChatDriver, p
       const check = { packet, answer: answerText }
       const verified = yield* revisions.generate(message, provider.verifyCalculation(check, { language, botName }).pipe(
         Effect.mapError(() => new Error("Calculation verification unavailable")),
-        Effect.map(value => value && calculationAnswerCoversFinals(answerText, packet.observations)), Effect.catch(() => Effect.succeed(false))))
+        Effect.map(value => value && calculationAnswerCoversFinals(answerText, packet.observations, observationRounds)), Effect.catch(() => Effect.succeed(false))))
       if (Option.isNone(verified) || !current() || (contextParent && !parentConfirmed(contextParent, message))) return
       if (!verified.value) return yield* sendReply(message, unavailable)
       const rateDate = packet.observations.find(item => item.request.currencies.length)?.result.rateDate

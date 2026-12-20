@@ -108,7 +108,7 @@ export interface SummaryProvider {
   answerWeather?(input: WeatherAnswerPacket, language?: LanguageContext): Effect.Effect<WeatherAnswer, Error>
   verifyWeatherAnswer?(input: WeatherAnswerCheck, language?: LanguageContext): Effect.Effect<boolean, Error>
   /** Strict tool-free calculation planner, writer, and independent answer verifier. */
-  planCalculation?(input: CalculationInput, language?: LanguageContext): Effect.Effect<CalculationPlan, Error>
+  planCalculation?(input: CalculationInput, language?: LanguageContext, audit?: boolean): Effect.Effect<CalculationPlan, Error>
   answerCalculation?(input: CalculationPacket, language?: LanguageContext): Effect.Effect<CalculationAnswer, Error>
   verifyCalculation?(input: { readonly packet: CalculationPacket; readonly answer: string }, language?: LanguageContext): Effect.Effect<boolean, Error>
   /** A fresh request carries only the utterance. A native scope reply may also name the missing summary argument. */

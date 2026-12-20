@@ -21,7 +21,7 @@ test("default quoted-task phases use distinct strict planIntent schemas without 
   assert.deepEqual(permission, { kind: "respond" })
   assert.deepEqual(rewritePermission, { kind: "respond" })
   assert.match(requests[0]!.instructions, /quote-dependent casual social reaction authorizes respond/)
-  assert.match(requests[0]!.instructions, /Agreement, disagreement or plausibility questions directed at a named participant.*authorize respond even when quote text is withheld/)
+  assert.match(requests[0]!.instructions, /requests your stance but identifies only a speaker.*native quote.*authorize respond/)
   assert.match(requests[2]!.instructions, /translates, simplifies, rewrites, or otherwise transforms the indicated quote/)
   assert.deepEqual(resolution, { kind: "general", question: "What was asked?" })
   const linkProvider = makeModelProvider(() => Effect.die("unused"), { generateQuotedTaskText: request => Effect.succeed(

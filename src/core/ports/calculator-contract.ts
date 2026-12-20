@@ -7,6 +7,16 @@ export const expressionCurrencies = (expression: string) =>
   [...new Set((expression.match(/\b[A-Z]{3}\b/g) ?? []).filter(code => CURRENCY_CODES.has(code)))]
 
 export const conversionTarget = (expression: string) => expression.trim().match(/->\s*(.+)$/u)?.[1]?.trim()
+
+/** Candidate syntax for a same-currency ratio; the calculator still validates full expression semantics. */
+export const dimensionlessCurrencyRatio = (expression: string): boolean => {
+  if (conversionTarget(expression) || !expression.includes("/")) return false
+  const matches = expression.match(/\b[A-Z]{3}\b/g) ?? []
+  const unique = expressionCurrencies(expression)
+  return unique.length === 1 && matches.length >= 2 && matches.every(code => code === unique[0])
+}
+export const finiteScalar = (value: string): boolean => /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?$/i.test(value) && Number.isFinite(Number(value))
+
 export const resultUnit = (value: string) => value.trim().match(/\s([^\s]+)$/u)?.[1]
 export const canonicalUnit = (unit: string) => unit.replaceAll("²", "^2").replaceAll("³", "^3").replaceAll("⁻¹", "^-1").replaceAll("·", "*").replaceAll(/\s+/gu, "")
 

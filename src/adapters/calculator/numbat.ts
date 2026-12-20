@@ -2,7 +2,7 @@ import { Effect } from "effect"
 import { Worker } from "node:worker_threads"
 import { validate } from "./policy.mjs"
 import type { CalculationRequest, CalculatorService } from "../../core/ports/calculator.js"
-import { conversionTarget, expressionCurrencies, resultUnit } from "../../core/ports/calculator-contract.js"
+import { conversionTarget, dimensionlessCurrencyRatio, expressionCurrencies, finiteScalar, resultUnit } from "../../core/ports/calculator-contract.js"
 
 const ECB_URL = "https://www.ecb.europa.eu/stats/eurofxref/eurofxref-daily.xml"
 const MAX_XML_BYTES = 64 * 1024
@@ -72,7 +72,7 @@ function validateRequest(request: CalculationRequest): string[] {
   const unique = expressionCurrencies(request.expression)
   if (unique.length !== codes.length || unique.some(code => !codes.includes(code))) throw failed()
   validate(request.expression, codes)
-  if (codes.length && !codes.includes(conversionTarget(request.expression) ?? "")) throw failed()
+  if (codes.length && !codes.includes(conversionTarget(request.expression) ?? "") && !dimensionlessCurrencyRatio(request.expression)) throw failed()
   return codes
 }
 
@@ -111,6 +111,7 @@ export function makeNumbatCalculator(options: NumbatCalculatorOptions = {}): Cal
   }
   const runWorker = async (signal: AbortSignal, expression: string, currencies: readonly string[], rates?: Rates) => {
     const target = conversionTarget(expression)
+    const dimensionlessRatio = dimensionlessCurrencyRatio(expression)
     const worker = new Worker(new URL("./worker.mjs", import.meta.url), {
       resourceLimits: { maxOldGenerationSizeMb: 48, maxYoungGenerationSizeMb: 16, stackSizeMb: 4 },
       execArgv: []
@@ -128,7 +129,8 @@ export function makeNumbatCalculator(options: NumbatCalculatorOptions = {}): Cal
       signal.addEventListener("abort", abort, { once: true })
       worker.once("message", (message: unknown) => {
         if (typeof message !== "object" || message === null || !("ok" in message) || message.ok !== true || !("value" in message) || typeof message.value !== "string") finish(failed())
-        else if (currencies.length && (!target || !message.value.endsWith(` ${target}`))) finish(failed())
+        else if (currencies.length && dimensionlessRatio && !finiteScalar(message.value)) finish(failed())
+        else if (currencies.length && !dimensionlessRatio && (!target || !message.value.endsWith(` ${target}`))) finish(failed())
         else finish(undefined, message.value)
       })
       worker.once("error", () => finish(failed()))
