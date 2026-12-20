@@ -22,6 +22,8 @@ export interface UnifiedData {
   /** Set "operator" only after the driver has ruled out its own automated sends by ID. */
   readonly selfOrigin?: "operator" | "bot"
   readonly isDirect: boolean
+  /** Ephemeral stable in-chat keys for uniquely matched, verified native mentions in this request. */
+  readonly mentionedSpeakerKeys?: readonly string[]
   /** Only true for a platform-verified mention of the authenticated identity. */
   readonly mentionsSelf: boolean
   /** With that native mention removed. The original text remains available for history. */

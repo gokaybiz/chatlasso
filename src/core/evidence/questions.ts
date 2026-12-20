@@ -24,6 +24,8 @@ export interface TranscriptRecord {
   readonly byCurrentRequester?: true
   readonly citedInPreviousAnswer?: true
   readonly activityRank?: number
+  /** Locally established exact stable-key match to the native-mention target. */
+  readonly isRecentSpeakerOriginal?: true
 }
 export interface DialogueTurn {
   readonly utterance: string
@@ -97,6 +99,8 @@ export interface AnswerInput {
   readonly windowScope?: WindowScope
   /** Query-scoped matches from original speaker labels; untrusted data, never filters. */
   readonly participantHints?: readonly ParticipantHint[]
+  /** Public-only hint and trusted presence bit from an exact native mention for this request. */
+  readonly recentSpeaker?: ParticipantHint & { readonly available: boolean }
   readonly exampleScope?: ExampleScope
 }
 export interface ExampleScope { readonly scanned: number; readonly candidates: number }
@@ -201,7 +205,7 @@ interface QuestionReply extends BotReply { readonly sourcePositions?: readonly n
 function windowFrame(fields: Omit<AnswerInput, "messages">, scope: WindowScope, max: number, groupReport?: ActivityIntent): WindowFrame {
   const frame = (value: typeof fields): WindowFrame => ({ question: value.question, scope,
     ...(value.subject && { subject: value.subject }), ...(value.dialogue && { dialogue: value.dialogue }), ...(value.ambientContext && { ambientContext: value.ambientContext }), ...(value.previousReply && { previousReply: value.previousReply }),
-    ...(value.participantHints && { participantHints: value.participantHints }), ...(value.requesterSenderHash && { requesterSenderHash: value.requesterSenderHash }),
+    ...(value.participantHints && { participantHints: value.participantHints }), ...(value.recentSpeaker && { recentSpeaker: value.recentSpeaker }), ...(value.requesterSenderHash && { requesterSenderHash: value.requesterSenderHash }),
     ...(groupReport && { groupReport }) })
   return frame(fitDialogue(fields, candidate => JSON.stringify(frame(candidate)).length <= max / 2))
 }
@@ -215,7 +219,8 @@ export const answerQuestion = Effect.fn("ChatLasso.answer")(function*(
   // The addressed answer is about these specific originals. Never silently substitute a different
   // message (even an identical body) for a missing citation, or claim to have searched the whole window.
   const search = prior?.referenceOnly ? prior.positions.map(n => ({ ...records[n - 1]!, sourcePosition: n })) : records
-  if (!search.length) return prior?.referenceOnly ? botReply(ui.unconfirmed) : missing()
+  if (!search.length && prior?.referenceOnly) return botReply(ui.unconfirmed)
+  if (!search.length && !(input.recentSpeaker && service.windowReasoner && input.windowScope)) return missing()
   const { messages: _, exampleScope: _incomingScope, ...fields } = input
   const reasoner = service.windowReasoner, scope = input.windowScope
   if (reasoner && scope && !prior?.referenceOnly) {
@@ -223,10 +228,15 @@ export const answerQuestion = Effect.fn("ChatLasso.answer")(function*(
     if (JSON.stringify(frame).length > maxChars) return botReply(ui.askTooLarge)
     const route = yield* decodeWindowRoute(yield* reasoner.plan(frame))
     if (route === "groupReport") return service.groupReport ? yield* service.groupReport.render() : botReply(ui.askFailed)
-    if (route === "window") {
-      const result = yield* reasonOverWindow(reasoner, frame, search, maxChars)
+    const missingRemarks = () => ({ ...botReply(ui.whichRemarks, "clarification"), retryableMissing: true as const })
+    if (route === "recentSpeaker" && !frame.recentSpeaker?.available) return missingRemarks()
+    if (!search.length) return missing()
+    if (route === "window" || route === "recentSpeaker") {
+      const routedFrame = route === "recentSpeaker" ? { ...frame, assessment: true as const } : frame
+      const result = yield* reasonOverWindow(reasoner, routedFrame, search, maxChars)
       switch (result.kind) {
         case "answer": return botReply(result.text, "answer")
+        case "missing": return route === "recentSpeaker" ? missingRemarks() : botReply(groundedNotice("unverified", input.dialogue?.latestUtterance ?? input.question, result.inspected, language))
         case "refused": return botReply(ui.refused)
         case "tooLarge": return botReply(ui.askTooLarge, "clarification")
         case "unverified": return botReply(groundedNotice("unverified", input.dialogue?.latestUtterance ?? input.question, result.inspected, language))

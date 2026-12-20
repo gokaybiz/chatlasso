@@ -227,6 +227,7 @@ export class WhatsAppLiveEdits {
       text: parsed?.text ?? "", fromSelf: source.fromSelf, isDirect: source.direct,
       mentionsSelf: parsed?.mentionsSelf ?? false,
       ...(parsed?.textWithoutSelfMention !== undefined ? { textWithoutSelfMention: parsed.textWithoutSelfMention } : {}),
+      ...(parsed?.mentionedSpeakerKeys?.length === 1 ? { mentionedSpeakerKeys: parsed.mentionedSpeakerKeys } : {}),
       historical: false, selfOrigin: source.fromSelf ? "operator" as const : undefined, revision
     })
     this.issued.set(message, source.version)

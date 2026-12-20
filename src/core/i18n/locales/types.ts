@@ -10,7 +10,7 @@ export interface InteractionCopy {
 export interface ReplyCopy {
   summaryTooLarge: string; summaryFailed: string; summaryNoContent: string; askTooLarge: string; askFailed: string; unsupported: string; refused: string
   generalFailed: string; generalUnsupported: string; generalUnknown: string; generalRefused: string
-  evidenceTooLarge: string; unconfirmed: string; whichPerson(labels: readonly string[]): string; limitedHistory(n: number): string
+  evidenceTooLarge: string; unconfirmed: string; whichRemarks: string; whichPerson(labels: readonly string[]): string; limitedHistory(n: number): string
   atLimit(n: number): string; moreTime: string; moreMessages: string; sampleScope(scanned: number, shown: number): string; exampleInsufficient: string
 }
 export interface GroundedCopy {

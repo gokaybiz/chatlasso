@@ -25,6 +25,7 @@ export const en = {
     askTooLarge: "That question window is too large to check safely. Try a smaller count or shorter time range.",
     evidenceTooLarge: "Too many relevant passages to compare in one answer. Ask about a more specific person, event or date.",
     unconfirmed: "I couldn't verify an answer from the available context.",
+    whichRemarks: "I couldn’t tell which remarks you mean. Could you quote the message?",
     whichPerson: labels => sameNames(labels) ? "More than one participant uses that name. Can you quote a message or add a detail?" :
       `Which participant do you mean? Use one of these display names: ${choices(labels)}`,
     limitedHistory: n => `Only the latest ${n} available messages in this period are in scope; older messages were not searched.`,

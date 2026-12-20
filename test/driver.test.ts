@@ -31,6 +31,19 @@ test("observed text profile defaults to channel thread, scopes and bounds proces
   await assert.rejects(Effect.runPromise(driver.history({ ...emitted[2]!, chatId: "#private" }, { limit: 1 })), /not admitted/)
 })
 
+test("native mention target survives only on the current request, never in observed history", async () => {
+  const events = [event("1", "target original"), event("2", "@target opinion?")]
+  const driver = makeChatDriver<Event>({ allowedChats: ["#ok"], subscribe: emit => Effect.sync(() => events.forEach(emit)),
+    normalize: raw => ({ ...normalize(raw), speakerKey: raw.id === "1" ? "stable-target" : "requester",
+      ...(raw.id === "2" ? { mentionedSpeakerKeys: ["stable-target"] } : {}) }),
+    history: { kind: "observed" }, delivery: { kind: "text", send: () => Effect.void } })
+  const emitted: ChatMessage[] = []
+  await Effect.runPromise(driver.run(message => emitted.push(message)))
+  assert.deepEqual(emitted[1]?.mentionedSpeakerKeys, ["stable-target"])
+  const page = await Effect.runPromise(driver.history(emitted[1]!, { limit: 5 }))
+  assert.equal(page.messages[0]?.mentionedSpeakerKeys, undefined)
+})
+
 test("quotedOriginal is genuinely optional and only invokes for the admitted exact request", async () => {
   const events = [event("1", "human source", { timestamp: 100 }), event("2", "reply", { timestamp: 200 })]
   let calls = 0

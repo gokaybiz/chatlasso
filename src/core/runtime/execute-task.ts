@@ -303,7 +303,7 @@ const report = Effect.fn("ChatLasso.report")(function*(
     return { time: DateTime.formatIso(DateTime.makeUnsafe(m.timestamp)), speaker: m.speaker, text: m.text, ...(senderHash && { senderHash }) }
   })
   if (task.kind === "ask") {
-    const prepared = prepareQuestion(task.question, message, records, eligible, followup, plan)
+    const prepared = prepareQuestion(task.question, message, records, eligible, followup, plan, !!reasoner)
     const { ambiguous, prior } = prepared
     const requesterSenderHash = followup ? undefined : senderHashOf(message)
     const windowEnd = DateTime.formatIso(DateTime.makeUnsafe(until === undefined ? before : Math.min(until, before)))

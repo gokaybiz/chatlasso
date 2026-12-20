@@ -92,13 +92,33 @@ interface PreparedQuestion { readonly input: AnswerInput; readonly ambiguous?: r
 
 /** Project only the scoped page and the one addressed branch onto provider-safe fields. */
 export function prepareQuestion(latest: string, message: ChatMessage, records: readonly TranscriptRecord[], originals: readonly ChatMessage[],
-  branch?: AskOrigin, plan?: FollowUpPlan): PreparedQuestion {
+  branch?: AskOrigin, plan?: FollowUpPlan, includeAssessment = true): PreparedQuestion {
   const previous = branch ? [...branch.turns].reverse().map(t => t.utterance) : []
   const question = plan?.kind === "search" ? plan.question : latest
   const newScope = branch?.kind === "standalone" || branch?.root === message
   const participants = branchParticipants(question, newScope ? [] : previous, originals)
-  const hints = participants.hints.length ? { participantHints: participants.hints } : {}
-  const linked = withReplyLinks(records, originals)
+  const mentionKey = includeAssessment && message.mentionedSpeakerKeys?.length === 1 ? message.mentionedSpeakerKeys[0] : undefined
+  const nativeTarget = mentionKey ? originals.find(original => original.speakerKey === mentionKey && !original.fromSelf) : undefined
+  const namedTarget = includeAssessment && !mentionKey && participants.hints.length === 1 ? participants.hints[0] : undefined
+  const namedOriginals = namedTarget ? originals.filter(original => !original.fromSelf && original.speaker === namedTarget.speaker &&
+    (!namedTarget.senderHash || senderHashOf(original) === namedTarget.senderHash)) : []
+  const targetSpeaker = nativeTarget ?? (namedOriginals.length ? namedOriginals[namedOriginals.length - 1] : undefined)
+  const recentSpeaker = mentionKey || namedTarget ? {
+    name: targetSpeaker ? label(targetSpeaker) : namedTarget?.name ?? "👤",
+    speaker: targetSpeaker?.speaker ?? namedTarget?.speaker ?? "👤",
+    ...(targetSpeaker && senderHashOf(targetSpeaker) ? { senderHash: senderHashOf(targetSpeaker) } : namedTarget?.senderHash ? { senderHash: namedTarget.senderHash } : {}),
+    available: !!targetSpeaker
+  } : undefined
+  const hints = participants.hints.length || recentSpeaker ? {
+    ...(participants.hints.length ? { participantHints: participants.hints } : {}), ...(recentSpeaker && { recentSpeaker })
+  } : {}
+  const linked = withReplyLinks(records, originals).map((record, i) => {
+    const original = originals[i]!
+    const isTarget = mentionKey ? original.speakerKey === mentionKey && !original.fromSelf :
+      !!namedTarget && !original.fromSelf && original.speaker === namedTarget.speaker &&
+        (!namedTarget.senderHash || senderHashOf(original) === namedTarget.senderHash)
+    return isTarget ? { ...record, isRecentSpeakerOriginal: true as const } : record
+  })
   if (!branch) return { ambiguous: participants.ambiguous, input: { question: latest, messages: linked, ...hints } }
   const key = senderKey(message)
   const markRequester = (record: TranscriptRecord, i: number): TranscriptRecord =>

@@ -15,6 +15,8 @@ import {
   type Contact, type WAMessage, type WAMessageKey
 } from "@whiskeysockets/baileys"
 import { runBot, type ChatDriver, type ChatMessage } from "../src/core/bot.js"
+import { makeChatDriver } from "../src/core/driver.js"
+import { prepareQuestion } from "../src/core/conversation/dialogue.js"
 import { addressedText } from "../src/core/interaction/bot-name.js"
 import { makeWhatsAppDriver } from "../src/adapters/msgplatforms/whatsapp/index.js"
 import { prepareListeners } from "../src/operator/listeners.js"
@@ -487,6 +489,29 @@ test("reply normalization keeps only native same-room stanza IDs and never quote
   assert.equal(reply({ stanzaId: "parent" }).text, "Aynen")
 })
 
+test("synthetic WhatsApp native mention traverses parser and core driver into request-local assessment input", async () => {
+  const targetJid = "7777@lid", targetKey = participantTag(room, targetJid)
+  const labels = { speakerName: (_chat: string, key: string) => key === targetKey ? "Rana" : undefined,
+    mentionedName: (_chat: string, jid: string) => jid === targetJid ? "Rana" : undefined }
+  const parser = makeWhatsAppParser(me, false, undefined, labels)
+  const target = { ...raw("target", 100, "We should delay launch until the retry tests pass."), pushName: undefined,
+    key: { ...raw("target", 100, "").key, participant: targetJid } }
+  const request = { ...raw("request", 200, ""), message: { extendedTextMessage: { text: "@7777 what do you think?",
+    contextInfo: { mentionedJid: [targetJid] } } } }
+  const driver = makeChatDriver<WAMessage>({ allowedChats: [room], subscribe: emit => Effect.sync(() => { emit(target); emit(request) }),
+    normalize: parser, history: { kind: "observed" }, delivery: { kind: "text", send: () => Effect.void } })
+  const received: ChatMessage[] = []
+  await Effect.runPromise(driver.run(message => received.push(message)))
+  const current = received[1]!
+  assert.deepEqual(current.mentionedSpeakerKeys, [targetKey])
+  const page = await Effect.runPromise(driver.history(current, { limit: 10 }))
+  const prepared = prepareQuestion(current.text, current, page.messages.map(row => ({ time: new Date(row.timestamp).toISOString(), speaker: row.speaker, text: row.text })), page.messages)
+  assert.deepEqual(prepared.input.recentSpeaker, { name: "Rana", speaker: "Rana", senderHash: page.messages[0]?.senderHash, available: true })
+  assert.equal(prepared.input.messages[0]?.isRecentSpeakerOriginal, true)
+  assert.doesNotMatch(JSON.stringify(prepared.input), /7777@lid/)
+  assert.equal(page.messages[0]?.mentionedSpeakerKeys, undefined, "archive rows do not retain request-local mention keys")
+})
+
 test("the parser strips only authenticated PN/LID mentions and handles caption text at either token position", () => {
   const candidate = (text: string, mentionedJid: string[]) => parseLive({ ...mention(),
     message: { documentWithCaptionMessage: { message: { documentMessage: { caption:text, contextInfo:{ mentionedJid } } } } }
@@ -505,6 +530,9 @@ test("the parser strips only authenticated PN/LID mentions and handles caption t
     message: { extendedTextMessage: { text, contextInfo: { mentionedJid } } } })!
   assert.equal(nativeMention("Hi @2222 and @3333, number 42", ["2222@lid", "3333@lid"]).text, "Hi ＠Rana and 👤, number 42")
   const thirdParty = nativeMention("@7777 hello", ["7777@lid"])
+  assert.deepEqual(thirdParty.mentionedSpeakerKeys, [participantTag(room, "7777@lid")], "only an exact native token carries an ephemeral stable target key")
+  assert.deepEqual(nativeMention("@7777 and @7777", ["7777@lid"]).mentionedSpeakerKeys, [participantTag(room, "7777@lid")])
+  assert.equal(nativeMention("@7777 and @2222", ["7777@lid", "2222@lid"]).mentionedSpeakerKeys, undefined, "multiple targets do not guess which one the assessment concerns")
   assert.equal(thirdParty.text, "＠Gokai hello")
   assert.equal(addressedText("Gokai", thirdParty.text), undefined)
   assert.equal(nativeMention("literal @2222", ["3333@lid"]).text, "literal @2222")
@@ -1572,7 +1600,8 @@ test("group username on the native live key fills only the matching anonymous hi
 
 test("the production WhatsApp archive resolves raw.participant history from a later same-room public label", async t => {
   const { root } = await profile(t, true), { sock, ev } = fakeSocket(me), stop = new AbortController()
-  const old = { ...raw("old-unnamed", 100, "Earlier text."), pushName: undefined, participant: "90001@lid",
+  const old = { ...raw("old-unnamed", 100, ""), pushName: undefined, participant: "90001@lid",
+    message: { extendedTextMessage: { text: "Earlier @90001 text.", contextInfo: { mentionedJid: ["90001@lid"] } } },
     key: { remoteJid: room, id: "old-unnamed", fromMe: false, participantAlt: pn } }
   const named = { ...raw("new-named", 200, "Later text."), pushName: undefined,
     key: { remoteJid: room, id: "new-named", fromMe: false, participant: "90001@lid", participantAlt: pn, participantUsername: "rana_OS" } }
@@ -1597,15 +1626,16 @@ test("the production WhatsApp archive resolves raw.participant history from a la
   const laterGokai = { ...raw("gokai-label", 250, "Later name."), pushName: "Gokai",
     key: { remoteJid: room, id: "gokai-label", fromMe: false, participant: "7777@lid", participantAlt: pn } }
   notify(ev, [laterGokai])
-  const generated = await generateWAMessageContent({ text: "ordinary @90001 and @7777", edit: { remoteJid: room, id: old.key.id!, fromMe: false } }, sdkTextGeneration)
-  generated.protocolMessage!.editedMessage!.extendedTextMessage!.contextInfo = { mentionedJid: ["90001@lid", "7777@lid"] }
+  const generated = await generateWAMessageContent({ text: "ordinary @7777", edit: { remoteJid: room, id: old.key.id!, fromMe: false } }, sdkTextGeneration)
+  generated.protocolMessage!.editedMessage!.extendedTextMessage!.contextInfo = { mentionedJid: ["7777@lid"] }
   const protocol = proto.Message.decode(proto.Message.encode(generated).finish())
   notify(ev, [{ key: { remoteJid: room, id: "edit-old-unnamed", fromMe: false, participant: "90001@lid", participantAlt: pn },
     messageTimestamp: 300, message: protocol }])
   const revision = await edited
   assert.equal(revision.speakerName, "rana_OS", "the authenticated edit inherits the exact same-room learned source label")
   assert.equal(revision.speakerKey, makeWhatsAppParser(me, true)(old)?.speakerKey)
-  assert.equal(revision.text, "ordinary ＠rana_OS and ＠Gokai", "numeric mentions use verified room-specific public labels")
+  assert.equal(revision.text, "ordinary ＠Gokai", "edited content uses its current verified native mention")
+  assert.deepEqual(revision.mentionedSpeakerKeys, [participantTag(room, "7777@lid")], "only the current edit's exact native target is retained")
   assert.equal(revision.mentionsSelf, false, "a participant named Gokai cannot manufacture an authenticated self-mention")
   assert.equal(revision.textWithoutSelfMention, undefined)
   stop.abort()

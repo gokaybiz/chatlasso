@@ -38,17 +38,27 @@ export interface WhatsAppPublicLabels {
 }
 
 function presentMentions(text: string, mentionedJids: readonly string[] | undefined, chatId: string, ownAliases: ReadonlySet<string>, labels?: WhatsAppPublicLabels) {
-  if (!mentionedJids?.length) return text
-  const tokens = new Map<string, string>()
+  if (!mentionedJids?.length) return { text, speakerKeys: [] as string[] }
+  const tokens = new Map<string, { label: string; keys: Set<string> }>()
   for (const jid of mentionedJids) {
     if (typeof jid !== "string" || ownAliases.has(jidNormalizedUser(jid))) continue
     const user = jidDecode(jid)?.user
     if (!user || !/^\d+$/u.test(user)) continue
+    const key = participantTag(chatId, jid)
     const label = labels?.mentionedName(chatId, jid)?.trim().replace(/@/gu, "＠")
     // A public label must never become a leading bot name or an ASCII @handle.
-    tokens.set(user, label ? `＠${label}` : "👤")
+    const existing = tokens.get(user)
+    if (existing) existing.keys.add(key)
+    else tokens.set(user, { label: label ? `＠${label}` : "👤", keys: new Set([key]) })
   }
-  return text.replace(/@([0-9]+)(?![\p{L}\p{N}_])/gu, (token, user: string) => tokens.get(user) ?? token)
+  const matched = new Set<string>()
+  const rendered = text.replace(/@([0-9]+)(?![\p{L}\p{N}_])/gu, (token, user: string) => {
+    const target = tokens.get(user)
+    if (!target) return token
+    for (const key of target.keys) matched.add(key)
+    return target.label
+  })
+  return { text: rendered, speakerKeys: matched.size === 1 ? [...matched] : [] }
 }
 
 export const makeWhatsAppParser = (me: Contact, historical: boolean, canonicalDirect?: string, labels?: WhatsAppPublicLabels): PlatformParser<WAMessage> => raw => {
@@ -70,7 +80,8 @@ export const makeWhatsAppParser = (me: Contact, historical: boolean, canonicalDi
   const sourceText = kind === "conversation" ? content.conversation : payload && ("text" in payload ? payload.text : "caption" in payload ? payload.caption : undefined)
   if (!sourceText?.trim()) return
   const context = payload?.contextInfo
-  const text = presentMentions(sourceText, context?.mentionedJid ?? undefined, chatId, ownAliases, labels)
+  const presented = presentMentions(sourceText, context?.mentionedJid ?? undefined, chatId, ownAliases, labels)
+  const text = presented.text
   const mentionsSelf = context?.mentionedJid?.some(jid => ownAliases.has(jidNormalizedUser(jid))) ?? false
   const selfTokens = new Set([...ownAliases].map(jid => "@" + jidDecode(jid)?.user))
   const textWithoutSelfMention = mentionsSelf ? text.replace(/\S+/g, word => selfTokens.has(word) ? "" : word).trim() : undefined
@@ -83,7 +94,7 @@ export const makeWhatsAppParser = (me: Contact, historical: boolean, canonicalDi
     chatId, threadId: chatId, id, timestamp, fromSelf: fromMe === true, historical, text,
     ...(typeof replyToId === "string" && replyToId.trim() && replyToId !== id ? { replyToId } : {}),
     speakerKey, ...(speakerKey ? { senderHash: createHash("sha256").update(speakerKey).digest("hex").slice(0, 8) } : {}), speakerName,
-    speaker: speakerName || "Participant",
+    ...(presented.speakerKeys.length ? { mentionedSpeakerKeys: presented.speakerKeys } : {}), speaker: speakerName || "Participant",
     isDirect: direct, mentionsSelf, textWithoutSelfMention
   }
 }

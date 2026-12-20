@@ -65,6 +65,59 @@ test("unscoped historical asks widen to the verified original and retain the fin
   assert.match(result.replies[0]!, /blue cabinet/)
 })
 
+test("recent-speaker insufficiency widens only until target originals appear; rejected checks and no progress stop", async () => {
+  const targetKey = "stable:neri"
+  const targeted: ChatMessage = { ...user, mentionedSpeakerKeys: [targetKey] }
+  const rows = archive.map((row, i) => ({ ...row, speakerKey: i === 150 ? targetKey : `other:${i}` }))
+  const taskReads: number[] = [], replies: string[] = []
+  let reads = 0
+  const provider: SummaryProvider = {
+    summarize: () => Effect.die("unexpected summary"),
+    planIntent: () => Effect.succeed({ kind: "ask", window: null, text: null }),
+    windowReasoner: {
+      plan: () => Effect.succeed("recentSpeaker"),
+      write: packet => Effect.sync(() => packet.messages?.some(row => row.isRecentSpeakerOriginal)
+        ? { status: "ok" as const, text: "Neri said the key was in the blue cabinet." }
+        : { status: "insufficient" as const, text: "" }),
+      check: () => Effect.succeed(true)
+    }
+  }
+  const driver: ChatDriver = {
+    run: emit => Effect.sync(() => emit(targeted)),
+    history: (_anchor, query) => Effect.sync(() => {
+      if (reads++ % 2 === 0) return { complete: true, messages: [] }
+      taskReads.push(query.limit)
+      return { complete: true, messages: rows.slice(-query.limit) }
+    }),
+    reply: (_request, text) => Effect.sync(() => { replies.push(text) })
+  }
+  await Effect.runPromise(runBot(driver, provider, { botName: "Gokai", maxMessages: 500, maxMonthMessages: 500 }))
+  assert.deepEqual(taskReads, [100, 200, 400, 500])
+  assert.match(replies[0]!, /blue cabinet/)
+
+  const noProgressReads: number[] = []
+  let noProgressCalls = 0
+  const noProgressDriver: ChatDriver = { ...driver, history: (_anchor, query) => Effect.sync(() => {
+    if (noProgressCalls++ % 2 === 0) return { complete: true, messages: [] }
+    noProgressReads.push(query.limit); return { complete: false, messages: rows.slice(-100) }
+  }) }
+  await Effect.runPromise(runBot(noProgressDriver, provider, { botName: "Gokai", defaultLanguage: "en", maxMessages: 500, maxMonthMessages: 500 }))
+  assert.deepEqual(noProgressReads, [100, 200])
+  assert.equal(replies.at(-1), replyText("neutral").whichRemarks)
+
+  const rejectedReads: number[] = []
+  let rejectedCalls = 0
+  const rejectedRows = rows.map((row, i) => i === rows.length - 1 ? { ...row, speakerKey: targetKey, speaker: "Neri", text: note } : row)
+  const rejectedProvider: SummaryProvider = { ...provider, windowReasoner: { ...provider.windowReasoner!,
+    write: () => Effect.succeed({ status: "ok", text: "Unsupported claim." }), check: () => Effect.succeed(false) } }
+  const rejectedDriver: ChatDriver = { ...driver, history: (_anchor, query) => Effect.sync(() => {
+    if (rejectedCalls++ % 2 === 0) return { complete: true, messages: [] }
+    rejectedReads.push(query.limit); return { complete: true, messages: rejectedRows.slice(-query.limit) }
+  }) }
+  await Effect.runPromise(runBot(rejectedDriver, rejectedProvider, { botName: "Gokai", maxMessages: 500, maxMonthMessages: 500 }))
+  assert.deepEqual(rejectedReads, [100], "a rejected independent check is not a reason to widen the archive")
+})
+
 test("a recent match stops immediately; explicit scopes and configured caps are never widened", async () => {
   assert.deepEqual((await ask({ hit: true, near: true })).taskReads, [100])
   assert.deepEqual((await ask({ hit: false, explicit: true })).taskReads, [50])

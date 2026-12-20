@@ -69,6 +69,8 @@ export function makeChatDriver<Native>(options: ChatDriverOptions<Native>): Chat
       (m.threadId !== undefined && (typeof m.threadId !== "string" || !m.threadId)) || (m.speakerName != null && typeof m.speakerName !== "string") ||
       (m.speakerKey != null && (typeof m.speakerKey !== "string" || !m.speakerKey.trim())) ||
       (m.senderHash !== undefined && !canonicalHash(m.senderHash)) ||
+      (m.mentionedSpeakerKeys !== undefined && (!Array.isArray(m.mentionedSpeakerKeys) || m.mentionedSpeakerKeys.length !== 1 ||
+        typeof m.mentionedSpeakerKeys[0] !== "string" || !m.mentionedSpeakerKeys[0].trim())) ||
       (m.textWithoutSelfMention !== undefined && typeof m.textWithoutSelfMention !== "string") || typeof m.text !== "string" || typeof m.speaker !== "string" || !Number.isSafeInteger(m.timestamp) ||
       (m.sequence !== undefined && !Number.isSafeInteger(m.sequence)) ||
       (m.revision !== undefined && (!m.revision || m.historical !== false || !Number.isSafeInteger(m.revision.sequence) || m.revision.sequence < 1 ||
@@ -91,12 +93,14 @@ export function makeChatDriver<Native>(options: ChatDriverOptions<Native>): Chat
       m.id === request.id && m.timestamp === request.timestamp && (m.sequence === undefined || m.sequence === request.sequence) && m.speakerKey === request.speakerKey &&
       (typeof m.replyToId === "string" && m.replyToId.trim() && m.replyToId !== m.id ? m.replyToId : undefined) === request.replyToId &&
       m.fromSelf === request.fromSelf && m.selfOrigin === request.selfOrigin && m.historical === request.historical && m.text === request.text &&
-      m.revision?.sequence === request.revision?.sequence && m.revision?.editedAt === request.revision?.editedAt
+      m.revision?.sequence === request.revision?.sequence && m.revision?.editedAt === request.revision?.editedAt &&
+      JSON.stringify(m.mentionedSpeakerKeys ?? []) === JSON.stringify(request.mentionedSpeakerKeys ?? [])
   }
   function observe(message: ChatMessage) {
     const key = keyOf(message)
     if (!observed.has(key)) {
-      observed.set(key, Object.freeze({ ...message })) // never retain the live SDK receipt in the evidence cache
+      const { mentionedSpeakerKeys: _requestLocalMention, ...archived } = message
+      observed.set(key, Object.freeze(archived)) // never retain live SDK receipts or request-local mention targets in evidence
       if (observed.size > capacity) observed.delete(observed.keys().next().value!)
     }
   }
@@ -115,6 +119,7 @@ export function makeChatDriver<Native>(options: ChatDriverOptions<Native>): Chat
         ...(m.speakerKey === undefined ? {} : { speakerKey: m.speakerKey }), ...(senderHash === undefined ? {} : { senderHash }),
         ...(typeof replyToId === "string" && replyToId.trim() && replyToId !== id ? { replyToId } : {}),
         text, fromSelf, selfOrigin, historical, isDirect, mentionsSelf: m.mentionsSelf === true, textWithoutSelfMention,
+        ...(!historical && m.mentionedSpeakerKeys?.length === 1 ? { mentionedSpeakerKeys: Object.freeze([m.mentionedSpeakerKeys[0]!]) } : {}),
       ...(m.revision === undefined ? {} : { revision: Object.freeze({ sequence: m.revision.sequence, editedAt: m.revision.editedAt }) }) })
       const body = messageBody(message)
       if (message.revision) {

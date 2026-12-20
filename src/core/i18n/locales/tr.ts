@@ -25,6 +25,7 @@ export const tr = {
     askTooLarge: "Bu aralık tek seferde incelenemeyecek kadar büyük. Daha az mesaj veya daha kısa bir süre deneyin.",
     evidenceTooLarge: "İlgili mesajlar tek bir yanıtta karşılaştırılamayacak kadar uzun. Soruda kişiyi, olayı veya tarihi biraz daha belirtir misiniz?",
     unconfirmed: "Eldeki bilgilerle bu sorunun yanıtını doğrulayamadım.",
+    whichRemarks: "Hangi sözlerini kastettiğini anlayamadım. İlgili mesajı alıntılayabilir misin?",
     whichPerson: labels => sameNames(labels) ? "Bu adı kullanan birden fazla katılımcı var. Bir mesajından alıntı yapabilir veya bir ayrıntı verebilir misin?" :
       `Hangi katılımcıyı kastediyorsunuz? Aşağıdaki adlardan birini yazın: ${choices(labels)}`,
     limitedHistory: n => `Bu aralıktaki son ${n} mesaj kapsamda; daha eski mesajlar aranmadı.`,

@@ -27,6 +27,10 @@ export interface WindowFrame {
   readonly ambientContext?: AmbientContext
   readonly previousReply?: string
   readonly participantHints?: readonly ParticipantHint[]
+  /** Public-only hint derived from an exact, verified native mention in this request. */
+  readonly recentSpeaker?: ParticipantHint & { readonly available: boolean }
+  /** Set only after the semantic planner selects the participant-assessment route. */
+  readonly assessment?: true
   readonly requesterSenderHash?: string
   /** Existing whole-group leaderboard, offered as a choice, not a match for the user's intent. */
   readonly groupReport?: ActivityIntent
@@ -38,7 +42,7 @@ export type WindowPacket = { readonly frame: WindowFrame } & (
       readonly basis?: "cited"; readonly notes?: never }
   | { readonly stage: "combine"; readonly notes: readonly WindowNote[]; readonly messages?: never; readonly start?: never; readonly basis?: never }
 )
-export const WindowRouteSchema = Schema.Literals(["passages", "window", "groupReport"])
+export const WindowRouteSchema = Schema.Literals(["passages", "window", "groupReport", "recentSpeaker"])
 export const WindowDraftSchema = Schema.Struct({ status: Schema.Literals(["ok", "insufficient", "refused"]), text: Schema.String })
 export type WindowRoute = typeof WindowRouteSchema.Type
 export type WindowDraft = typeof WindowDraftSchema.Type
@@ -51,7 +55,7 @@ const decodeDraft = Schema.decodeUnknownEffect(WindowDraftSchema, { onExcessProp
 export const decodeWindowRoute = Schema.decodeUnknownEffect(WindowRouteSchema)
 const reserve = (max: number) => Math.min(MAX_ANSWER_CHARS + 24, Math.floor(max / 4))
 type Outcome = { readonly kind: "answer"; readonly text: string } | { readonly kind: "refused" | "tooLarge" }
-  | { readonly kind: "unverified"; readonly inspected: number }
+  | { readonly kind: "missing"; readonly inspected: number } | { readonly kind: "unverified"; readonly inspected: number }
 
 /** Size each original exactly once, including escaping, separators and the actual packet header. */
 export function windowBatches(frame: WindowFrame, messages: readonly TranscriptRecord[], max: number, headroom = reserve(max)) {
@@ -82,7 +86,8 @@ export const writeChecked = Effect.fnUntraced(function*(reasoner: WindowReasoner
     ? packet.notes.reduce((n, batch) => n + batch.count, 0) : packet.messages.length })
   if (draft.status !== "ok") {
     if (proposed) return yield* Effect.fail(new Error("Unexpected text for a declined context response"))
-    return draft.status === "refused" ? { kind: "refused" } : unverified()
+    return draft.status === "refused" ? { kind: "refused" } : { kind: "missing", inspected: packet.stage === "combine"
+      ? packet.notes.reduce((n, batch) => n + batch.count, 0) : packet.messages.length }
   }
   if (!proposed || proposed.length > MAX_ANSWER_CHARS) return yield* Effect.fail(new Error("Invalid grounded context response"))
   // Notes are internal. For a reader-facing reply, check the text after removing private citation decorations.
@@ -104,6 +109,11 @@ export const reasonOverWindow = Effect.fn("ChatLasso.reasonOverWindow")(function
   for (const batch of batches) {
     const note = yield* writeChecked(reasoner, { frame, stage: "observe", ...batch }, max)
     if (note.kind === "unverified") return { ...note, inspected: batch.start - 1 + note.inspected }
+    if (note.kind === "missing" && frame.assessment === true) {
+      notes.push({ start: batch.start, count: batch.messages.length, text: "" })
+      continue
+    }
+    if (note.kind === "missing") return { ...note, inspected: batch.start - 1 + note.inspected }
     if (note.kind !== "answer") return note // Never silently omit a batch or extrapolate from it.
     notes.push({ start: batch.start, count: batch.messages.length, text: note.text })
   }

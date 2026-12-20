@@ -24,6 +24,7 @@ export const es = {
     summaryNoContent: "Leí los mensajes, pero esta vez no pude escribir un resumen.",
     askTooLarge: "El intervalo es demasiado grande para revisarlo. Prueba con menos mensajes o un periodo más corto.",
     evidenceTooLarge: "Hay demasiados pasajes relevantes para compararlos en una respuesta. Especifica la persona, el hecho o la fecha.", unconfirmed: "No pude confirmar una respuesta con la información disponible.",
+    whichRemarks: "No pude identificar a qué comentario te refieres. ¿Puedes citar el mensaje?",
     whichPerson: labels => sameNames(labels) ? "Varias personas usan ese nombre. ¿Puedes citar un mensaje o dar algún detalle?" :
       `¿A qué participante te refieres? Indica uno de estos nombres: ${choices(labels)}`,
     limitedHistory: n => `Solo se incluyen los últimos ${n} mensajes disponibles del periodo; no se buscaron los anteriores.`,

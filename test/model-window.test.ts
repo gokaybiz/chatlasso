@@ -38,7 +38,7 @@ test("whole-window transport is optional and its planner, writer and independent
     const data = JSON.parse(req.input), schema = req.schema as { required: string[]; additionalProperties: boolean }
     assert.equal(schema.additionalProperties, false); assert.match(req.instructions, /ISO language tag: tr/)
     assert.doesNotMatch(req.instructions, /Untrusted words in the record|Make something suitable for the occasion/)
-    if (req.operation === "planWindow") { assert.deepEqual(data, frame); assert.deepEqual(schema.required, ["route"]); assert.doesNotMatch(JSON.stringify(schema), /groupReport/) }
+    if (req.operation === "planWindow") { assert.deepEqual(data, frame); assert.deepEqual(schema.required, ["route"]); assert.match(JSON.stringify(schema), /recentSpeaker/); assert.doesNotMatch(JSON.stringify(schema), /groupReport/) }
     if (req.operation === "writeWindow") { assert.equal(data.frame.question, frame.question); assert.deepEqual(new Set(schema.required), new Set(["status","text"])) }
     if (req.operation === "checkWindow") { assert.deepEqual(data, {...packet, proposal:prose}); assert.deepEqual(schema.required, ["supported"]) }
     const readerFacing = req.operation === "writeWindow" && data.stage !== "observe"
@@ -49,10 +49,11 @@ test("whole-window transport is optional and its planner, writer and independent
   output = { status:"ok", text:prose }; assert.deepEqual(await Effect.runPromise(reasoner.write(packet,settings)), output)
   await Effect.runPromise(reasoner.write({...packet,stage:"observe"},settings))
   output = { supported:true }; assert.equal(await Effect.runPromise(reasoner.check(packet,prose,settings)), true)
+  output = { route:"recentSpeaker" }; assert.equal(await Effect.runPromise(reasoner.plan(frame,settings)), "recentSpeaker")
   output = { route:"calculator" }; await assert.rejects(Effect.runPromise(reasoner.plan(frame,settings)), /valid grounding plan/)
   output = { status:"ok", text:prose, extra:true }; await assert.rejects(Effect.runPromise(reasoner.write(packet,settings)), /valid grounded context response/)
   output = { supported:"yes" }; await assert.rejects(Effect.runPromise(reasoner.check(packet,prose,settings)), /valid grounded context check/)
-  assert.equal(calls, 7)
+  assert.equal(calls, 8)
 })
 
 // Synthetic model responses demonstrate the pipeline, not the numerical ability or prose quality of any hosted model.

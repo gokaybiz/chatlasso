@@ -24,6 +24,7 @@ export const sv = {
     summaryNoContent: "Jag läste meddelandena, men kunde inte skriva en sammanfattning den här gången.",
     askTooLarge: "Intervallet är för stort att granska. Försök med färre meddelanden eller en kortare tidsperiod.",
     evidenceTooLarge: "För många relevanta avsnitt för ett enda svar. Precisera personen, händelsen eller datumet.", unconfirmed: "Jag kunde inte bekräfta ett svar utifrån den tillgängliga informationen.",
+    whichRemarks: "Jag kunde inte avgöra vilket uttalande du menar. Kan du citera meddelandet?",
     whichPerson: labels => sameNames(labels) ? "Flera deltagare använder det namnet. Kan du citera ett meddelande eller ge en detalj?" :
       `Vilken deltagare menar du? Ange ett av dessa visningsnamn: ${choices(labels)}`,
     limitedHistory: n => `Bara de senaste ${n} tillgängliga meddelandena inom perioden ingår; äldre meddelanden söktes inte igenom.`,

@@ -3,10 +3,11 @@ import { test } from "node:test"
 import assert from "node:assert/strict"
 import { Effect } from "effect"
 import { type ChatDriver, type ChatMessage, type DialogueContext, type SummaryProvider } from "../src/core/bot.js"
-import { appendStandaloneTurn } from "../src/core/conversation/dialogue.js"
+import type { WindowPacket, WindowReasoner } from "../src/core/evidence/window-reasoning.js"
+import { appendStandaloneTurn, prepareQuestion } from "../src/core/conversation/dialogue.js"
 import { makeChatDriver } from "../src/core/driver.js"
 import { makeModelProvider } from "../src/core/model.js"
-import type { TranscriptRecord } from "../src/core/evidence/questions.js"
+import { answerQuestion, type TranscriptRecord } from "../src/core/evidence/questions.js"
 import { replyText } from "../src/core/i18n/catalog.js"
 
 const fx = intentFixture()
@@ -18,6 +19,70 @@ const member = (id: string, text: string, key: string | null, timestamp = 2000):
 const follow = (id: string, text: string, key: string | null, parent: string) => ({ ...member(id, text, key), replyToId: "out:" + parent })
 const photo = "key:photographer", actor = "key:actor"
 const noSummary = () => Effect.die("unexpected summary")
+
+test("native recent-speaker target is projected only by exact stable key and stays out of provider fields", () => {
+  const targetKey = "fixture:unavailable-label"
+  const request = { ...member("request", "What do you think?", "requester"), mentionedSpeakerKeys: [targetKey] }
+  const rows = [member("other", "I think the target's plan is risky.", "fixture:other"),
+    member("target-a", "We should delay the launch.", targetKey), member("target-b", "The current tests miss the retry case.", targetKey)]
+  const records = rows.map(m => ({ time: new Date(m.timestamp).toISOString(), speaker: m.speaker, text: m.text }))
+  const prepared = prepareQuestion(request.text, request, records, rows)
+  assert.deepEqual(prepared.input.recentSpeaker, { name: "Robin", speaker: "Robin", available: true })
+  assert.deepEqual(prepared.input.messages.map(r => r.isRecentSpeakerOriginal), [undefined, true, true])
+  assert.doesNotMatch(JSON.stringify(prepared.input), /fixture:unavailable-label/)
+  const absent = prepareQuestion(request.text, request, [], [])
+  assert.deepEqual(absent.input.recentSpeaker, { name: "👤", speaker: "👤", available: false })
+})
+
+test("a uniquely matched decorated public name uses the same target-only semantic route", () => {
+  const request = member("named-request", "What do you think about Rana's proposal?", "requester")
+  const target: ChatMessage = { ...member("named-original", "We should delay the launch.", "target"), speakerName: "Rana", speaker: "Rana" }
+  const record: TranscriptRecord = { time: new Date(target.timestamp).toISOString(), speaker: target.speaker, text: target.text }
+  const prepared = prepareQuestion(request.text, request, [record], [target])
+  assert.equal(prepared.input.recentSpeaker?.name, "Rana")
+  assert.equal(prepared.input.messages[0]?.isRecentSpeakerOriginal, true)
+})
+
+test("recent-speaker semantic route checks chronological target statements and treats absent targets as retryable misses", async () => {
+  const messages: TranscriptRecord[] = [
+    { time: "2025-01-01T00:00:00.000Z", speaker: "Other", text: "The target wants to launch now." },
+    { time: "2025-01-01T00:01:00.000Z", speaker: "👤", text: "We should delay the launch.", isRecentSpeakerOriginal: true },
+    { time: "2025-01-01T00:02:00.000Z", speaker: "👤", text: "The tests still miss the retry case.", isRecentSpeakerOriginal: true }
+  ]
+  const seen: string[][] = []
+  const reasoner: WindowReasoner = {
+    plan: () => Effect.succeed("recentSpeaker" as const),
+    write: (packet: WindowPacket) => Effect.sync(() => {
+      const target = packet.messages?.filter(row => row.isRecentSpeakerOriginal)
+      assert.deepEqual(target?.map(row => row.text), ["We should delay the launch.", "The tests still miss the retry case."])
+      assert.deepEqual(packet.messages?.map(row => row.text), messages.map(row => row.text))
+      seen.push(target!.map(row => row.text))
+      return { status: "ok" as const, text: "They argue for delaying launch because tests miss a retry case; that is an assessment of their stated concern, not external confirmation." }
+    }),
+    check: () => Effect.succeed(true)
+  }
+  const service = { windowReasoner: reasoner }
+  const frame = { question: "What do you think?", messages, recentSpeaker: { name: "👤", speaker: "👤", available: true },
+    windowScope: { window: { kind: "count" as const, count: 3 }, end: "2025-01-01T00:03:00.000Z", available: 3, complete: true } }
+  const reply = await Effect.runPromise(answerQuestion(service, frame, { kind: "count", max: 30, next: "6" }, 20_000, "en"))
+  assert.match(reply.text, /delaying launch/)
+  assert.equal(seen.length, 1)
+  const absent = await Effect.runPromise(answerQuestion(service, { ...frame, messages: [], recentSpeaker: { name: "👤", speaker: "👤", available: false } },
+    { kind: "count", max: 30, next: "6" }, 20_000, "en"))
+  assert.equal(absent.retryableMissing, true)
+  assert.match(absent.text, /quote the message/)
+  assert.doesNotMatch(absent.text, /6/)
+
+  const insufficientReasoner: WindowReasoner = { ...reasoner, write: () => Effect.succeed({ status: "insufficient", text: "" }) }
+  const insufficient = await Effect.runPromise(answerQuestion({ windowReasoner: insufficientReasoner }, {
+    ...frame, messages: [messages[0]!], recentSpeaker: { name: "👤", speaker: "👤", available: true }
+  }, { kind: "count", max: 30, next: "6" }, 20_000, "en"))
+  assert.equal(insufficient.retryableMissing, true, "a genuine empty insufficiency is retryable even when the slice has unrelated rows")
+  const rejectedReasoner: WindowReasoner = { ...reasoner, check: () => Effect.succeed(false) }
+  const rejected = await Effect.runPromise(answerQuestion({ windowReasoner: rejectedReasoner }, frame,
+    { kind: "count", max: 30, next: "6" }, 20_000, "en"))
+  assert.equal(rejected.retryableMissing, undefined, "checker rejection is not a history miss")
+})
 
 test("a branch drops the oldest exchange when the twenty-first is added", () => {
   const turns = Array.from({ length: 20 }, (_, i) => ({ utterance: `question ${i + 1}`, author: "user", reply: `answer ${i + 1}`, sources: [] }))
