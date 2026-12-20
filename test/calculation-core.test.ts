@@ -45,6 +45,53 @@ test("direct clarification is reconsidered once before tool work", async () => {
   }
 })
 
+test("missing calculation input gets a specific owned clarification rather than a guessed result", async () => {
+  replies = []
+  let plans = 0
+  const model: SummaryProvider = { ...provider, planCalculation: () => {
+    plans++
+    return Effect.succeed({ kind:"clarify", calls:[], more:false, question:"How many kilograms should I use?" })
+  } }
+  await Effect.runPromise(runBot(driver, model, { botName:"Gokai", defaultLanguage:"en",
+    calculator: { calculate: never } }))
+  assert.equal(plans, 1)
+  assert.deepEqual(replies, ["How many kilograms should I use?"])
+})
+
+test("the built-in planner can ask for one missing quantity and accept a reply with that quantity", async () => {
+  replies = []
+  const question = "How many tickets do you need?"
+  const original = { ...user, text: "Gokai, what will the tickets cost at 7 EUR each?" }
+  const followup = { ...original, id: "more", text: "Three.", mentionsSelf: false, replyToId: "prompt" }
+  let sent!: () => void
+  const delivered = new Promise<void>(resolve => { sent = resolve })
+  const inputs: Array<{ parent?: { question: string; response: string } }> = []
+  const generated = makeModelProvider(never, { generateCalculationText: r => Effect.sync(() => {
+    inputs.push(JSON.parse(r.input))
+    return JSON.stringify(inputs.length === 1
+      ? { kind:"clarify", calls:[], more:false, question }
+      : { kind:"calculate", calls:[{ expression:"3 * 7 EUR -> EUR", final:true }], more:false, question:null })
+  }) })
+  const conversation: ChatDriver = { ...driver, providesReplyIds:true,
+    run: emit => Effect.gen(function*() {
+      emit(original)
+      yield* Effect.promise(() => delivered)
+      emit(followup)
+    }),
+    reply: (_, text, onId) => Effect.sync(() => {
+      replies.push(text)
+      if (replies.length === 1) { onId?.("prompt"); setImmediate(sent) }
+    })
+  }
+  await Effect.runPromise(runBot(conversation, { ...provider, planCalculation: generated.planCalculation,
+    answerCalculation: () => Effect.succeed({ answer:"21 EUR" }) }, { botName:"Gokai", calculator:{
+    calculate: () => Effect.succeed({ value:"21 EUR", rateDate:"2025-01-02" })
+  } }))
+  assert.equal(inputs.length, 2)
+  assert.deepEqual(inputs[1]!.parent, { question:original.text, response:question })
+  assert.deepEqual(replies, [question, "21 EUR\nECB · 2025-01-02"])
+})
+
 test("intermediate clarification retries with verified observations and publishes only the checked final", async () => {
   replies = []
   const rounds: number[] = []

@@ -13,12 +13,14 @@ export type CalculationCall = typeof CalculationCallSchema.Type
 export const CalculationPlanSchema = Schema.Struct({
   kind: Schema.Literals(["calculate", "finish", "clarify", "unavailable", "nonQuantitative"]),
   calls: Schema.Array(CalculationCallSchema).check(Schema.isMaxLength(6)),
-  more: Schema.Boolean
+  more: Schema.Boolean,
+  question: Schema.optional(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(500)))
 })
 export type CalculationPlan = typeof CalculationPlanSchema.Type
 // Currency declarations are mechanically derived, never a second model prediction.
 export const CalculationProposalSchema = Schema.Struct({
-  ...CalculationPlanSchema.fields,
+  kind: CalculationPlanSchema.fields.kind,
+  more: CalculationPlanSchema.fields.more,
   calls: Schema.Array(Schema.Struct({ expression: CalculationCallSchema.fields.expression, final: Schema.Boolean })).check(Schema.isMaxLength(6))
 })
 export const CalculationObservationSchema = Schema.Struct({
@@ -49,6 +51,7 @@ export function resolveCalculationPlan(proposal: unknown): CalculationPlan | und
   const decoded = decodePlan(proposal)
   if (Option.isNone(decoded)) return
   const value = decoded.value
+  if (value.question !== undefined && value.kind !== "clarify") return
   if (value.kind !== "calculate") return value.calls.length === 0 && !value.more ? value : undefined
   if (!value.calls.length || new Set(value.calls.map(call => call.expression)).size !== value.calls.length) return
   const calls = []

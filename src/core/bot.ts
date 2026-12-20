@@ -291,7 +291,14 @@ export const runBot = Effect.fn("ChatLasso.run")(function*(driver: ChatDriver, p
           return yield* sendReply(message, unavailable)
         }
         if (plan.kind === "clarify") {
-          if (reason === "direct" && round === 0) continue
+          if (reason === "direct" && round === 0 && !plan.question) continue
+          if (reason === "direct" && !observations.length && plan.question) {
+            const text = plan.question
+            if (text !== text.trim() || !/^[^?？؟\x00-\x1f\x7f]+[?？؟]$/u.test(text)) {
+              return yield* sendReply(message, mentionText(language).clarify)
+            }
+            return yield* sendReply(message, text, { kind: "standalone", language, turns: appendStandaloneTurn([], utterance, text) })
+          }
           if (observations.length) {
             if (reason !== "direct" || observations.some(item => item.request.final)) return yield* sendReply(message, unavailable)
             if (round < 2) {
