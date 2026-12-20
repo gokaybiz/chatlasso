@@ -10,7 +10,7 @@ import { countText, hasLetterOperands } from "./count-text.js"
 import { decideSummaryScope, needsScope, numericScopeLiteral, type SummarySlot, type SummaryDecision } from "../summary/scope.js"
 import { intentClockContext } from "../conversation/windows.js"
 
-type Action = AskIntent | SummaryDecision | { readonly kind: "chat" } | { readonly kind: "weather" } | { readonly kind: "calculate" } | { readonly kind: "clarify" } | { readonly kind: "reply"; readonly text: string; readonly followUp?: "answer" }
+type Action = AskIntent | SummaryDecision | { readonly kind: "chat" } | { readonly kind: "weather" } | { readonly kind: "calculate" } | { readonly kind: "privateIdentity" } | { readonly kind: "clarify" } | { readonly kind: "reply"; readonly text: string; readonly followUp?: "answer" }
 const reply = (text: string, followUp?: "answer"): Action => ({ kind: "reply", text, ...(followUp && { followUp }) })
 const validKey = (s: unknown): s is string => typeof s === "string" && !!s.trim() && s.length <= 512 && !s.includes("\0")
 const oneEditApart = (left: string, right: string): boolean => {
@@ -37,7 +37,7 @@ interface Services {
 
 /** Interpret a pending argument without granting authority to execute a different task. */
 export const fillSummaryScope = Effect.fn("ChatLasso.fillSummaryScope")(function*(planner: Pick<SummaryProvider, "planIntent">, slot: SummarySlot,
-  utterance: string, context: LanguageContext, anchor: number, max: number, maxChars: number): Effect.fn.Return<SummaryDecision | { readonly kind: "not-argument" }> {
+  utterance: string, context: LanguageContext, anchor: number, max: number, maxChars: number): Effect.fn.Return<SummaryDecision | { readonly kind: "not-argument" } | { readonly kind: "privateIdentity" }> {
   let clock = intentClockContext(anchor)
   const literal = decideSummaryScope(utterance, max, anchor, slot, clock)
   if (literal) return literal
@@ -45,6 +45,7 @@ export const fillSummaryScope = Effect.fn("ChatLasso.fillSummaryScope")(function
   if (numericScopeLiteral(utterance) || !planner.planIntent || JSON.stringify(intentInput(utterance, slot.missing)).length > maxChars) return needsScope(slot)
   const raw = yield* planner.planIntent(utterance, context, slot.missing, undefined, clock).pipe(Effect.catch(() => Effect.succeed(undefined)))
   const result = resolveIntent(raw, utterance, max, anchor, slot, clock)
+  if (result?.kind === "privateIdentity") return { kind: "privateIdentity" }
   if (result?.kind === "summary" || result?.kind === "summary-needs-input") return result
   const independent = resolveIntent(raw, utterance, max, anchor, undefined, clock)
   return independent && independent.kind !== "summary" && independent.kind !== "summary-needs-input" && independent.kind !== "clarify" && independent.kind !== "refuse"
@@ -84,6 +85,7 @@ export const addressedAction = Effect.fn("ChatLasso.addressedAction")(function*(
     case "chat": return { kind: "chat" }
     case "weather": return { kind: "weather" }
     case "calculate": return { kind: "calculate" }
+    case "privateIdentity": return { kind: "privateIdentity" }
     case "ask": case "summary": case "summary-needs-input": return intent
     case "project": return reply(projectReply(context.language), "answer")
     case "help": return reply(ui.help(context.botName!))

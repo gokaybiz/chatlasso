@@ -1,6 +1,8 @@
+import { Schema } from "effect"
 import { uiLanguage } from "../i18n/language.js"
 
-export interface ActivityIntent { readonly topics: boolean; readonly top: number }
+export const ActivityIntentSchema = Schema.Struct({ top: Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 10 })), topics: Schema.Boolean })
+export type ActivityIntent = typeof ActivityIntentSchema.Type
 export interface ActivityRow {
   readonly rank: number; readonly count: number; readonly label: string; readonly named: boolean
   /** Driver-local attribution, not a display label. */

@@ -1,4 +1,5 @@
 import { DateTime, Option, Schema } from "effect"
+import { ActivityIntentSchema } from "../evidence/activity-reference.js"
 import { MAX_NOTE_CHARS } from "../ports/memory.js"
 import { MAX_UTTERANCE_CHARS, type ChatMessage } from "../message.js"
 
@@ -18,14 +19,14 @@ export const QuotedSubjectSchema = Schema.Struct({
 })
 
 export const QuotedAuthorizeInputSchema = Schema.Struct({ phase: Schema.Literal("authorize"), utterance: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(MAX_UTTERANCE_CHARS)) })
-export const QuotedAuthorizeResultSchema = Schema.Struct({ kind: Schema.Literals(["ordinary", "respond", "remember", "clarify", "refuse"]) })
+export const QuotedAuthorizeResultSchema = Schema.Struct({ kind: Schema.Literals(["ordinary", "respond", "remember", "privateIdentity", "clarify", "refuse"]) })
 export const QuotedResolveInputSchema = Schema.Struct({
   phase: Schema.Literal("resolve"), utterance: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(MAX_UTTERANCE_CHARS)),
   subject: QuotedSubjectSchema, permission: Schema.Literals(["respond", "remember"])
 })
 export const QuotedResolveResultSchema = Schema.Union([
   Schema.Struct({ kind: Schema.Literal("general"), question: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(MAX_UTTERANCE_CHARS)) }),
-  Schema.Struct({ kind: Schema.Literal("ask"), question: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(MAX_UTTERANCE_CHARS)), window: Schema.NullOr(Schema.String.check(Schema.isMaxLength(MAX_UTTERANCE_CHARS))) }),
+  Schema.Struct({ kind: Schema.Literal("ask"), question: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(MAX_UTTERANCE_CHARS)), window: Schema.NullOr(Schema.String.check(Schema.isMaxLength(MAX_UTTERANCE_CHARS))), activity: Schema.optional(Schema.NullOr(ActivityIntentSchema)) }),
   Schema.Struct({ kind: Schema.Literal("remember"), text: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(MAX_NOTE_CHARS)) }),
   Schema.Struct({ kind: Schema.Literal("link") }),
   Schema.Struct({ kind: Schema.Literals(["clarify", "refuse"]) })

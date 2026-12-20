@@ -11,7 +11,7 @@ test("default quoted-task phases use distinct strict planIntent schemas without 
   const requests: ModelRequest<"planIntent" | "pickMemories">[] = []
   const transport: GenerateIntentText = request => Effect.sync(() => {
     requests.push(request)
-    return request.instructions.includes("Classify only the current addressed utterance") ? '{"kind":"respond"}' : '{"decision":{"kind":"general","question":"What was asked?","window":null,"text":null}}'
+    return request.instructions.includes("Classify only the current addressed utterance") ? '{"kind":"respond"}' : '{"decision":{"kind":"general","question":"What was asked?","window":null,"activity":null,"text":null}}'
   })
   const provider = makeModelProvider(() => Effect.die("unused"), { generateQuotedTaskText: transport })
   const permission = await Effect.runPromise(provider.planQuotedTask!({ phase: "authorize", utterance: "answer her question" }))
@@ -21,11 +21,12 @@ test("default quoted-task phases use distinct strict planIntent schemas without 
   assert.deepEqual(permission, { kind: "respond" })
   assert.deepEqual(rewritePermission, { kind: "respond" })
   assert.match(requests[0]!.instructions, /quote-dependent casual social reaction authorizes respond/)
+  assert.match(requests[0]!.instructions, /Agreement, disagreement or plausibility questions directed at a named participant.*authorize respond even when quote text is withheld/)
   assert.match(requests[2]!.instructions, /translates, simplifies, rewrites, or otherwise transforms the indicated quote/)
   assert.deepEqual(resolution, { kind: "general", question: "What was asked?" })
   const linkProvider = makeModelProvider(() => Effect.die("unused"), { generateQuotedTaskText: request => Effect.succeed(
     request.instructions.includes("Classify only the current addressed utterance") ? '{"kind":"respond"}' :
-      '{"decision":{"kind":"link","question":null,"window":null,"text":null}}') })
+      '{"decision":{"kind":"link","question":null,"window":null,"activity":null,"text":null}}') })
   const link = await Effect.runPromise(linkProvider.planQuotedTask!({ phase: "resolve", utterance: "what do you think?",
     subject: { speaker: "Mira", time: "2023-11-14T22:13:20.000Z", text: "https://example.invalid/post", provenance: "authorized-archive" }, permission: "respond" }))
   assert.deepEqual(link, { kind: "link" })
@@ -37,6 +38,9 @@ test("default quoted-task phases use distinct strict planIntent schemas without 
   assert.notDeepEqual(requests[0]!.schema, requests[1]!.schema)
   assert.match(requests[1]!.instructions, /why someone said something.*grounded chat-history asks/s)
   assert.match(requests[1]!.instructions, /brief request for an opinion or comment.*use general/s)
+  assert.match(requests[1]!.instructions, /When the user asks whether the bot agrees.*do not reinterpret this as a request to report whether someone else agreed/s)
+  assert.match(requests[1]!.instructions, /treating hypotheticals as premises rather than requiring proof/)
+  assert.match(requests[1]!.instructions, /Names and provenance labels are not identity evidence/)
   assert.match(requests[1]!.instructions, /Use link only when the user requests a reaction to or contents of an attached URL-only post/)
   assert.match(requests[1]!.instructions, /Normalize calendar scopes as YYYY-MM-DD or YYYY-MM-DD\.\.YYYY-MM-DD/)
   assert.match(requests[1]!.instructions, /host supplies a bounded quote-centered neighborhood/)
@@ -45,23 +49,44 @@ test("default quoted-task phases use distinct strict planIntent schemas without 
   assert.equal(schema.type, "object")
   assert.deepEqual(schema.required, ["decision"])
   assert.equal(schema.properties.decision.anyOf.length, 5)
-  assert.match(requests[1]!.instructions, /Return \{decision:\{kind,question,window,text\}\}/)
+  assert.match(requests[1]!.instructions, /Return \{decision:\{kind,question,window,activity,text\}\}/)
+  const quotedAsk = makeModelProvider(() => Effect.die("unused"), { generateQuotedTaskText: request => Effect.succeed(
+    request.instructions.includes("Classify only the current addressed utterance") ? '{"kind":"respond"}' :
+      '{"decision":{"kind":"ask","question":"What was discussed?","window":null,"activity":{"top":4,"topics":true},"text":null}}') })
+  assert.deepEqual(await Effect.runPromise(quotedAsk.planQuotedTask!({ phase:"resolve", utterance:"What was discussed?",
+    subject:{speaker:"Mira",time:"2023-11-14T22:13:20.000Z",text:"Topic",provenance:"authorized-archive"},permission:"respond"})),
+    {kind:"ask",question:"What was discussed?",window:null,activity:{top:4,topics:true}})
   const badProvider = makeModelProvider(() => Effect.die("unused"), { generateQuotedTaskText: request => Effect.succeed(
-    request.instructions.includes("Classify only the current addressed utterance") ? '{"kind":"respond","subject":"x"}' : '{"decision":{"kind":"remember","question":null,"window":null,"text":"invented","extra":true}}') })
+    request.instructions.includes("Classify only the current addressed utterance") ? '{"kind":"respond","subject":"x"}' : '{"decision":{"kind":"remember","question":null,"window":null,"activity":null,"text":"invented","extra":true}}') })
   await assert.rejects(Effect.runPromise(badProvider.planQuotedTask!({ phase: "authorize", utterance: "x" })), /valid quoted-task permission/)
   await assert.rejects(Effect.runPromise(badProvider.planQuotedTask!({ phase: "resolve", utterance: "x",
     subject: { speaker: "Mira", time: "2023-11-14T22:13:20.000Z", text: "What is 2+2?", provenance: "authorized-archive" }, permission: "respond" })), /valid quoted-task resolution/)
   const invalidVariant = makeModelProvider(() => Effect.die("unused"), { generateQuotedTaskText: request => Effect.succeed(
     request.instructions.includes("Classify only the current addressed utterance") ? '{"kind":"respond"}' :
-      '{"decision":{"kind":"general","question":"opinion","window":"2025-01-01","text":null}}') })
+      '{"decision":{"kind":"general","question":"opinion","window":"2025-01-01","activity":null,"text":null}}') })
   await assert.rejects(Effect.runPromise(invalidVariant.planQuotedTask!({ phase: "resolve", utterance: "x",
     subject: { speaker: "Mira", time: "2023-11-14T22:13:20.000Z", text: "A premise", provenance: "authorized-archive" }, permission: "respond" })), /valid quoted-task resolution/)
+})
+
+test("a request for the bot's stance on a quoted idea is not a report about another person's agreement", async () => {
+  const requests: ModelRequest<"planIntent">[] = []
+  const provider = makeModelProvider(() => Effect.die("unused"), { generateQuotedTaskText: request => Effect.sync(() => {
+    requests.push(request)
+    return request.instructions.includes("Classify only the current addressed utterance") ? '{"kind":"respond"}' :
+      '{"decision":{"kind":"general","question":"Do you agree with her?","window":null,"activity":null,"text":null}}'
+  }) })
+  const permission = await Effect.runPromise(provider.planQuotedTask!({ phase:"authorize", utterance:"Do you agree with her?" }))
+  const resolution = await Effect.runPromise(provider.planQuotedTask!({ phase:"resolve", utterance:"Do you agree with her?",
+    subject:{ speaker:"Participant", time:"2025-01-01T00:00:00.000Z", text:"A quoted idea.", provenance:"authorized-archive" }, permission:"respond" }))
+  assert.deepEqual(permission, { kind:"respond" })
+  assert.deepEqual(resolution, { kind:"general", question:"Do you agree with her?" })
+  assert.match(requests[1]!.instructions, /Return the user's task as question, not a proposed answer/)
 })
 
 test("existing intent transports retain ordinary addressed replies without implicit quote-phase calls", async t => {
   const replies: string[] = [], inputs: unknown[] = []
   const provider = makeModelProvider(() => Effect.die("unexpected grounded call"), {
-    generateIntentText: req => Effect.sync(() => { inputs.push(JSON.parse(req.input)); return '{"kind":"chat","window":null,"text":null,"needle":null}' }),
+    generateIntentText: req => Effect.sync(() => { inputs.push(JSON.parse(req.input)); return '{"kind":"chat","window":null,"text":null,"activity":null,"needle":null}' }),
     generateGeneralText: () => Effect.succeed('{"status":"answered","answer":"Legacy hello."}')
   })
   const message: ChatMessage = { id: "request", chatId: "room", threadId: "room", replyToId: "old-human", timestamp: 200,

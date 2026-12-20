@@ -34,7 +34,7 @@ test("stock OpenAI quote phases and typed answer decode successfully through the
   type QuoteWire = { input: string; tools: readonly unknown[]; tool_choice: string; store: boolean;
     text: { format: { strict: boolean; schema: { type: string; required: readonly string[] } } } }
   const requests: QuoteWire[] = []
-  const outputs = [{ kind: "respond" }, { decision: { kind: "general", question: "Answer the quoted question.", window: null, text: null } }, { status: "answered", answer: "4" }]
+  const outputs = [{ kind: "respond" }, { decision: { kind: "general", question: "Answer the quoted question.", window: null, activity: null, text: null } }, { status: "answered", answer: "4" }]
   const provider = makeOpenAIProvider({ apiKey: "synthetic", model: "fixture", fetch: async (url, init) => {
     assert.equal(String(url), "https://api.openai.com/v1/responses")
     const request = JSON.parse(String(init?.body)) as QuoteWire
@@ -297,7 +297,7 @@ test("shared OpenAI provider decodes successful intent, general answer, and note
     const request = JSON.parse(String(init?.body))
     const properties = request.text.format.schema.properties as Record<string, unknown>
     const value = "kind" in properties
-      ? { kind: "summary", window: null, text: null, needle: null }
+      ? { kind: "summary", window: null, text: null, activity: null, needle: null }
       : "status" in properties
         ? { status: "answered", answer: "offline answer" }
         : { slots: [1] }

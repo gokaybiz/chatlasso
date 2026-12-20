@@ -10,8 +10,8 @@ import { botReply, MAX_ANSWER_CHARS, type BotReply } from "../conversation/reply
 import type { AskOrigin, AskReplies, QuotedContext, OwnedReplyContext } from "../conversation/ask-replies.js"
 import { appendStandaloneTurn, appendTurn, prepareFollowUpInput, prepareQuestion, sourceRefs, type SourceRef } from "../conversation/dialogue.js"
 import { MAX_AUTOMATIC_HISTORY_MESSAGES, largerWindow, timeSince, type HistoryWindow, type QuotedNeighborhood } from "../conversation/windows.js"
-import { activityIntent, activityResult } from "../evidence/activity.js"
-import type { ActivitySnapshot } from "../evidence/activity-reference.js"
+import { activityResult } from "../evidence/activity.js"
+import type { ActivityIntent, ActivitySnapshot } from "../evidence/activity-reference.js"
 import { canonicalHash, senderHashOf, redactSenderHashes } from "../evidence/sender-privacy.js"
 import { omitInventedOrdinals } from "../evidence/source-markers.js"
 import { answerQuestion, decodeFollowUpPlan, GeneralAnswerSchema, MAX_AMBIENT_MESSAGES, type AmbientContext, type AnswerInput, type FollowUpPlan, type FollowUpVerification } from "../evidence/questions.js"
@@ -25,7 +25,7 @@ import type { SummaryWindow } from "../summary/scope.js"
 import type { QuotedSubject } from "../interaction/quoted-task.js"
 import { emitRoutingTrace, type RoutingTrace } from "../ports/routing-trace.js"
 
-type Task = { kind: "summary"; window: SummaryWindow; root: ChatMessage; language: string } | { kind: "ask"; window: HistoryWindow; question: string; neighborhood?: QuotedNeighborhood; subject?: QuotedSubject } | { kind: "general"; question: string; subject?: QuotedSubject }
+type Task = { kind: "summary"; window: SummaryWindow; root: ChatMessage; language: string } | { kind: "ask"; window: HistoryWindow; question: string; activity?: ActivityIntent; neighborhood?: QuotedNeighborhood; subject?: QuotedSubject } | { kind: "general"; question: string; subject?: QuotedSubject }
 interface Job {
   message: ChatMessage; task: Task; followup?: AskOrigin
   deliveryCheckpoint?: number
@@ -53,7 +53,7 @@ function referenceFor(job: Job): AskOrigin | undefined {
   return { kind: "grounded", root: job.message, window: job.task.window, question: job.task.question,
     language: prior.language, turns: prior.turns.map(t => ({ ...t, sources: [] })), ...(prior.quoted && { quoted: prior.quoted }) }
 }
-interface ReportReply extends BotReply { readonly generalStatus?: "unknown" | "calculate"; readonly standalone?: true; readonly sources?: readonly SourceRef[]; readonly activity?: ActivitySnapshot; readonly language?: string; readonly retryableMissing?: true; readonly inspected?: number; readonly exhausted?: true; readonly effectiveWindow?: HistoryWindow }
+interface ReportReply extends BotReply { readonly generalStatus?: "unknown" | "calculate" | "audit"; readonly standalone?: true; readonly sources?: readonly SourceRef[]; readonly activity?: ActivitySnapshot; readonly language?: string; readonly retryableMissing?: true; readonly inspected?: number; readonly exhausted?: true; readonly effectiveWindow?: HistoryWindow }
 const MemoryIdentitySchema = Schema.Struct({ namespace: Schema.String, author: Schema.String })
 
 interface TaskContext {
@@ -198,7 +198,7 @@ const report = Effect.fn("ChatLasso.report")(function*(
     if (decoded.status === "refused") return botReply(ui.generalRefused)
     const answer = decoded.answer.trim()
     if (!answer || answer.length > MAX_ANSWER_CHARS) return botReply(ui.generalFailed)
-    return { ...botReply(answer, provider.planFollowUp && provider.verifyFollowUp ? "answer" : null), standalone: true, language: fallback }
+    return { ...botReply(answer, provider.planFollowUp && provider.verifyFollowUp ? "answer" : null), standalone: true, language: fallback, generalStatus: "audit" }
   }
   const identity = { botName: persona.botName }
   const snapshot = followup?.kind === "grounded" ? followup.activity : undefined
@@ -234,7 +234,7 @@ const report = Effect.fn("ChatLasso.report")(function*(
   if (Option.isNone(anchor)) return botReply(mentionText(fallback).clarify)
   const activity = task.kind !== "ask" ? undefined : plan?.kind === "activity"
     ? { topics: plan.topics, top: plan.top }
-    : followup ? undefined : activityIntent(task.question)
+    : followup ? undefined : task.activity
   const neighborhood = task.kind === "ask" ? task.neighborhood : undefined
   const since = neighborhood?.since ?? (selectedWindow.kind === "dates" ? selectedWindow.since : selectedWindow.kind === "time" ? timeSince(anchor.value, selectedWindow) : undefined)
   // Calendar upper bounds are applied before the limit; the original request receipt remains a tighter cutoff.
@@ -410,13 +410,11 @@ export function makeTaskRunner(context: TaskContext, replies: AskReplies, defaul
           emitRoutingTrace(context.routingTrace, { stage: "source", outcome: "current-drop", chatId: job.message.chatId, threadId: job.message.threadId, sourceId: job.message.id })
           return
         }
-        if (reply.generalStatus && job.recoverCalculation) {
+        if (reply.generalStatus === "audit" && job.recoverCalculation) {
+          if (yield* job.recoverCalculation("audit")) return
+        } else if (reply.generalStatus && job.recoverCalculation) {
           yield* job.recoverCalculation(reply.generalStatus)
           return
-        }
-        if (job.task.kind === "general" && reply.standalone && job.recoverCalculation && /\p{Nd}/u.test(reply.text)) {
-          const handled = yield* job.recoverCalculation("audit")
-          if (handled) return
         }
         const text = privateTags.size ? redactSenderHashes(reply.text, h => privateTags.has(h)) : reply.text
         if ((job.task.kind === "general" || reply.standalone) && assertsBotIdentity(text)) {

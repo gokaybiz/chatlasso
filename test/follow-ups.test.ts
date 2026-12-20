@@ -67,7 +67,7 @@ test("a real clarification uses the original anchor, clarified speaker, previous
 
 test("bounded semantic hook handles an arbitrary native reaction and rejects unsupported identity claims", {timeout: 5000}, async () => {
   for (const unsupported of [false, true]) {
-    const root = { ...ask, text:fx.ask("3", "Who sent the most messages?") }, done = latch(), sent:string[] = [], operations:string[] = [], inputs:string[] = []
+    const root = { ...ask, text:fx.ask("3", "Who sent the most messages?", {top:10,topics:false}) }, done = latch(), sent:string[] = [], operations:string[] = [], inputs:string[] = []
     let push:(m:ChatMessage)=>void = () => {}
     const provider = makeModelProvider(() => Effect.die("default five-operation hook must not run"), { generateFollowUpText: request => Effect.sync(() => {
       operations.push(request.operation); inputs.push(request.input)
@@ -118,7 +118,7 @@ test("delivered notices accept a current task without old evidence or operation 
     { name: "unconfirmed", service: { answer: () => Effect.succeed({ ...miss, found: true, answer: "a guess" }) } },
     { name: "not found", service: { answer: () => Effect.succeed(miss) } },
     { name: "smaller window", service: { answer: () => Effect.die("oversized record") }, budget: 20 },
-    { name: "empty ranking", command: fx.ask("2", "Who sent the most messages?"), messages: [] },
+    { name: "empty ranking", command: fx.ask("2", "Who sent the most messages?", {top:10,topics:false}), messages: [] },
     { name: "help", command: "@Gokai" }, { name: "usage", command: fx.ask("0", "why?") },
     { name: "empty summary", command: fx.summary("2") }
   ]

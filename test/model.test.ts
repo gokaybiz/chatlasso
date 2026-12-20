@@ -12,11 +12,11 @@ test("source-free intent policy keeps clear prior-statement explanations convers
   const requests: ModelRequest<"planIntent" | "pickMemories">[] = []
   const generateIntentText: GenerateIntentText = request => {
     requests.push(request)
-    return Effect.succeed(JSON.stringify({ kind: "chat", window: null, text: null, needle: null }))
+    return Effect.succeed(JSON.stringify({ kind: "chat", window: null, text: null, activity: null, needle: null }))
   }
   const provider = makeModelProvider(() => Effect.die("unexpected"), { generateIntentText })
   assert.deepEqual(await Effect.runPromise(provider.planIntent!("Niye")),
-    { kind: "chat", window: null, text: null, needle: null })
+    { kind: "chat", window: null, text: null, activity: null, needle: null })
   const instructions = requests[0]!.instructions
   assert.match(instructions, /clear conversational requests to explain the meaning, reason, or source of a prior assistant statement/)
   assert.match(instructions, /answerer receives bounded confirmed conversation context/)

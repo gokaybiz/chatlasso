@@ -40,7 +40,7 @@ test("admitted standalone answers include ambient context but degrade when histo
 test("model intent discards bounded unused chat text and reaches general answering with ambient notes", async () => {
   let generalInput: { question: string; ambientContext?: { notes: readonly { text: string }[] } } | undefined
   const provider = makeModelProvider(() => Effect.fail(new Error("unused")), {
-    generateIntentText: () => Effect.succeed('{"kind":"chat","window":null,"text":"planner-only answer","needle":null}'),
+    generateIntentText: () => Effect.succeed('{"kind":"chat","window":null,"text":"planner-only answer","activity":null,"needle":null}'),
     generateGeneralText: request => Effect.sync(() => {
       generalInput = JSON.parse(request.input) as typeof generalInput
       return '{"status":"answered","answer":"Ben Fenerbahçeliyim."}'
@@ -75,8 +75,8 @@ test("implicit history follow-up gets only confirmed parent context while preser
       intentInputs.push(request.input)
       const input = JSON.parse(request.input) as { utterance: string }
       return input.utterance.includes("check last 1000")
-        ? '{"kind":"ask","window":"1000","text":null,"needle":null}'
-        : '{"kind":"chat","window":null,"text":null,"needle":null}'
+        ? '{"kind":"ask","window":"1000","text":null,"activity":null,"needle":null}'
+        : '{"kind":"chat","window":null,"text":null,"activity":null,"needle":null}'
     }),
     generateGeneralText: () => Effect.succeed('{"status":"unknown","answer":""}')
   })
@@ -134,7 +134,7 @@ test("general model requests retain a named near-event and confirmed reply-linke
   const firstSent = new Promise<void>(resolve => { firstDelivered = resolve })
   const requests: ModelRequest<"answerGeneral">[] = [], followupInputs: string[] = []
   const model = makeModelProvider(() => Effect.fail(new Error("unused")), {
-    generateIntentText: () => Effect.succeed('{"kind":"chat","window":null,"text":null,"needle":null}'),
+    generateIntentText: () => Effect.succeed('{"kind":"chat","window":null,"text":null,"activity":null,"needle":null}'),
     generateFollowUpText: request => Effect.sync(() => {
       followupInputs.push(request.input)
       return request.operation === "planFollowUp"

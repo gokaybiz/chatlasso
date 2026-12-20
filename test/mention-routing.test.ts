@@ -39,15 +39,15 @@ test("only explicit mentions are planned; scoped summary/ask reuse history, othe
     reply:(request,text)=>Effect.sync(()=>{sent.set(request.id,text)})
   }
   const provider: SummaryProvider = {
-    planIntent:(q,ctx)=>Effect.sync(()=>{assert.equal(ctx?.mood,undefined);planned.push(q);return cases.find(c=>c[0]===q)![1]}),
+    planIntent:(q,ctx)=>Effect.sync(()=>{assert.equal(ctx?.mood,undefined);planned.push(q);return q === "what model do you use?" ? plan("chat") : cases.find(c=>c[0]===q)![1]}),
     summarize:input=>Effect.sync(()=>{assert.deepEqual(JSON.parse(input).map((x:{text:string})=>x.text),rows.slice(0,2).map(x=>x.text));return summary}),
     answer:input=>Effect.sync(()=>{assert.equal(input.question,"@gOkAi "+cases[1]![0]);return {found:true,language:"en",answer:"Friday.",evidence:[{message:1,quote:"Friday"}]}}),
-    verifyAnswer:()=>Effect.succeed(true), answerGeneral:q=>Effect.sync(()=>{assert.equal(q,"@gOkAi "+cases[2]![0]);return {status:"answered" as const,answer:"Rain taps the roof."}})
+    verifyAnswer:()=>Effect.succeed(true), answerGeneral:q=>Effect.sync(()=>({status:"answered" as const,answer:q.includes("poem")?"Rain taps the roof.":"Model discussions are welcome."}))
   }
   await Effect.runPromise(runBot(driver,provider,{botName:"Gokai",mood:"playful"}))
-  assert.deepEqual(planned,cases.map(c=>c[0]));assert.deepEqual(read,[["p0",20001,end-7*86400_000],["p1",100,undefined],["p1",2,undefined],["p2",100,undefined]])
-  assert.equal(sent.size,cases.length+1);assert.match(sent.get("p0")!,/rehearsal/);assert.match(sent.get("p1")!,/Friday/)
-  assert.equal(sent.get("p2"),"Rain taps the roof.");assert.match(sent.get("usage")!,/@Gokai/);assert.equal(sent.has("slash"),false)
+  assert.deepEqual(planned,["what model do you use?",...cases.map(c=>c[0])]);assert.deepEqual(read,[["l",100,undefined],["p0",20001,end-7*86400_000],["p1",100,undefined],["p1",2,undefined],["p2",100,undefined]])
+  assert.equal(sent.size,cases.length+2);assert.match(sent.get("p0")!,/rehearsal/);assert.match(sent.get("p1")!,/Friday/)
+  assert.equal(sent.get("p2"),"Rain taps the roof."); assert.equal(sent.get("l"),"Model discussions are welcome.");assert.match(sent.get("usage")!,/@Gokai/);assert.equal(sent.has("slash"),false)
 })
 
 test("a third-person story preserves the configured subject for classification without changing operands", async () => {
@@ -57,7 +57,7 @@ test("a third-person story preserves the configured subject for classification w
   const provider = makeModelProvider(unused, {
     generateIntentText: request => Effect.sync(() => {
       packets.push(JSON.parse(request.input))
-      return JSON.stringify({ kind: "chat", window: null, text: null, needle: null })
+      return JSON.stringify({ kind: "chat", window: null, text: null, activity: null, needle: null })
     }),
     generateGeneralText: request => Effect.sync(() => {
       assert.equal(JSON.parse(request.input).question, story)

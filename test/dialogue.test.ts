@@ -209,7 +209,7 @@ test("reuse after a context-only turn binds nearest prior citations or fails clo
 })
 
 test("semantic context replies are checked against displayed report facts; copied names do not prove identity", async () => {
-  const root = member("root", fx.ask("72h", "Katılımcıların yüzdesel aktiflik oranları nedir?"), actor, 1000)
+  const root = member("root", fx.ask("72h", "Katılımcıların yüzdesel aktiflik oranları nedir?", {top:10,topics:false}), actor, 1000)
   const rows = Array.from({ length: 60 }, (_, i) => ({
     ...member(String(i), `Synthetic meeting note ${i}.`, i < 30 ? photo : i < 50 ? actor : "key:unnamed", i + 1),
     speaker: i < 30 ? "Ada" : i < 50 ? "rana_OS" : "Participant [aabbccdd]", speakerName: i < 30 ? "Ada" : i < 50 ? "rana_OS" : null
@@ -226,7 +226,7 @@ test("semantic context replies are checked against displayed report facts; copie
 })
 
 test("malformed plugin plans fail safely and a truthy non-boolean verifier cannot certify context", async () => {
-  const root = member("root", fx.ask("3", "Who sent the most messages?"), actor, 1000)
+  const root = member("root", fx.ask("3", "Who sent the most messages?", {top:10,topics:false}), actor, 1000)
   const rows = [{ ...member("source", "Synthetic report evidence.", actor, 1), speakerName:"Reader" }]
   const malformed = await play(root, [follow("bad-plan", "🪐", photo, "root")], () => rows, {
     windowReasoner: chooseReport, summarize:noSummary, planFollowUp:() => Effect.succeed({ kind:"context", answer:42 } as never),
@@ -242,7 +242,7 @@ test("malformed plugin plans fail safely and a truthy non-boolean verifier canno
 })
 
 test("a semantic refinement can focus displayed context, while a new fact returns to the original scoped search", async () => {
-  const root = member("root", fx.ask("3", "Who sent the most messages?"), actor, 1000)
+  const root = member("root", fx.ask("3", "Who sent the most messages?", {top:10,topics:false}), actor, 1000)
   const rows = [member("a", "The venue has a piano.", photo, 1), member("b", "I booked Studio North.", actor, 2), member("c", "There is a bus every hour.", photo, 3)]
     .map(m => ({ ...m, speaker: "Participant", speakerName: null }))
   const turns = [follow("which", "arbitrary clarification", actor, "root"), follow("two", "second", actor, "which"),
@@ -267,7 +267,7 @@ test("a semantic refinement can focus displayed context, while a new fact return
 })
 
 test("identical comments on sibling replies keep their own requester, row focus and computed share; a refinement recounts the root window", async () => {
-  const root = member("root", fx.ask("6", "Who sent the most messages?"), actor, 1000)
+  const root = member("root", fx.ask("6", "Who sent the most messages?", {top:10,topics:false}), actor, 1000)
   const rows = [photo, photo, photo, actor, actor, "third"].map((key, i) => ({
     ...member(String(i), "Gösteri için perşembe günü birlikte prova yapacağız.", key, i + 1), speakerName: key === "third" ? null : "Robin"
   }))
@@ -296,7 +296,7 @@ test("identical comments on sibling replies keep their own requester, row focus 
 })
 
 test("context-only public turns remove the exact requester, author and report hashes before the next model input", async () => {
-  const root = { ...member("root",fx.ask("6", "Who sent the most messages?"),actor,1000), senderHash:"1234abcd" }
+  const root = { ...member("root",fx.ask("6", "Who sent the most messages?", {top:10,topics:false}),actor,1000), senderHash:"1234abcd" }
   const r = { ...member("row","Synthetic choir rehearsal.",photo,1), senderHash:"cdef1234" }
   const turn = { ...follow("one","🪺",actor,"root"), senderHash:"5678abcd" }
   const followup = { ...follow("two","🕊️",actor,"one"), senderHash:"8899bcde" }

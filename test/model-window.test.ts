@@ -91,7 +91,7 @@ test("the model can answer a pattern question or create a new personalized resul
   assert.deepEqual(sent,cases.map(c=>c.a));assert.ok(sent.every(s=>!s.includes(clue)))
 })
 
-test("an offered leaderboard cannot intercept a different free-form task; a model can still explicitly choose the existing report", async () => {
+test("only a typed activity proposal offers the host-computed report", async () => {
   const group = "Who sent the most messages?", person = "How many messages did Ada send to the group?"
   const row = (id: string, text: string, timestamp: number, speaker: string): ChatMessage => ({id, text, timestamp, speaker,
     chatId:"fixture",threadId:"fixture",fromSelf:false,isDirect:false,mentionsSelf:false,historical:false})
@@ -99,8 +99,9 @@ test("an offered leaderboard cannot intercept a different free-form task; a mode
   const p = makeModelProvider(unused,{generateWindowText:req=>Effect.sync(()=>{
     const data=JSON.parse(req.input)
     if (req.operation==="planWindow") {
-      assert.match(JSON.stringify(req.schema),/groupReport/);assert.deepEqual(data.groupReport,{top:10,topics:false})
-      assert.equal(data.scope.start,undefined);assert.deepEqual(data.scope.window,{kind:"count",count:3})
+      assert.match(JSON.stringify(req.schema),/groupReport/)
+      if (data.question === "@Gokai "+group) assert.deepEqual(data.groupReport,{top:10,topics:false})
+      else assert.equal(data.groupReport, undefined)
       frames.push(data.question);return JSON.stringify({route:data.question==="@Gokai "+group?"groupReport":"window"})
     }
     if (req.operation==="checkWindow") return '{"supported":true}'
@@ -108,10 +109,10 @@ test("an offered leaderboard cannot intercept a different free-form task; a mode
     return '{"status":"ok","text":"I found two messages from Ada among these three."}'
   })})
   const rows = [row("1","We are making the weekend rehearsal schedule.",1,"Ada"),row("2","The hall is open on Saturday.",2,"Lee"),row("3","I will bring the sheet music.",3,"Ada")]
-  await Effect.runPromise(fx.run({run:send=>Effect.sync(()=>[person,group].forEach((q,i)=>send(row("req"+i,fx.ask("3", q),10+i,"Reader")))),
+  await Effect.runPromise(fx.run({run:send=>Effect.sync(()=>[person,group].forEach((q,i)=>send(row("req"+i,fx.ask("3", q, q === group ? {top:10,topics:false} : undefined),10+i,"Reader")))),
     history:()=>Effect.succeed({messages:rows,complete:true}),reply:(_,text)=>Effect.sync(()=>{sent.push(text)})},p))
-  assert.deepEqual(frames,["@Gokai "+person,"@Gokai "+group]);assert.deepEqual(written,["@Gokai "+person]);assert.equal(sent[0],"I found two messages from Ada among these three.")
-  assert.match(sent[1]!,/1\. Ada: 2/);assert.match(sent[1]!,/2\. Lee: 1/)
+  assert.deepEqual(frames,["@Gokai "+group]);assert.deepEqual(written,[])
+  assert.ok(sent.some(text => /1\. Ada: 2/.test(text) && /2\. Lee: 1/.test(text)))
   let legacyReply = ""
   await Effect.runPromise(fx.run({run:send=>Effect.sync(()=>send(row("old",fx.ask("3", person),10,"Reader"))),
     history:()=>Effect.succeed({messages:rows,complete:true}),reply:(_,text)=>Effect.sync(()=>{legacyReply=text})},

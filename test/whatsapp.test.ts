@@ -1519,7 +1519,7 @@ test("WhatsApp native summary clarifications resolve count, duration and yearles
     } }, provider, { botName: "Gokai" }), { signal: AbortSignal.any([stop.signal, t.signal]) }))
     assert.equal(requests.length, 2)
     assert.deepEqual(JSON.parse(requests[0]!.input), { utterance: "bana bir ozet versene", clock: intentClockContext(rootSec * 1000) })
-    assert.ok(requests[0]!.instructions.includes('{"kind":"summary","window":null,"text":null,"needle":null}'))
+    assert.ok(requests[0]!.instructions.includes('{"kind":"summary","window":null,"text":null,"activity":null,"needle":null}'))
     assert.deepEqual(JSON.parse(requests[1]!.input), { utterance: scenario.reply, missingSummaryArgument: "scope", clock: intentClockContext(rootSec * 1000) })
     assert.equal(requests[1]!.operation, "planIntent")
     assert.equal(sent[0]!.body, "🤖 Tabii. Ne kadar geriye gideyim? Mesela “son iki gün” ya da “son 50 mesaj” diyebilirsin.")

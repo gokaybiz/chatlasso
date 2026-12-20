@@ -1,4 +1,5 @@
 import { DateTime, Option, Schema } from "effect"
+import { ActivityIntentSchema, type ActivityIntent } from "../evidence/activity-reference.js"
 import { MAX_NOTE_CHARS } from "../ports/memory.js"
 import { MAX_UTTERANCE_CHARS } from "../message.js"
 import { hasLetterOperands } from "./count-text.js"
@@ -6,9 +7,10 @@ import { decideSummaryScope, type SummaryDecision, type SummarySlot } from "../s
 import { DEFAULT_HISTORY_MESSAGES, parseCalendarWindow, parseLocalInterval, parseWindow, timeSince, type HistoryWindow, type IntentClockContext } from "../conversation/windows.js"
 
 export const IntentPlanSchema = Schema.Struct({
-  kind: Schema.Literals(["chat", "summary", "ask", "remember", "listNotes", "recall", "forget", "countCharacters", "countWords", "countLetter", "readLink", "weather", "calculate", "project", "help", "clarify", "refuse"]),
+  kind: Schema.Literals(["chat", "summary", "ask", "remember", "listNotes", "recall", "forget", "countCharacters", "countWords", "countLetter", "readLink", "weather", "calculate", "project", "privateIdentity", "help", "clarify", "refuse"]),
   window: Schema.NullOr(Schema.String),
   text: Schema.NullOr(Schema.String),
+  activity: Schema.optional(Schema.NullOr(ActivityIntentSchema)),
   needle: Schema.optional(Schema.NullOr(Schema.String))
 })
 export type IntentPlan = typeof IntentPlanSchema.Type
@@ -31,6 +33,7 @@ export interface AskIntent {
   readonly window: HistoryWindow
   /** A defaulted window may inherit the cutoff of the delivered reply. */
   readonly explicitWindow: boolean
+  readonly activity?: ActivityIntent
 }
 export type ResolvedIntent =
   | { readonly kind: "chat" | "listNotes" | "recall" | "project" | "help" | "clarify" | "refuse" }
@@ -39,7 +42,7 @@ export type ResolvedIntent =
   | { readonly kind: "countCharacters" | "countWords"; readonly text: string }
   | { readonly kind: "countLetter"; readonly text: string; readonly needle: string }
   | { readonly kind: "readLink"; readonly text: string }
-  | { readonly kind: "weather" | "calculate" }
+  | { readonly kind: "weather" | "calculate" | "privateIdentity" }
 
 /** Validate an untrusted semantic proposal and reduce it to a closed host-side action. */
 export function resolveIntent(plan: unknown, utterance: string, max: number, anchor: number, pending?: SummarySlot, clock?: IntentClockContext): ResolvedIntent | undefined {
@@ -51,7 +54,11 @@ export function resolveIntent(plan: unknown, utterance: string, max: number, anc
       (decoded.text !== null && decoded.text.length > MAX_UTTERANCE_CHARS) ||
       (decoded.needle !== undefined && decoded.needle !== null && decoded.needle.length > MAX_UTTERANCE_CHARS)) return
   if (decoded.kind !== "countLetter" && decoded.needle !== undefined && decoded.needle !== null) return
+  if (decoded.kind === "privateIdentity") {
+    return decoded.window === null && decoded.text === null && decoded.activity == null ? { kind: "privateIdentity" } : undefined
+  }
 
+  if (decoded.kind !== "ask" && decoded.activity != null) return
   if (decoded.kind === "summary") {
     // Unused bounded text on an unscoped proposal cannot supply or authorize a summary window.
     if (decoded.window === null) return decideSummaryScope(null, max, anchor, pending)
@@ -66,7 +73,8 @@ export function resolveIntent(plan: unknown, utterance: string, max: number, anc
       const cutoff = DateTime.make(anchor)
       if (Option.isNone(cutoff) || timeSince(cutoff.value, window) === undefined) return
     }
-    return window && { kind: decoded.kind, window, explicitWindow: decoded.window !== null }
+    return window && { kind: decoded.kind, window, explicitWindow: decoded.window !== null,
+      ...(decoded.activity && { activity: decoded.activity }) }
   }
   if (decoded.kind === "countLetter") {
     if (pending || decoded.window !== null || !decoded.text || typeof decoded.needle !== "string" || !decoded.needle) return

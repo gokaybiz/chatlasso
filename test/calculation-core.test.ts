@@ -5,7 +5,7 @@ import { runBot, type ChatDriver, type ChatMessage, type SummaryProvider } from 
 import type { CalculatorService } from "../src/core/ports/calculator.js"
 import { makeNumbatCalculator } from "../src/adapters/calculator/numbat.js"
 import { calculationAnswerMatches, calculationAnswerCoversFinals, expressionCurrencies, resolveCalculationPlan, validRateProvenance } from "../src/core/calculation.js"
-import { makeModelProvider } from "../src/core/model.js"
+import { makeModelProvider, type ModelRequest } from "../src/core/model.js"
 import { resolveIntent } from "../src/core/interaction/intent.js"
 
 const now = Date.UTC(2025, 0, 1)
@@ -14,7 +14,7 @@ const user: ChatMessage = { chatId:"room", threadId:"thread", speaker:"Peer", hi
 const never = () => Effect.die("unexpected")
 const provider: SummaryProvider = {
   summarize: never,
-  planIntent: () => Effect.succeed({ kind:"calculate", window:null, text:null, needle:null }),
+  planIntent: () => Effect.succeed({ kind:"calculate", window:null, text:null, activity:null, needle:null }),
   planCalculation: () => Effect.succeed({ kind:"calculate", calls:[{ expression:"80 * 15 / 100", currencies:[], final:true }], more:false }),
   answerCalculation: () => Effect.succeed({ answer:"15% of 80 is 12." }),
   verifyCalculation: () => Effect.succeed(true)
@@ -27,9 +27,46 @@ const driver: ChatDriver = {
 }
 let replies: string[] = []
 
+test("direct clarification is reconsidered once before tool work", async () => {
+  for (const resolved of [true, false]) {
+    replies = []
+    const rounds: number[] = []
+    const model: SummaryProvider = { ...provider, planCalculation: input => {
+      rounds.push(input.round)
+      if (resolved && input.round === 1) return provider.planCalculation!(input)
+      return Effect.succeed({ kind: "clarify", calls: [], more: false })
+    } }
+    await Effect.runPromise(runBot(driver, model, { botName: "Gokai", defaultLanguage: "en",
+      calculator: resolved ? calculator : { calculate: never } }))
+    assert.deepEqual(rounds, [0, 1])
+    assert.deepEqual(replies, [resolved ? "15% of 80 is 12." : "What would you like me to do?"])
+  }
+})
+
+test("calculation model guidance covers periodic whole-unit allocations and discloses inferred duration", async () => {
+  const requests: ModelRequest<"planCalculation" | "answerCalculation" | "verifyCalculation">[] = []
+  const provider = makeModelProvider(() => Effect.die("unused"), { generateCalculationText: request => Effect.sync(() => {
+    requests.push(request)
+    if (request.operation === "planCalculation") return JSON.stringify({ kind:"calculate", calls:[{ expression:"floor(available / unitPrice / 30)", final:true }], more:false })
+    return request.operation === "answerCalculation" ? '{"answer":"Use the stated 30-day planning assumption."}' : '{"supported":true}'
+  }) })
+  const proposal = await Effect.runPromise(provider.planCalculation!({ utterance:"Allocate a budget across recurring purchases.", observations:[], round:0 }))
+  assert.equal(proposal.kind, "calculate")
+  const packet = { utterance:"Allocate a budget across recurring purchases.", observations:[{ request:{ expression:"floor(available / unitPrice / 30)", currencies:[], final:true }, result:{ value:"2 units" } }] }
+  await Effect.runPromise(provider.answerCalculation!(packet))
+  await Effect.runPromise(provider.verifyCalculation!({ packet, answer:"Use the stated 30-day planning assumption." }))
+  const plan = requests[0]!.instructions
+  assert.match(plan, /Keep units consistent throughout each calculation.*conversions and averages/s)
+  assert.match(plan, /floor or ceil only when the requested whole-unit result requires it/)
+  assert.match(plan, /unspecified.*choose and disclose a reasonable duration.*explicit or exact periods/s)
+  assert.doesNotMatch(plan, /30-day|2\.4 M CAD|8000 USD|10937 CAD/)
+  assert.match(requests[1]!.instructions, /state any inferred planning duration explicitly/)
+  assert.match(requests[2]!.instructions, /require an answer to disclose an inferred planning duration/)
+})
+
 test("calculate intent is strict and does not infer a quantitative operation from arbitrary text", () => {
-  assert.deepEqual(resolveIntent({ kind:"calculate", window:null, text:null, needle:null }, "compute this", 20, now), { kind:"calculate" })
-  assert.equal(resolveIntent({ kind:"calculate", window:"yesterday", text:null, needle:null }, "compute this", 20, now), undefined)
+  assert.deepEqual(resolveIntent({ kind:"calculate", window:null, text:null, activity:null, needle:null }, "compute this", 20, now), { kind:"calculate" })
+  assert.equal(resolveIntent({ kind:"calculate", window:"yesterday", text:null, activity:null, needle:null }, "compute this", 20, now), undefined)
   assert.deepEqual(resolveCalculationPlan({ kind:"calculate", calls:[{ expression:"80 * 15 / 100", currencies:[], final:true }], more:false }),
     { kind:"calculate", calls:[{ expression:"80 * 15 / 100", currencies:[], final:true }], more:false })
   assert.deepEqual(resolveCalculationPlan({ kind:"calculate", calls:[{ expression:"(15 GBP + 18 EUR) -> CAD", currencies:["GBP","EUR","CAD"], final:true }], more:false }),
@@ -49,12 +86,13 @@ test("source explanations get only configured public capabilities and do not fet
     let packet: { publicCapabilities?: string[] } = {}
     let calls = 0
     const model = makeModelProvider(never, {
-      generateIntentText: () => Effect.succeed(JSON.stringify({ kind:"chat", window:null, text:null, needle:null })),
+      generateIntentText: () => Effect.succeed(JSON.stringify({ kind:"chat", window:null, text:null, activity:null, needle:null })),
       generateGeneralText: r => Effect.sync(() => {
         packet = JSON.parse(r.input)
         return JSON.stringify({ status:"answered", answer:"A source explanation." })
       }),
-      ...(mode === "no-hooks" ? {} : { generateCalculationText: never })
+      ...(mode === "no-hooks" ? {} : { generateCalculationText: r => r.operation === "planCalculation"
+        ? Effect.succeed(JSON.stringify({ kind:"nonQuantitative", calls:[], more:false })) : never() })
     })
     const service = { ...(mode === "custom" ? {} : builtIn), calculate: () => { calls++; return never() } }
     await Effect.runPromise(runBot({ ...driver, run: emit => Effect.sync(() => emit({
@@ -96,7 +134,7 @@ test("fresh chat can recover a missed conversion exactly once through the verifi
     const fx = makeNumbatCalculator({ now: () => Date.parse("2026-01-02T12:00:00Z"),
       fetch: async () => { steps.push("rates"); return new Response(xml) } })
     const model = makeModelProvider(never, {
-      generateIntentText: () => Effect.succeed(JSON.stringify({ kind: "chat", window: null, text: null, needle: null })),
+      generateIntentText: () => Effect.succeed(JSON.stringify({ kind: "chat", window: null, text: null, activity: null, needle: null })),
       generateGeneralText: () => Effect.succeed(JSON.stringify({ status, answer: "" })),
       generateCalculationText: r => Effect.sync(() => {
         steps.push(r.operation)
@@ -119,7 +157,7 @@ test("answered numeric drafts are audited and composite FX work uses verified in
   const request = { ...user, speakerKey:"fixture-peer", text:"Gokai, how many periods until a 100 CAD goal with a recurring 100 USD contribution?" }
   const operations: string[] = []
   const model = makeModelProvider(never, {
-    generateIntentText: () => Effect.succeed(JSON.stringify({ kind:"chat", window:null, text:null, needle:null })),
+    generateIntentText: () => Effect.succeed(JSON.stringify({ kind:"chat", window:null, text:null, activity:null, needle:null })),
     generateGeneralText: () => Effect.succeed(JSON.stringify({ status:"answered", answer:"At a rate of 1.4, it takes one period." })),
     generateCalculationText: r => Effect.sync(() => {
       operations.push(r.operation)
@@ -144,7 +182,7 @@ test("numeric incidental chat survives only an explicit nonQuantitative semantic
   replies = []
   const draft = "Take bus 42; the route is safer despite being longer."
   const model: SummaryProvider = { ...provider,
-    planIntent: () => Effect.succeed({ kind:"chat", window:null, text:null, needle:null }),
+    planIntent: () => Effect.succeed({ kind:"chat", window:null, text:null, activity:null, needle:null }),
     answerGeneral: () => Effect.succeed({ status:"answered", answer:draft }),
     planCalculation: () => Effect.succeed({ kind:"nonQuantitative", calls:[], more:false })
   }
@@ -152,10 +190,41 @@ test("numeric incidental chat survives only an explicit nonQuantitative semantic
   assert.deepEqual(replies, [draft])
 })
 
+test("digitless and spelled-out-number drafts receive the same semantic audit", async () => {
+  replies = []
+  const drafts = ["Hello there.", "The trip costs twenty dollars."]
+  let audits = 0
+  const model: SummaryProvider = { ...provider,
+    planIntent: () => Effect.succeed({ kind:"chat", window:null, text:null, activity:null, needle:null }),
+    answerGeneral: question => Effect.succeed({ status:"answered", answer: drafts[question.includes("twenty") ? 1 : 0]! }),
+    planCalculation: () => { audits++; return Effect.succeed({ kind:"nonQuantitative", calls:[], more:false }) }
+  }
+  await Effect.runPromise(runBot({ ...driver, run: emit => Effect.sync(() => {
+    emit({ ...user, id:"greeting", text:"@Gokai say hello" })
+    emit({ ...user, id:"spelled", text:"@Gokai say something about twenty dollars" })
+  }) }, model, { botName:"Gokai", calculator }))
+  assert.equal(audits, 2)
+  assert.deepEqual(replies, drafts)
+})
+
+test("host project and refusal replies are not draft-audited", async () => {
+  for (const status of ["project", "refused"] as const) {
+    replies = []
+    let audits = 0
+    const model: SummaryProvider = { ...provider,
+      planIntent: () => Effect.succeed({ kind:"chat", window:null, text:null, activity:null, needle:null }),
+      answerGeneral: () => Effect.succeed({ status, answer:"" }),
+      planCalculation: () => { audits++; return Effect.succeed({ kind:"nonQuantitative", calls:[], more:false }) }
+    }
+    await Effect.runPromise(runBot(driver, model, { botName:"Gokai", calculator }))
+    assert.equal(audits, 0)
+  }
+})
+
 test("answered numeric drafts fail closed when semantic audit fails", async () => {
   replies = []
   const model: SummaryProvider = { ...provider,
-    planIntent: () => Effect.succeed({ kind:"chat", window:null, text:null, needle:null }),
+    planIntent: () => Effect.succeed({ kind:"chat", window:null, text:null, activity:null, needle:null }),
     answerGeneral: () => Effect.succeed({ status:"answered", answer:"The rate is 1.4." }),
     planCalculation: () => Effect.fail(new Error("planner offline"))
   }
@@ -389,8 +458,9 @@ test("a confirmed native calculation follow-up can revise an operand", async () 
 test("ordinary reasoning stays conversational and never invokes the calculator", async () => {
   replies = []
   const conversational: SummaryProvider = { ...provider,
-    planIntent: () => Effect.succeed({ kind:"chat", window:null, text:null, needle:null }),
-    answerGeneral: () => Effect.succeed({ status:"answered", answer:"A longer distance can still be preferable when the route is safer." })
+    planIntent: () => Effect.succeed({ kind:"chat", window:null, text:null, activity:null, needle:null }),
+    answerGeneral: () => Effect.succeed({ status:"answered", answer:"A longer distance can still be preferable when the route is safer." }),
+    planCalculation: () => Effect.succeed({ kind:"nonQuantitative", calls:[], more:false })
   }
   const forbidden: CalculatorService = { calculate: () => Effect.die("calculator must not be used") }
   await Effect.runPromise(runBot(driver, conversational, { botName:"Gokai", calculator:forbidden }))

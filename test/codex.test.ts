@@ -80,7 +80,7 @@ process.stdin.on("end", () => {
   const record = ${JSON.stringify(stderr)}
   process.stderr.write("x".repeat(256 * 1024) + "\\n" + record.slice(0, 10), () => {
     process.stderr.write(record.slice(10) + "\\n")
-    if (${expected === "success"}) fs.writeFileSync(a[a.indexOf("--output-last-message")+1], '{"kind":"chat","window":null,"text":null,"needle":null}')
+    if (${expected === "success"}) fs.writeFileSync(a[a.indexOf("--output-last-message")+1], '{"kind":"chat","window":null,"text":null,"activity":null,"needle":null}')
     process.exitCode = ${expected === "success" || expected === "invalid_output" ? 0 : 1}
   })
 })`

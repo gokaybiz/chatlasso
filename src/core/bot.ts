@@ -166,6 +166,7 @@ export const runBot = Effect.fn("ChatLasso.run")(function*(driver: ChatDriver, p
     const authorize = authorization.value
     if (Option.isNone(authorize)) { yield* sendReply(message, ui.quotedUnavailable); return true }
     const permission = authorize.value.kind
+    if (permission === "privateIdentity") return true
     if (permission === "ordinary") return false
     if (permission === "clarify") { yield* sendReply(message, ui.clarify); return true }
     if (permission === "refuse") { yield* sendReply(message, replyText(language).generalRefused); return true }
@@ -230,7 +231,7 @@ export const runBot = Effect.fn("ChatLasso.run")(function*(driver: ChatDriver, p
     const window = result.window === null ? { kind: "count" as const, count: Math.min(50, max) } :
       parseWindow(result.window, max) ?? parseCalendarWindow(result.window, message.timestamp)
     if (!window) { yield* sendReply(message, ui.clarify); return true }
-    yield* handleTask({ message, task: { kind: "ask", question: message.text, window, ...(neighborhood && { neighborhood }), subject }, quotedCurrent: stillCurrent, quoted: quoteContext, deliveryCheckpoint })
+    yield* handleTask({ message, task: { kind: "ask", question: message.text, window, ...(result.activity && { activity: result.activity }), ...(neighborhood && { neighborhood }), subject }, quotedCurrent: stillCurrent, quoted: quoteContext, deliveryCheckpoint })
     return true
   })
 
@@ -258,6 +259,7 @@ export const runBot = Effect.fn("ChatLasso.run")(function*(driver: ChatDriver, p
       return
     }
     const action = planned.value
+    if (action.kind === "privateIdentity") return
     if (action.kind === "weather") return yield* handleWeather(message, utterance, language, parent, current, deliveryCheckpoint)
     const calculate = Effect.fnUntraced(function*(reason: "direct" | "calculate" | "unknown" | "audit") {
       const unavailable = reason === "unknown" ? replyText(language).generalUnknown : replyText(language).generalFailed
@@ -278,6 +280,8 @@ export const runBot = Effect.fn("ChatLasso.run")(function*(driver: ChatDriver, p
           if (reason === "audit" && round === 0 && observations.length === 0) return false
           return yield* sendReply(message, unavailable)
         }
+        // Reassess missing inputs once, inside the existing planning budget and before any tool work.
+        if (plan.kind === "clarify" && round === 0 && reason === "direct") continue
         if (plan.kind === "clarify") return reason === "unknown" || observations.length ? yield* sendReply(message, unavailable) : yield* sendReply(message, mentionText(language).clarify)
         if (plan.kind === "unavailable") return yield* sendReply(message, unavailable)
         if (plan.kind === "finish") {
@@ -367,7 +371,7 @@ export const runBot = Effect.fn("ChatLasso.run")(function*(driver: ChatDriver, p
     }
     const inherit = !action.explicitWindow && target?.kind === "grounded" ? target : undefined
     if (inherit) return yield* groundedJob(inherit, message.text)
-    return yield* handleTask({ message, task: { kind: "ask", window: action.window, question: message.text }, followup: target ?? conversationFollowup, deliveryCheckpoint,
+    return yield* handleTask({ message, task: { kind: "ask", window: action.window, question: message.text, ...(action.activity && { activity: action.activity }) }, followup: target ?? conversationFollowup, deliveryCheckpoint,
       ...(!action.explicitWindow && { autoSearch: true as const }) })
   })
 
@@ -389,6 +393,7 @@ export const runBot = Effect.fn("ChatLasso.run")(function*(driver: ChatDriver, p
       if (!parentConfirmed(parent, message)) return
       const interpreted = yield* revisions.generate(message, fillSummaryScope(provider, parent.slot, utterance, { language: parent.language, botName }, parent.root.timestamp, max, maxChars))
       if (Option.isNone(interpreted) || !current() || !parentConfirmed(parent, message)) return
+      if (interpreted.value.kind === "privateIdentity") return
       if (interpreted.value.kind === "not-argument" && route.kind === "addressed") {
         return yield* handleAddressed(message, utterance, questionLanguage(utterance, defaultLanguage), undefined, current, undefined, deliveryCheckpoint)
       }

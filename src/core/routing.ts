@@ -1,5 +1,4 @@
 import { addressedText } from "./interaction/bot-name.js"
-import { asksBotIdentity } from "./interaction/bot-disclosure.js"
 import { isControlText, MAX_UTTERANCE_CHARS, messageBody, type UnifiedData } from "./message.js"
 
 export type Route<Target> =
@@ -27,7 +26,7 @@ export function routeMessage<Target>(message: UnifiedData, name: string, target?
   // A new plain DM has no native parent. A quote may continue only an actual, delivered branch.
   if (addressed === undefined && target === undefined && (!direct || message.replyToId !== undefined)) return
   const utterance = addressed ?? messageBody(message)
-  if (isControlText(utterance) || isControlText(message.text) || isControlText(messageBody(message)) || asksBotIdentity(utterance, name)) return
+  if (isControlText(utterance) || isControlText(message.text) || isControlText(messageBody(message))) return
   if (!utterance || utterance.length > MAX_UTTERANCE_CHARS) return addressed === undefined ? undefined : { kind: "help" }
   if (addressed === undefined && target !== undefined) return { kind: "continue", utterance, target }
   return { kind: "addressed", utterance, target }

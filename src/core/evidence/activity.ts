@@ -2,24 +2,9 @@ import { Effect } from "effect"
 import type { ChatMessage } from "../message.js"
 import { sampledTopics, type TopicInput, type TopicReport } from "./activity-topics.js"
 import { copyFor } from "../i18n/catalog.js"
-import { senderHashOf } from "./sender-privacy.js"
 import { normalizedWords } from "./participants.js"
+import { senderHashOf } from "./sender-privacy.js"
 import { share, type ActivityIntent, type ActivityRow, type ActivitySnapshot } from "./activity-reference.js"
-
-/** Recognize a distribution across speakers, not every question containing 'percentage' or 'top'. */
-export function activityIntent(question: string): ActivityIntent | undefined {
-  const q = normalizedWords(question).join(" ")
-  const people = /\b(?:who|each|participants?|members?|speakers?|users?|kim\w*|kisi\w*|katilimci\w*|uye\w*|deltagar\w*|vem|participantes?|quien\w*|miembr\w*)\b/u.test(q)
-  const messages = /\b(?:messages?|posts?|mesaj\w*|meddelande\w*|mensajes?)\b/u.test(q)
-  const activity = /\b(?:participation|activity|active|aktif\w*|katilim\w*|aktiv\w*|actividad|activ[oa]s?|participacion)\b/u.test(q.replace(/\bkatilimci\w*\b/gu, ""))
-  const rank = /\b(?:share\w*|percent\w*|counts?|how many|most|rank\w*|top|leaderboard|yuzde\w*|oran\w*|sirala\w*|kac|ne kadar|en (?:cok|aktif)|andel\w*|flest|mest|porcentaje\w*|mas)\b/u.test(q) || question.includes("%")
-  // Accents are folded: Turkish “konuşmalar” (conversations) is not “konular” (topics).
-  const topics = people && /\b(?:topics?|subjects?|konu(?:lar\w*|ya|yu|da|dan|nun|yla|su(?:nu|na|nda|ndan|nun)?)?|amne\w*|temas?)\b/u.test(q) && /\b(?:each|which|who|per|hangi|kim\w*|varje|cada)\b/u.test(q)
-  const perSpeaker = people || /\b(?:by speaker|leaderboard|grup\w*|group|top \d+|ilk \d+)\b/u.test(q)
-  if (!topics && !(perSpeaker && rank && (activity || messages))) return
-  const requested = [...q.matchAll(/\b(?:top|ilk|topp)\s+(\d+)\b/gu)].at(-1)?.[1]
-  return { topics, top: requested ? Math.max(1, Math.min(10, Number(requested))) : 10 }
-}
 
 const inline = (s: string, limit: number) => s.slice(0, limit).replace(/[\p{C}\s]+/gu, " ").replace(/[*_`~@]/gu, "").trim()
 const stop = new Set(normalizedWords("the and for that this with from have were they them their about into what which when where who how you your are was has had not but all can will just today said discuss ile için gibi daha veya olan olarak konu konular hangi nedir nasıl bir bu şu ve da de mi ne kim çok var yok diye sonra önce evet hayır bence zaten böyle şöyle şöyleki şimdi biraz bugün kadar hakkında konuşalım konuşuyoruz benim senin bizim sizin değil bunu buna yine aynı yani mesaj abi tamam güzel ben sen biz siz ama hem için att och det den med som till inte har finns para por una uno las los del que con como hoy"))
