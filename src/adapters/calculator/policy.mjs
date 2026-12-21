@@ -17,10 +17,17 @@ function allowedIdentifier(token, currencyCodes) {
   return false
 }
 
+const tokenize = expression => expression.match(/(?:\d(?:[\d_]*\d)?(?:\.\d(?:[\d_]*\d)?)?|\.\d(?:[\d_]*\d)?)(?:[eE][+-]?\d+)?|[\p{L}_][\p{L}\p{M}\p{N}_]*|[°µμΩ′″%€$£¥‰]|->|[+*/^(),-]/gu) ?? []
+
+export function unsupportedIdentifiers(expression, currencyCodes) {
+  return tokenize(expression).filter(token => /^[\p{L}_°µμΩ′″%€$£¥‰]/u.test(token) &&
+    token !== "periods" && !allowedIdentifier(token, currencyCodes))
+}
+
 export function validate(expression, currencyCodes = []) {
   if (typeof expression !== "string" || expression.length < 1 || expression.length > 256 || !/^[\p{L}\p{N}\p{M}\p{Zs}_.,+*/^(),%°µμΩ′″€$£¥‰>-]+$/u.test(expression)) fail()
   if (expression.includes("**")) fail()
-  const tokens = expression.match(/(?:\d(?:[\d_]*\d)?(?:\.\d(?:[\d_]*\d)?)?|\.\d(?:[\d_]*\d)?)(?:[eE][+-]?\d+)?|[\p{L}_][\p{L}\p{M}\p{N}_]*|[°µμΩ′″%€$£¥‰]|->|[+*/^(),-]/gu) ?? []
+  const tokens = tokenize(expression)
   if (!tokens.length || tokens.length > 96 || tokens.join("") !== expression.replace(/\s+/gu, "")) fail()
   let depth = 0
   for (let i = 0; i < tokens.length; i++) {

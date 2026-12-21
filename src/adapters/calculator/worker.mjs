@@ -18,19 +18,24 @@ function cleanResult(html) {
   return `${value}${match[2] ? ` ${match[2]}` : ""}`
 }
 
-parentPort.on("message", async ({ expression, currencies, ratesXml }) => {
+parentPort.on("message", async ({ expression, expressions, currencies, ratesXml }) => {
   try {
-    validate(expression, currencies)
+    const inputs = expressions ?? [expression]
+    if (!Array.isArray(inputs) || inputs.length < 1 || inputs.length > 6) fail()
+    for (const input of inputs) validate(input, currencies)
     const wasm = await readFile(new URL("./vendor/numbat_wasm_bg.wasm", import.meta.url))
     if (wasm.byteLength > MAX_WASM) fail()
     initSync({ module: wasm })
     const numbat = Numbat.new(true, false, FormatType.Html)
     if (ratesXml) numbat.set_exchange_rates(ratesXml)
-    let result = cleanResult(numbat.interpret(expression).output).replace(/ ([€$¥£])$/, (_, symbol) =>
-      ` ${{ '€': 'EUR', '$': 'USD', '¥': 'JPY', '£': 'GBP' }[symbol]}`)
-    const temperatureTarget = /->\s*(°[CF])\s*$/.exec(expression)?.[1]
-    if (temperatureTarget && /^[-+]?(?:\d+(?:\.\d+)?|\.\d+)(?:e[-+]?\d+)?$/i.test(result)) result += ` ${temperatureTarget}`
-    parentPort.postMessage({ ok: true, value: result })
+    const values = inputs.map(input => {
+      let result = cleanResult(numbat.interpret(input).output).replace(/ ([€$¥£])$/, (_, symbol) =>
+        ` ${{ '€': 'EUR', '$': 'USD', '¥': 'JPY', '£': 'GBP' }[symbol]}`)
+      const temperatureTarget = /->\s*(°[CF])\s*$/.exec(input)?.[1]
+      if (temperatureTarget && /^[-+]?(?:\d+(?:\.\d+)?|\.\d+)(?:e[-+]?\d+)?$/i.test(result)) result += ` ${temperatureTarget}`
+      return result
+    })
+    parentPort.postMessage({ ok: true, value: values[0], values })
   } catch {
     parentPort.postMessage({ ok: false })
   }

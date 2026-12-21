@@ -23,7 +23,7 @@ import { isEligibleQuotedOriginal, QuotedAuthorizeResultSchema, QuotedResolveRes
 import type { SummaryDecision } from "./summary/scope.js"
 import { makeWeatherHandler } from "./weather/handler.js"
 import { emitRoutingTrace } from "./ports/routing-trace.js"
-import { type CalculationInput, CalculationInputSchema, CalculationPacketSchema, resolveCalculationPlan, calculationAnswerCoversFinals, calculationPlanUsesDependencies, validRateProvenance, type CalculationPacket } from "./calculation.js"
+import { type CalculationInput, CalculationInputSchema, CalculationPacketSchema, resolveCalculationPlan, calculationAnswerCoversFinals, calculationPlanUsesDependencies, validRateProvenance, expressionCurrencies, completeAdjacentCurrencyRates, rejectedPlanExpressions, type CalculationPacket } from "./calculation.js"
 
 export type { TopicInput, TopicReport } from "./evidence/activity-topics.js"
 export { SummarySchema, type Summary } from "./summary/content.js"
@@ -273,20 +273,48 @@ export const runBot = Effect.fn("ChatLasso.run")(function*(driver: ChatDriver, p
       const expressions = new Set<string>()
       let finished = false
       let correction: CalculationInput["correction"]
+      let expressionCorrectionUsed = false
+      const rejectedCode = (invalid: readonly string[]): CalculationInput["correction"] => {
+        const expressions = [...new Set(invalid)].slice(0, 6)
+        const names = expressions.flatMap(expression => calculator.unsupportedIdentifiers?.(expression) ?? [])
+        return { kind: "invalidExpression", expressions, ...(names.length && {
+          unsupportedIdentifiers: [...new Set(names)].slice(0, 8).map(name => name.slice(0, 64))
+        }) }
+      }
+      let verifiedSteps: CalculationPacket["steps"]
       for (let round = 0; round < 3 && !finished; round++) {
         const input = { utterance, ...(intentParent && { parent: intentParent }), observations: [...observations], round, ...(correction && { correction }) }
         correction = undefined
         if (JSON.stringify(input).length > maxChars || Option.isNone(Schema.decodeUnknownOption(CalculationInputSchema, { onExcessProperty: "error" })(input))) return yield* sendReply(message, unavailable)
         const planned = yield* revisions.generate(message, provider.planCalculation(input, { language, botName }).pipe(
-          Effect.map(resolveCalculationPlan), Effect.catch(() => Effect.succeed(null))))
+          Effect.catch(() => Effect.succeed(null))))
         if (Option.isNone(planned) || !current() || (contextParent && !parentConfirmed(contextParent, message))) return
-        const plan = planned.value
-        if (!plan) {
-          if (plan === undefined && observations.length && round < 2) {
+        if (planned.value === null) return yield* sendReply(message, unavailable)
+        const resolvedPlan = resolveCalculationPlan(planned.value)
+        if (!resolvedPlan) {
+          const invalid = calculator.preflight ? rejectedPlanExpressions(planned.value) : []
+          if (invalid.length && !expressionCorrectionUsed && round < 2) {
+            expressionCorrectionUsed = true
+            correction = rejectedCode(invalid)
+            continue
+          }
+          if (!expressionCorrectionUsed && observations.length && round < 2) {
             correction = "invalidPlan"
             continue
           }
           return yield* sendReply(message, unavailable)
+        }
+        const plan = typeof calculator.calculateWithBreakdown === "function"
+          ? completeAdjacentCurrencyRates(resolvedPlan) : resolvedPlan
+        if (plan.kind === "calculate" && typeof calculator.preflight === "function") {
+          const invalid = plan.calls.flatMap((call, index) => calculator.preflight!({ expression: call.expression, currencies: call.currencies },
+            index === plan.calls.length - 1 ? plan.steps?.map(step => step.expression) : undefined).slice(0, 6))
+          if (invalid.length) {
+            if (expressionCorrectionUsed || round >= 2) return yield* sendReply(message, unavailable)
+            expressionCorrectionUsed = true
+            correction = rejectedCode(invalid)
+            continue
+          }
         }
         if (plan.kind === "nonQuantitative") {
           if (pending && round === 0 && (action.kind === "chat" || action.kind === "clarify")) return "unrelated" as const
@@ -335,13 +363,32 @@ export const runBot = Effect.fn("ChatLasso.run")(function*(driver: ChatDriver, p
         for (const call of plan.calls) {
           expressions.add(call.expression)
           const request = { expression: call.expression, currencies: call.currencies }
-          const result = yield* revisions.generate(message, calculator.calculate(request).pipe(Effect.catch(() => Effect.succeed(undefined))))
-          if (Option.isNone(result) || !current() || (contextParent && !parentConfirmed(contextParent, message))) return
-          if (!result.value || !validRateProvenance(request, result.value)) return yield* sendReply(message, unavailable)
-          observations.push({ request: { ...request, final: call.final, ...(call.period && { period: call.period }) }, result: result.value })
+          if (plan.steps?.length) {
+            if (!call.final || typeof calculator.calculateWithBreakdown !== "function" || observations.length + 1 + plan.steps.length > 6) return yield* sendReply(message, unavailable)
+            const detailed = yield* revisions.generate(message, calculator.calculateWithBreakdown(request, plan.steps.map(step => step.expression))
+              .pipe(Effect.catch(() => Effect.succeed(undefined))))
+            if (Option.isNone(detailed) || !current() || (contextParent && !parentConfirmed(contextParent, message))) return
+            const result = detailed.value
+            if (!result || !Array.isArray(result.steps) || result.steps.length !== plan.steps.length || !validRateProvenance(request, result.result)) return yield* sendReply(message, unavailable)
+            const steps = plan.steps.map((step, index) => {
+              const stepRequest = { expression: step.expression, currencies: expressionCurrencies(step.expression) }
+              const stepResult = result.steps[index]
+              return stepResult && validRateProvenance(stepRequest, stepResult)
+                ? { label: step.label, request: { ...stepRequest, final: false }, result: stepResult }
+                : undefined
+            })
+            if (steps.some(step => !step)) return yield* sendReply(message, unavailable)
+            observations.push({ request: { ...request, final: call.final, ...(call.period && { period: call.period }) }, result: result.result })
+            verifiedSteps = steps as NonNullable<typeof verifiedSteps>
+          } else {
+            const result = yield* revisions.generate(message, calculator.calculate(request).pipe(Effect.catch(() => Effect.succeed(undefined))))
+            if (Option.isNone(result) || !current() || (contextParent && !parentConfirmed(contextParent, message))) return
+            if (!result.value || !validRateProvenance(request, result.value)) return yield* sendReply(message, unavailable)
+            observations.push({ request: { ...request, final: call.final, ...(call.period && { period: call.period }) }, result: result.value })
+          }
           observationRounds.push(round)
-          const rateDates = new Set(observations.filter(item => item.request.currencies.length).map(item => item.result.rateDate))
-          if (rateDates.size > 1 || (rateDates.has(undefined) && observations.some(item => item.request.currencies.length))) return yield* sendReply(message, unavailable)
+          const rateDates = new Set([...observations, ...(verifiedSteps ?? [])].filter(item => item.request.currencies.length).map(item => item.result.rateDate))
+          if (rateDates.size > 1 || (rateDates.has(undefined) && [...observations, ...(verifiedSteps ?? [])].some(item => item.request.currencies.length))) return yield* sendReply(message, unavailable)
         }
         if (!plan.more) {
           if (!observations.some(observation => observation.request.final)) return yield* sendReply(message, unavailable)
@@ -349,7 +396,7 @@ export const runBot = Effect.fn("ChatLasso.run")(function*(driver: ChatDriver, p
         } else if (round === 2 || observations.length >= 6) return yield* sendReply(message, unavailable)
       }
       if (!finished || !current() || (contextParent && !parentConfirmed(contextParent, message))) return
-      const rawPacket = { utterance, ...(intentParent && { parent: intentParent }), observations: [...observations] }
+      const rawPacket = { utterance, ...(intentParent && { parent: intentParent }), observations: [...observations], ...(verifiedSteps && { steps: verifiedSteps }) }
       const decodedPacket = Schema.decodeUnknownOption(CalculationPacketSchema, { onExcessProperty: "error" })(rawPacket)
       if (Option.isNone(decodedPacket)) return yield* sendReply(message, unavailable)
       const packet = decodedPacket.value
@@ -365,7 +412,17 @@ export const runBot = Effect.fn("ChatLasso.run")(function*(driver: ChatDriver, p
         }).format(count)
         return [`⏱ ${estimated ? "≈ " : ""}${duration}`]
       })
-      const checkedText = [answerText, ...periods].join("\n")
+      const stepLines = packet.steps?.map(({ label, request, result }) => {
+        const expression = request.expression.replace(/\s*->\s*[A-Z]{3}$/, "")
+        const line = `${expression} ${result.rateDate ? "≈" : "→"} ${result.value}`
+        return label ? `${label}: ${line}` : line
+      }) ?? []
+      const final = packet.observations.find(item => item.request.final)
+      const formula = final && packet.steps?.length &&
+        !packet.steps.some(step => step.request.expression === final.request.expression)
+        ? [`${final.request.expression.replace(/\s*->\s*[A-Z]{3}$/, "")} ${final.result.rateDate ? "≈" : "→"} ${final.result.value}`] : []
+      const checkedText = [...periods, ...stepLines, ...formula, answerText].join("\n")
+      if (checkedText.length > 1200) return yield* sendReply(message, unavailable)
       const check = { packet, answer: checkedText }
       const verified = yield* revisions.generate(message, provider.verifyCalculation(check, { language, botName }).pipe(
         Effect.mapError(() => new Error("Calculation verification unavailable")),

@@ -16,6 +16,13 @@ const run = (calculator: ReturnType<typeof makeNumbatCalculator>, expression: st
 test("bundled Numbat calculates math and unit conversions in an isolated worker", async () => {
   const calculator = makeNumbatCalculator({ fetch: fixtureFetch as typeof fetch, now: () => now })
   assert.equal((await run(calculator, "2 + 2")).value, "4")
+  const detailed = await Effect.runPromise(calculator.calculateWithBreakdown!({ expression: "10 EUR -> SEK", currencies: ["EUR", "SEK"] }, ["1 EUR -> SEK", "2 km -> m"]))
+  assert.deepEqual(detailed, {
+    result: { value: "110 SEK", rateDate: "2026-01-02" },
+    steps: [{ value: "11 SEK", rateDate: "2026-01-02" }, { value: "2000 m" }]
+  })
+  await assert.rejects(Effect.runPromise(calculator.calculateWithBreakdown!({ expression: "10 EUR -> SEK", currencies: ["EUR", "SEK"] }, ["1 USD -> SEK"])))
+  await assert.rejects(Effect.runPromise(calculator.calculateWithBreakdown!({ expression: "2 + 2", currencies: [] }, Array(6).fill("1 + 1"))))
   // The average month is longer than 30 days. A fixed divisor would yield 10.
   assert.equal((await run(calculator, "floor(600 / (2 * (month / day)))")).value, "9")
   assert.equal((await run(calculator, "50 m / (5 km/h) -> s")).value, "36 s")

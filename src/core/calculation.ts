@@ -17,10 +17,20 @@ export const CalculationCallSchema = Schema.Struct({
   period: Schema.optional(PeriodBindingSchema)
 })
 export type CalculationCall = typeof CalculationCallSchema.Type
+export const CalculationStepSchema = Schema.Struct({
+  label: Schema.optional(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(48))),
+  expression: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(256))
+})
+export const CalculationSteps = Schema.Array(Schema.Struct({
+  label: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(48)),
+  expression: CalculationStepSchema.fields.expression
+})).check(Schema.isMaxLength(5))
+const CalculationPlanSteps = Schema.Array(CalculationStepSchema).check(Schema.isMaxLength(5))
 export const CalculationPlanSchema = Schema.Struct({
   kind: Schema.Literals(["calculate", "finish", "clarify", "unavailable", "nonQuantitative"]),
   calls: Schema.Array(CalculationCallSchema).check(Schema.isMaxLength(6)),
   more: Schema.Boolean,
+  steps: Schema.optional(CalculationPlanSteps),
   question: Schema.optional(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(500)))
 })
 export type CalculationPlan = typeof CalculationPlanSchema.Type
@@ -28,7 +38,8 @@ export type CalculationPlan = typeof CalculationPlanSchema.Type
 export const CalculationProposalSchema = Schema.Struct({
   kind: CalculationPlanSchema.fields.kind,
   more: CalculationPlanSchema.fields.more,
-  calls: Schema.Array(Schema.Struct({ expression: CalculationCallSchema.fields.expression, final: Schema.Boolean })).check(Schema.isMaxLength(6))
+  calls: Schema.Array(Schema.Struct({ expression: CalculationCallSchema.fields.expression, final: Schema.Boolean })).check(Schema.isMaxLength(6)),
+  steps: Schema.optional(CalculationSteps)
 })
 export const CalculationObservationSchema = Schema.Struct({
   request: Schema.Struct({ expression: Schema.String.check(Schema.isMaxLength(256)), currencies: Schema.Array(Code).check(Schema.isMaxLength(6)), final: Schema.Boolean, period: Schema.optional(PeriodBindingSchema) }),
@@ -47,14 +58,20 @@ export const CalculationInputSchema = Schema.Struct({
   utterance: Schema.String.check(Schema.isMaxLength(2000)),
   parent: Schema.optional(CalculationParentSchema),
   observations: Schema.Array(CalculationObservationSchema).check(Schema.isMaxLength(6)),
-  correction: Schema.optional(Schema.Literals(["invalidPlan", "unusedResult", "repeatedCall", "missingInputs"])),
+  correction: Schema.optional(Schema.Union([
+    Schema.Literals(["invalidPlan", "unusedResult", "repeatedCall", "missingInputs"]),
+    Schema.Struct({ kind: Schema.Literal("invalidExpression"),
+      unsupportedIdentifiers: Schema.optional(Schema.Array(Schema.String.check(Schema.isMaxLength(64))).check(Schema.isMaxLength(8))),
+      expressions: Schema.Array(Schema.String.check(Schema.isMaxLength(256))).check(Schema.isMinLength(1), Schema.isMaxLength(6)) })
+  ])),
   round: Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 2 }))
 })
 export type CalculationInput = typeof CalculationInputSchema.Type
 export const CalculationPacketSchema = Schema.Struct({
   utterance: Schema.String.check(Schema.isMaxLength(2000)),
   parent: Schema.optional(CalculationParentSchema),
-  observations: Schema.Array(CalculationObservationSchema).check(Schema.isMinLength(1), Schema.isMaxLength(6))
+  observations: Schema.Array(CalculationObservationSchema).check(Schema.isMinLength(1), Schema.isMaxLength(6)),
+  steps: Schema.optional(Schema.Array(Schema.Struct({ label: CalculationStepSchema.fields.label, request: CalculationObservationSchema.fields.request, result: CalculationObservationSchema.fields.result })).check(Schema.isMaxLength(5)))
 })
 export type CalculationPacket = typeof CalculationPacketSchema.Type
 export const CalculationAnswerSchema = Schema.Struct({ answer: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(1200)) })
@@ -63,14 +80,59 @@ export const CalculationCheckSchema = Schema.Struct({ packet: CalculationPacketS
 export const CalculationVerdictSchema = Schema.Struct({ supported: Schema.Boolean })
 
 const decodePlan = Schema.decodeUnknownOption(CalculationPlanSchema, { onExcessProperty: "error" })
+// A malformed conversion can fail structural validation before adapter
+// preflight. Only return expressions from a schema-checked proposal.
+export function rejectedPlanExpressions(proposal: unknown): readonly string[] {
+  const decoded = decodePlan(proposal)
+  if (Option.isNone(decoded)) return []
+  const { steps, ...primary } = decoded.value
+  if (primary.kind !== "calculate") return []
+  const invalid = primary.calls.filter(call => {
+    if (call.period || /(?<![\w.])periods(?![\w.])/.test(call.expression)) {
+      return !resolveCalculationPlan({ ...primary, calls: [call] })
+    }
+    const currencies = expressionCurrencies(call.expression)
+    return currencies.length && !currencies.includes(conversionTarget(call.expression) ?? "") &&
+      !dimensionlessCurrencyRatio(call.expression)
+  })
+  if (invalid.length) return invalid.map(call => call.expression)
+  if (!steps?.length || primary.more || primary.calls.length !== 1 ||
+      !primary.calls[0]?.final || !resolveCalculationPlan(primary)) return []
+  return steps.filter(step => !resolveCalculationPlan({ ...primary, steps: [step] })).map(step => step.expression)
+}
+
+export function completeAdjacentCurrencyRates(plan: CalculationPlan): CalculationPlan {
+  if (plan.kind !== "calculate" || plan.more || plan.calls.length !== 1 || !plan.calls[0]!.final) return plan
+  const expression = plan.calls[0]!.expression
+  const currencies = expressionCurrencies(expression)
+  const target = conversionTarget(expression)
+  if (currencies.length < 3 || !target || !currencies.includes(target)) return plan
+  const ordered = [...currencies.filter(code => code !== target), target]
+  const required = ordered.slice(0, -1).map((code, index) => ({
+    expression: `1 ${code} -> ${ordered[index + 1]!}`
+  }))
+  const existing = plan.steps ?? []
+  const rates = required.map(step => existing.find(candidate => candidate.expression === step.expression) ?? step)
+  const seen = new Set(rates.map(step => step.expression))
+  const rest = existing.filter(step => {
+    if (/^\s*1\s*([A-Z]{3})\s*->\s*\1\s*$/.test(step.expression)) return false
+    if (seen.has(step.expression)) return false
+    seen.add(step.expression)
+    return true
+  })
+  return { ...plan, steps: [...rates, ...rest].slice(0, 5) }
+}
+
 export function resolveCalculationPlan(proposal: unknown): CalculationPlan | undefined {
   const decoded = decodePlan(proposal)
   if (Option.isNone(decoded)) return
   const value = decoded.value
   if (value.question !== undefined && value.kind !== "clarify") return
+  if (value.kind !== "calculate" && value.steps?.length) return
   if (value.kind !== "calculate") return value.calls.length === 0 && !value.more ? value : undefined
-  if (!value.calls.length || new Set(value.calls.map(call => call.expression)).size !== value.calls.length) return
-  const calls = []
+  if (!value.calls.length || new Set(value.calls.map(call => call.expression)).size !== value.calls.length ||
+      (value.steps?.length && (value.more || value.calls.length !== 1 || !value.calls[0]!.final))) return
+  const calls: CalculationPlan["calls"][number][] = []
   for (const call of value.calls) {
     const token = /(?<![\w.])periods(?![\w.])/g
     const matches = [...call.expression.matchAll(token)]
@@ -97,7 +159,44 @@ export function resolveCalculationPlan(proposal: unknown): CalculationPlan | und
     if (unique.length && (!target || !unique.includes(target)) && !dimensionlessCurrencyRatio(expression)) return
     calls.push({ ...call, expression, currencies: unique })
   }
-  return { ...value, calls }
+  const steps: NonNullable<CalculationPlan["steps"]>[number][] = []
+  for (const step of value.steps ?? []) {
+    if (step.label !== undefined && !/^[\p{L}][\p{L}\p{M} .,;:’'-]*[\p{L}\p{M}]$/u.test(step.label)) return
+    const matches = [...step.expression.matchAll(/(?<![\w.])periods(?![\w.])/g)]
+    let expression = step.expression
+    if (matches.length) {
+      if (matches.length !== 1) return
+      const start = matches[0]!.index!
+      const left = expression.slice(0, start).trimEnd()
+      const right = expression.slice(start + "periods".length).trimStart()
+      if (!(left.endsWith("*") || right.startsWith("*")) ||
+          (left && !/[(*+\-]$/.test(left)) || (right && !/^[)*+\-/]/.test(right))) return
+      const count = calls.find(call => call.final && call.period)?.period?.count
+      if (count === undefined || (count > 1 && [...expression.matchAll(numericTokens)].some(match =>
+        Math.abs(numericValue(match[0])) === count &&
+        !/^\s*\p{L}/u.test(expression.slice(match.index! + match[0].length))))) return
+      expression = expression.replace(/(?<![\w.])periods(?![\w.])/g, `(${count})`)
+    }
+    const currencies = expressionCurrencies(expression)
+    // The host already renders the final expression. Do not execute a
+    // targetless copy as a second, ambiguous mixed-currency conversion.
+    if (currencies.length > 1 && !expression.includes("->")) {
+      const final = calls[0]!.expression
+      const body = final.replace(/\s*->\s*[A-Z]{3}\s*$/, "").trim()
+      if (body !== final.trim() && (body === expression.trim() || body === `(${expression.trim()})`)) continue
+    }
+    // An amount in one currency needs no exchange. Make its display unit
+    // explicit and let Numbat reject any incompatible result dimension.
+    if (currencies.length === 1 && !expression.includes("->") && !dimensionlessCurrencyRatio(expression)) {
+      expression = `(${expression}) -> ${currencies[0]}`
+      if (expression.length > 256) return
+    }
+    const target = conversionTarget(expression)
+    if (currencies.length && (!target || !currencies.includes(target) ||
+        currencies.some(code => !calls[0]!.currencies.includes(code)))) return
+    steps.push({ ...step, expression })
+  }
+  return { ...value, calls, ...(value.steps && { steps }) }
 }
 
 export function validRateProvenance(request: CalculationRequest, result: CalculationResult): boolean {

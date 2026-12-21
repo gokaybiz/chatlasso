@@ -70,7 +70,7 @@ test("the built-in planner can ask for one missing quantity and accept a reply w
     inputs.push(JSON.parse(r.input))
     return JSON.stringify(inputs.length === 1
       ? { kind:"clarify", calls:[], more:false, question }
-      : { quantities:"Three tickets", decision:{ kind:"calculate", calls:[{ expression:"3 * 7 EUR", currencyTarget:"EUR", period:null, final:true }], more:false } })
+      : { quantities:"Three tickets", decision:{ kind:"calculate", breakdown:{ kind:"direct" }, calls:[{ expression:"3 * 7 EUR", currencyTarget:"EUR", period:null, final:true }], more:false } })
   }) })
   const conversation: ChatDriver = { ...driver, providesReplyIds:true,
     run: emit => Effect.gen(function*() {
@@ -208,7 +208,7 @@ test("resumed period bindings execute their exact count and reject missing or mi
   const parent = { question:"How much for recurring items?", response:"How many per period?", clarifications:[{ prompt:"How many per period?", answer:"Two" }] }
   for (const [count, estimated] of [[4, true], [11, false]] as const) {
     const model = makeModelProvider(never, { generateCalculationText: request => Effect.succeed(request.operation === "planCalculation"
-      ? JSON.stringify({ quantities:"Two items per period", decision:{ kind:"calculate", more:false,
+      ? JSON.stringify({ quantities:"Two items per period", decision:{ kind:"calculate", breakdown:{ kind:"direct" }, more:false,
         calls:[{ expression:"2 * periods", currencyTarget:null, final:true, period:{ count, unit:"week", estimated } }] } })
       : JSON.stringify({ result:`${count * 2} units` })) })
     const proposal = await Effect.runPromise(model.planCalculation!({ utterance:"Two", parent, observations:[], round:0 }))
@@ -248,7 +248,7 @@ test("host executes and publishes the bound period, while verification sees only
       return Effect.succeed({ answer:"10 units" })
     },
     verifyCalculation: input => {
-      assert.equal(input.answer, "10 units\n⏱ ≈ 5 days")
+      assert.equal(input.answer, "⏱ ≈ 5 days\n10 units")
       assert.deepEqual(input.packet.observations[0]?.request.period, { count:5, unit:"day", estimated:true })
       return Effect.succeed(true)
     }
@@ -258,7 +258,7 @@ test("host executes and publishes the bound period, while verification sees only
     return Effect.succeed({ value:"10 units" })
   } } }))
   assert.equal(requested, "2 * (5)")
-  assert.deepEqual(replies, ["10 units\n⏱ ≈ 5 days"] )
+  assert.deepEqual(replies, ["⏱ ≈ 5 days\n10 units"] )
 })
 
 test("dependent products apply typed rounding after scaling and keep unit ratios symbolic", async () => {

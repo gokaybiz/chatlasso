@@ -1,6 +1,6 @@
 import { Effect } from "effect"
 import { Worker } from "node:worker_threads"
-import { validate } from "./policy.mjs"
+import { unsupportedIdentifiers, validate } from "./policy.mjs"
 import type { CalculationRequest, CalculatorService } from "../../core/ports/calculator.js"
 import { conversionTarget, dimensionlessCurrencyRatio, expressionCurrencies, finiteScalar, resultUnit } from "../../core/ports/calculator-contract.js"
 
@@ -76,6 +76,26 @@ function validateRequest(request: CalculationRequest): string[] {
   return codes
 }
 
+function validStep(expression: string, currencies: readonly string[]): boolean {
+  const found = expressionCurrencies(expression)
+  if (found.some(code => !currencies.includes(code))) return false
+  validate(expression, found)
+  const target = conversionTarget(expression)
+  return !found.length || (!!target && found.includes(target)) || dimensionlessCurrencyRatio(expression)
+}
+
+function preflight(request: CalculationRequest, expressions: readonly string[] = []): readonly string[] {
+  const rejected: string[] = []
+  try { validateRequest(request) } catch { rejected.push(typeof request?.expression === "string" ? request.expression.slice(0, 256) : "") }
+  const currencies = Array.isArray(request?.currencies) ? request.currencies : []
+  for (const expression of expressions.slice(0, 6)) {
+    try {
+      if (typeof expression !== "string" || !validStep(expression, currencies)) rejected.push(typeof expression === "string" ? expression.slice(0, 256) : "")
+    } catch { rejected.push(typeof expression === "string" ? expression.slice(0, 256) : "") }
+  }
+  return rejected.slice(0, 6)
+}
+
 export function makeNumbatCalculator(options: NumbatCalculatorOptions = {}): CalculatorService {
   const fetcher = options.fetch ?? globalThis.fetch
   const now = options.now ?? Date.now
@@ -109,20 +129,20 @@ export function makeNumbatCalculator(options: NumbatCalculatorOptions = {}): Cal
     cache.put(rates)
     return rates
   }
-  const runWorker = async (signal: AbortSignal, expression: string, currencies: readonly string[], rates?: Rates) => {
+  const runWorker = async (signal: AbortSignal, expression: string, currencies: readonly string[], rates?: Rates, expressions?: readonly string[]) => {
     const target = conversionTarget(expression)
     const dimensionlessRatio = dimensionlessCurrencyRatio(expression)
     const worker = new Worker(new URL("./worker.mjs", import.meta.url), {
       resourceLimits: { maxOldGenerationSizeMb: 48, maxYoungGenerationSizeMb: 16, stackSizeMb: 4 },
       execArgv: []
     })
-    return await new Promise<{ readonly value: string }>((resolve, reject) => {
+    return await new Promise<{ readonly value: string; readonly values?: readonly string[] }>((resolve, reject) => {
       let settled = false
-      const finish = (error?: Error, value?: string) => {
+      const finish = (error?: Error, value?: string, values?: readonly string[]) => {
         if (settled) return
         settled = true; clearTimeout(timer); signal.removeEventListener("abort", abort)
         void worker.terminate()
-        if (error || value === undefined) reject(failed()); else resolve({ value })
+        if (error || value === undefined) reject(failed()); else resolve({ value, ...(values && { values }) })
       }
       const abort = () => finish(failed())
       const timer = setTimeout(() => finish(failed()), CALCULATION_TIMEOUT_MS)
@@ -131,15 +151,55 @@ export function makeNumbatCalculator(options: NumbatCalculatorOptions = {}): Cal
         if (typeof message !== "object" || message === null || !("ok" in message) || message.ok !== true || !("value" in message) || typeof message.value !== "string") finish(failed())
         else if (currencies.length && dimensionlessRatio && !finiteScalar(message.value)) finish(failed())
         else if (currencies.length && !dimensionlessRatio && (!target || !message.value.endsWith(` ${target}`))) finish(failed())
-        else finish(undefined, message.value)
+        else if (expressions && (!("values" in message) || !Array.isArray(message.values) || message.values.length !== expressions.length || message.values.some((value: unknown) => typeof value !== "string"))) finish(failed())
+        else finish(undefined, message.value, expressions && "values" in message ? message.values as readonly string[] : undefined)
       })
       worker.once("error", () => finish(failed()))
       worker.once("exit", code => { if (code !== 0) finish(failed()) })
-      worker.postMessage({ expression, currencies, ratesXml: rates?.xml })
+      worker.postMessage({ expression, ...(expressions && { expressions }), currencies, ratesXml: rates?.xml })
     })
   }
+  const resultFor = (expression: string, value: string, rates?: Rates) => {
+    const target = conversionTarget(expression)
+    const actualUnit = resultUnit(value)
+    const usesRates = expressionCurrencies(expression).length > 0
+    return { value, ...(rates && usesRates ? { rateDate: rates.date } : {}), ...(!usesRates && target && actualUnit && actualUnit !== target ? { convertedTo: target } : {}) }
+  }
+  const calculateWithBreakdown: NonNullable<CalculatorService["calculateWithBreakdown"]> = (request, expressions) => Effect.tryPromise({
+    try: async signal => {
+      const snapshot = { expression: request.expression, currencies: request.currencies }
+      const currencies = validateRequest(snapshot)
+      if (!Array.isArray(expressions) || expressions.length > 5) throw failed()
+      const supplementary = expressions.map(expression => {
+        if (typeof expression !== "string") throw failed()
+        const found = expressionCurrencies(expression)
+        if (found.some(code => !currencies.includes(code))) throw failed()
+        validate(expression, found)
+        return expression
+      })
+      const release = await acquire(signal)
+      try {
+        const rates = currencies.length ? await loadRates(signal, currencies) : undefined
+        const output = await runWorker(signal, snapshot.expression, currencies, rates, [snapshot.expression, ...supplementary])
+        const values = output.values
+        if (!values || values.length !== supplementary.length + 1) throw failed()
+        for (const [index, expression] of supplementary.entries()) {
+          const value = values[index + 1]!
+          const target = conversionTarget(expression)
+          const ratio = dimensionlessCurrencyRatio(expression)
+          if (currencies.length && ratio && !finiteScalar(value)) throw failed()
+          if (target && currencies.length && !value.endsWith(` ${target}`)) throw failed()
+        }
+        return { result: resultFor(snapshot.expression, values[0]!, rates), steps: supplementary.map((expression, index) => resultFor(expression, values[index + 1]!, rates)) }
+      } finally { release() }
+    },
+    catch: () => failed()
+  })
   return {
     publicCapabilities: Object.freeze(["Numbat: arithmetic, scientific calculations and unit conversions", "Dated European Central Bank reference exchange rates; not live trading quotes"]),
+    preflight,
+    unsupportedIdentifiers: expression => unsupportedIdentifiers(expression, expressionCurrencies(expression)),
+    calculateWithBreakdown,
     calculate: (request: CalculationRequest) => Effect.tryPromise({
       try: async signal => {
         const snapshot = { expression: request.expression, currencies: request.currencies }
