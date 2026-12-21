@@ -2,7 +2,7 @@ import { Effect } from "effect"
 import { Worker } from "node:worker_threads"
 import { unsupportedIdentifiers, validate } from "./policy.mjs"
 import type { CalculationRequest, CalculatorService } from "../../core/ports/calculator.js"
-import { conversionTarget, dimensionlessCurrencyRatio, expressionCurrencies, finiteScalar, resultUnit } from "../../core/ports/calculator-contract.js"
+import { conversionTarget, currencyPercentRatio, dimensionlessCurrencyRatio, expressionCurrencies, finiteScalar, resultUnit } from "../../core/ports/calculator-contract.js"
 
 const ECB_URL = "https://www.ecb.europa.eu/stats/eurofxref/eurofxref-daily.xml"
 const MAX_XML_BYTES = 64 * 1024
@@ -72,7 +72,7 @@ function validateRequest(request: CalculationRequest): string[] {
   const unique = expressionCurrencies(request.expression)
   if (unique.length !== codes.length || unique.some(code => !codes.includes(code))) throw failed()
   validate(request.expression, codes)
-  if (codes.length && !codes.includes(conversionTarget(request.expression) ?? "") && !dimensionlessCurrencyRatio(request.expression)) throw failed()
+  if (codes.length && !codes.includes(conversionTarget(request.expression) ?? "") && !dimensionlessCurrencyRatio(request.expression) && !currencyPercentRatio(request.expression)) throw failed()
   return codes
 }
 
@@ -81,7 +81,7 @@ function validStep(expression: string, currencies: readonly string[]): boolean {
   if (found.some(code => !currencies.includes(code))) return false
   validate(expression, found)
   const target = conversionTarget(expression)
-  return !found.length || (!!target && found.includes(target)) || dimensionlessCurrencyRatio(expression)
+  return !found.length || (!!target && (target === "%" ? currencyPercentRatio(expression) : found.includes(target))) || dimensionlessCurrencyRatio(expression) || currencyPercentRatio(expression)
 }
 
 function preflight(request: CalculationRequest, expressions: readonly string[] = []): readonly string[] {
@@ -132,6 +132,7 @@ export function makeNumbatCalculator(options: NumbatCalculatorOptions = {}): Cal
   const runWorker = async (signal: AbortSignal, expression: string, currencies: readonly string[], rates?: Rates, expressions?: readonly string[]) => {
     const target = conversionTarget(expression)
     const dimensionlessRatio = dimensionlessCurrencyRatio(expression)
+    const percentRatio = currencyPercentRatio(expression)
     const worker = new Worker(new URL("./worker.mjs", import.meta.url), {
       resourceLimits: { maxOldGenerationSizeMb: 48, maxYoungGenerationSizeMb: 16, stackSizeMb: 4 },
       execArgv: []
@@ -149,8 +150,9 @@ export function makeNumbatCalculator(options: NumbatCalculatorOptions = {}): Cal
       signal.addEventListener("abort", abort, { once: true })
       worker.once("message", (message: unknown) => {
         if (typeof message !== "object" || message === null || !("ok" in message) || message.ok !== true || !("value" in message) || typeof message.value !== "string") finish(failed())
-        else if (currencies.length && dimensionlessRatio && !finiteScalar(message.value)) finish(failed())
-        else if (currencies.length && !dimensionlessRatio && (!target || !message.value.endsWith(` ${target}`))) finish(failed())
+        else if (currencies.length && (dimensionlessRatio || percentRatio) && !finiteScalar(message.value.replace(/ %$/, ""))) finish(failed())
+        else if (currencies.length && percentRatio && !message.value.endsWith(" %")) finish(failed())
+        else if (currencies.length && !dimensionlessRatio && !percentRatio && (!target || !message.value.endsWith(` ${target}`))) finish(failed())
         else if (expressions && (!("values" in message) || !Array.isArray(message.values) || message.values.length !== expressions.length || message.values.some((value: unknown) => typeof value !== "string"))) finish(failed())
         else finish(undefined, message.value, expressions && "values" in message ? message.values as readonly string[] : undefined)
       })
@@ -187,8 +189,10 @@ export function makeNumbatCalculator(options: NumbatCalculatorOptions = {}): Cal
           const value = values[index + 1]!
           const target = conversionTarget(expression)
           const ratio = dimensionlessCurrencyRatio(expression)
-          if (currencies.length && ratio && !finiteScalar(value)) throw failed()
-          if (target && currencies.length && !value.endsWith(` ${target}`)) throw failed()
+          const percentRatio = currencyPercentRatio(expression)
+          if (currencies.length && (ratio || percentRatio) && !finiteScalar(percentRatio ? value.replace(/ %$/, "") : value)) throw failed()
+          if (percentRatio && currencies.length && !value.endsWith(" %")) throw failed()
+          if (target && target !== "%" && currencies.length && !value.endsWith(` ${target}`)) throw failed()
         }
         return { result: resultFor(snapshot.expression, values[0]!, rates), steps: supplementary.map((expression, index) => resultFor(expression, values[index + 1]!, rates)) }
       } finally { release() }

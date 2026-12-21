@@ -412,16 +412,13 @@ export const runBot = Effect.fn("ChatLasso.run")(function*(driver: ChatDriver, p
         }).format(count)
         return [`⏱ ${estimated ? "≈ " : ""}${duration}`]
       })
-      const stepLines = packet.steps?.map(({ label, request, result }) => {
-        const expression = request.expression.replace(/\s*->\s*[A-Z]{3}$/, "")
-        const line = `${expression} ${result.rateDate ? "≈" : "→"} ${result.value}`
-        return label ? `${label}: ${line}` : line
+      const finalValue = packet.observations.find(item => item.request.final)?.result.value
+      const stepLines = packet.steps?.filter(({ result }) => result.value !== finalValue).map(({ label, request, result }) => {
+        const rate = /^\s*1\s*([A-Z]{3})\s*->\s*([A-Z]{3})\s*$/.exec(request.expression)
+        if (rate) return `1 ${rate[1]} ≈ ${result.value}`
+        return label ? `${label}: ${result.value}` : result.value
       }) ?? []
-      const final = packet.observations.find(item => item.request.final)
-      const formula = final && packet.steps?.length &&
-        !packet.steps.some(step => step.request.expression === final.request.expression)
-        ? [`${final.request.expression.replace(/\s*->\s*[A-Z]{3}$/, "")} ${final.result.rateDate ? "≈" : "→"} ${final.result.value}`] : []
-      const checkedText = [...periods, ...stepLines, ...formula, answerText].join("\n")
+      const checkedText = [answerText, ...stepLines, ...periods].join("\n")
       if (checkedText.length > 1200) return yield* sendReply(message, unavailable)
       const check = { packet, answer: checkedText }
       const verified = yield* revisions.generate(message, provider.verifyCalculation(check, { language, botName }).pipe(

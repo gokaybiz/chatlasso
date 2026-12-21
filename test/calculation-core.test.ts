@@ -210,7 +210,7 @@ test("resumed period bindings execute their exact count and reject missing or mi
     const model = makeModelProvider(never, { generateCalculationText: request => Effect.succeed(request.operation === "planCalculation"
       ? JSON.stringify({ quantities:"Two items per period", decision:{ kind:"calculate", breakdown:{ kind:"direct" }, more:false,
         calls:[{ expression:"2 * periods", currencyTarget:null, final:true, period:{ count, unit:"week", estimated } }] } })
-      : JSON.stringify({ result:`${count * 2} units` })) })
+      : JSON.stringify({ leadIn:"Total quantity" })) })
     const proposal = await Effect.runPromise(model.planCalculation!({ utterance:"Two", parent, observations:[], round:0 }))
     const planned = resolveCalculationPlan(proposal)!
     assert.equal(planned.calls[0]?.expression, `2 * (${count})`)
@@ -218,7 +218,7 @@ test("resumed period bindings execute their exact count and reject missing or mi
     const packet = { utterance:"Two", parent, observations:[{ request:{ expression:planned.calls[0]!.expression,
       currencies:[], final:true, period:planned.calls[0]!.period }, result:{ value:String(count * 2) + " units" } }] }
     const answer = await Effect.runPromise(model.answerCalculation!(packet))
-    assert.equal(answer.answer, `${count * 2} units`)
+    assert.equal(answer.answer, `Total quantity: ${count * 2} units`)
   }
   const validBinding = { kind:"calculate", more:false, calls:[{ expression:"2 * periods", currencies:[], final:true,
     period:{ count:5, unit:"day", estimated:true } }] }
@@ -248,7 +248,7 @@ test("host executes and publishes the bound period, while verification sees only
       return Effect.succeed({ answer:"10 units" })
     },
     verifyCalculation: input => {
-      assert.equal(input.answer, "⏱ ≈ 5 days\n10 units")
+      assert.equal(input.answer, "10 units\n⏱ ≈ 5 days")
       assert.deepEqual(input.packet.observations[0]?.request.period, { count:5, unit:"day", estimated:true })
       return Effect.succeed(true)
     }
@@ -258,7 +258,7 @@ test("host executes and publishes the bound period, while verification sees only
     return Effect.succeed({ value:"10 units" })
   } } }))
   assert.equal(requested, "2 * (5)")
-  assert.deepEqual(replies, ["⏱ ≈ 5 days\n10 units"] )
+  assert.deepEqual(replies, ["10 units\n⏱ ≈ 5 days"] )
 })
 
 test("dependent products apply typed rounding after scaling and keep unit ratios symbolic", async () => {
@@ -784,6 +784,10 @@ test("unverified or numerically inconsistent prose cannot pass local result chec
   assert.equal(calculationAnswerMatches("The answer is 12.", { value:"12" }), true)
   assert.equal(calculationAnswerMatches("Yaklaşık 2.519,52 EUR", { value: "2519.52 EUR" }), true)
   assert.equal(calculationAnswerMatches("The answer is 13.", { value:"12" }), false)
+  assert.equal(calculationAnswerMatches("**%12,5**", { value:"12.5 %" }, "%"), true)
+  assert.equal(calculationAnswerMatches("**12.5 USD**", { value:"12.5 USD" }, "USD"), true)
+  assert.equal(calculationAnswerMatches("12 km’ye", { value:"12 km" }, "km"), true)
+  assert.equal(calculationAnswerMatches("12 km/h", { value:"12 km" }, "km"), false)
   assert.equal(calculationAnswerMatches("Rounded to two decimals: 0.33", { value:"0.3333333333" }), true)
   assert.equal(calculationAnswerMatches("No result available.", { value:"12" }), false)
   const targetObservation = [{ request:{ expression:"10 km -> m", currencies:[], final:true }, result:{ value:"10000 m" } }]

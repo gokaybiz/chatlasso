@@ -1,6 +1,6 @@
 import { Option, Schema } from "effect"
 import type { CalculationRequest, CalculationResult } from "./ports/calculator.js"
-import { canonicalUnit, conversionTarget, dimensionlessCurrencyRatio, expressionCurrencies, finiteScalar, resultUnit, validRequestedResultUnit } from "./ports/calculator-contract.js"
+import { canonicalUnit, conversionTarget, currencyPercentRatio, dimensionlessCurrencyRatio, expressionCurrencies, finiteScalar, resultUnit, validRequestedResultUnit } from "./ports/calculator-contract.js"
 export { expressionCurrencies } from "./ports/calculator-contract.js"
 
 const Code = Schema.String.check(Schema.isPattern(/^[A-Z]{3}$/))
@@ -93,7 +93,7 @@ export function rejectedPlanExpressions(proposal: unknown): readonly string[] {
     }
     const currencies = expressionCurrencies(call.expression)
     return currencies.length && !currencies.includes(conversionTarget(call.expression) ?? "") &&
-      !dimensionlessCurrencyRatio(call.expression)
+      !dimensionlessCurrencyRatio(call.expression) && !currencyPercentRatio(call.expression)
   })
   if (invalid.length) return invalid.map(call => call.expression)
   if (!steps?.length || primary.more || primary.calls.length !== 1 ||
@@ -106,8 +106,9 @@ export function completeAdjacentCurrencyRates(plan: CalculationPlan): Calculatio
   const expression = plan.calls[0]!.expression
   const currencies = expressionCurrencies(expression)
   const target = conversionTarget(expression)
-  if (currencies.length < 3 || !target || !currencies.includes(target)) return plan
-  const ordered = [...currencies.filter(code => code !== target), target]
+  const percent = target === "%" && currencyPercentRatio(expression)
+  if (percent ? currencies.length < 2 : currencies.length < 3 || !target || !currencies.includes(target)) return plan
+  const ordered = percent ? currencies : [...currencies.filter(code => code !== target), target]
   const required = ordered.slice(0, -1).map((code, index) => ({
     expression: `1 ${code} -> ${ordered[index + 1]!}`
   }))
@@ -156,7 +157,7 @@ export function resolveCalculationPlan(proposal: unknown): CalculationPlan | und
     if (new Set(call.currencies).size !== call.currencies.length || unique.length !== call.currencies.length ||
       unique.some(code => !call.currencies.includes(code))) return
     const target = conversionTarget(expression)
-    if (unique.length && (!target || !unique.includes(target)) && !dimensionlessCurrencyRatio(expression)) return
+    if (unique.length && !unique.includes(target ?? "") && !dimensionlessCurrencyRatio(expression) && !currencyPercentRatio(expression)) return
     calls.push({ ...call, expression, currencies: unique })
   }
   const steps: NonNullable<CalculationPlan["steps"]>[number][] = []
@@ -192,8 +193,8 @@ export function resolveCalculationPlan(proposal: unknown): CalculationPlan | und
       if (expression.length > 256) return
     }
     const target = conversionTarget(expression)
-    if (currencies.length && (!target || !currencies.includes(target) ||
-        currencies.some(code => !calls[0]!.currencies.includes(code)))) return
+    if (currencies.length && (!target || target !== "%" && !currencies.includes(target) ||
+        currencies.some(code => !calls[0]!.currencies.includes(code)) || target === "%" && !currencyPercentRatio(expression))) return
     steps.push({ ...step, expression })
   }
   return { ...value, calls, ...(value.steps && { steps }) }
@@ -220,13 +221,14 @@ export function calculationAnswerMatches(answer: string, result: CalculationResu
   const expected = Number(result.value.split(" ")[0]!.replaceAll(",", ""))
   if (!Number.isFinite(expected) || !result.value.trim()) return false
   // The calculator uses a decimal point. Reader prose can use localized grouping and decimal marks.
-  const prose = answer.replaceAll("−", "-")
+  const prose = answer.replaceAll("−", "-").replace(/(?<!\S)\*\*([^*\n]+)\*\*(?=$|[\s.,;!?])/gu, "$1")
   const numbers = prose.matchAll(/-?\d+(?:[.,\u00a0\u202f ]\d+)*(?:e[+-]?\d+)?/gi)
   return [...numbers].some(match => {
     const token = match[0]
     if (target) {
-      const answerUnit = prose.slice(match.index + token.length).match(/^\s+([^\s,.;]+)/u)?.[1]
-      if (!answerUnit || canonicalUnit(answerUnit) !== canonicalUnit(target)) return false
+      const prefixPercent = target === "%" && /%\s*$/u.test(prose.slice(0, match.index))
+      const answerUnit = prose.slice(match.index + token.length).match(/^\s+([^\s,.;’'!?]+)/u)?.[1]
+      if (!prefixPercent && (!answerUnit || canonicalUnit(answerUnit) !== canonicalUnit(target))) return false
     }
     const compact = token.replace(/[\u00a0\u202f ]/g, "")
     return [compact, compact.replace(/[.,]/g, mark => mark === "," ? "." : ",")].some(form => {

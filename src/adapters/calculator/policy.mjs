@@ -21,12 +21,13 @@ const tokenize = expression => expression.match(/(?:\d(?:[\d_]*\d)?(?:\.\d(?:[\d
 
 export function unsupportedIdentifiers(expression, currencyCodes) {
   return tokenize(expression).filter(token => /^[\p{L}_°µμΩ′″%€$£¥‰]/u.test(token) &&
-    token !== "periods" && !allowedIdentifier(token, currencyCodes))
+    token !== "periods" && token !== "%" && !allowedIdentifier(token, currencyCodes))
 }
 
 export function validate(expression, currencyCodes = []) {
   if (typeof expression !== "string" || expression.length < 1 || expression.length > 256 || !/^[\p{L}\p{N}\p{M}\p{Zs}_.,+*/^(),%°µμΩ′″€$£¥‰>-]+$/u.test(expression)) fail()
   if (expression.includes("**")) fail()
+  const percentTarget = /->\s*%\s*$/.test(expression)
   const tokens = tokenize(expression)
   if (!tokens.length || tokens.length > 96 || tokens.join("") !== expression.replace(/\s+/gu, "")) fail()
   let depth = 0
@@ -36,7 +37,12 @@ export function validate(expression, currencyCodes = []) {
       if (/__|^_|_$|_\.|\._|(?:^|\D)_|_(?:\D|$)/.test(token)) fail()
       const n = Number(token.replaceAll("_", ""))
       if (!Number.isFinite(n) || Math.abs(n) > 1e12 || /[eE][+-]?(?:\d{3,}|[2-9]\d)/.test(token)) fail()
-    } else if (/^[\p{L}_°µμΩ′″%€$£¥‰]/u.test(token)) {
+    } else if (token === "%") {
+      const target = percentTarget && i === tokens.length - 1 && tokens[i - 1] === "->"
+      const literal = /^(?:\d|\.)/.test(tokens[i - 1] ?? "") &&
+        (i === tokens.length - 1 || /^(?:[+*/,-]|\)|->)$/.test(tokens[i + 1]))
+      if (!target && !literal) fail()
+    } else if (/^[\p{L}_°µμΩ′″€$£¥‰]/u.test(token)) {
       if (!allowedIdentifier(token, currencyCodes)) fail()
       if (functions.has(token) ? tokens[i + 1] !== "(" : tokens[i + 1] === "(") fail()
     } else if (token === "(") { if (++depth > 16) fail() }

@@ -15,6 +15,16 @@ export const dimensionlessCurrencyRatio = (expression: string): boolean => {
   const unique = expressionCurrencies(expression)
   return unique.length === 1 && matches.length >= 2 && matches.every(code => code === unique[0])
 }
+
+/** A currency quotient with an explicit percent target is allowed; raw mixed ratios are not. */
+export const currencyPercentRatio = (expression: string): boolean => {
+  if (conversionTarget(expression) !== "%") return false
+  const source = expression.slice(0, expression.lastIndexOf("->"))
+  if (!source.includes("/") && !/^\s*percentage_change\s*\(.+,.+\)\s*$/u.test(source)) return false
+  const matches = source.match(/\b[A-Z]{3}\b/g) ?? []
+  const unique = expressionCurrencies(source)
+  return unique.length >= 1 && matches.length >= 2 && matches.every(code => unique.includes(code))
+}
 export const finiteScalar = (value: string): boolean => /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?$/i.test(value) && Number.isFinite(Number(value))
 
 export const resultUnit = (value: string) => value.trim().match(/\s([^\s]+)$/u)?.[1]
@@ -26,7 +36,9 @@ export function validRequestedResultUnit(request: CalculationRequest, result: Ca
   if (!target) return request.currencies.length === 0
   const actual = resultUnit(result.value)
   if (!actual) return false
-  if (request.currencies.length) return request.currencies.includes(target) && CURRENCY_CODES.has(target) && actual === target
+  if (request.currencies.length) return target === "%"
+    ? currencyPercentRatio(request.expression) && actual === "%"
+    : request.currencies.includes(target) && CURRENCY_CODES.has(target) && actual === target
   // Only the calculator knows whether a long name and a symbol denote the same unit.
   return actual === target || result.convertedTo === target
 }

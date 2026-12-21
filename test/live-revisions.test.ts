@@ -19,6 +19,60 @@ const deferred = () => {
   return { promise, resolve }
 }
 
+test("a revised confirmed calculation clarification retains the original task and uses the edited baseline", { timeout: 5000 }, async () => {
+  const delivered: string[] = [], edited: string[] = []
+  const plans: Array<{ utterance: string; parent?: unknown }> = []
+  let clarificationSent!: () => void, firstAnswerSent!: () => void, finished!: () => void
+  const clarified = new Promise<void>(resolve => { clarificationSent = resolve })
+  const answered = new Promise<void>(resolve => { firstAnswerSent = resolve })
+  const done = new Promise<void>(resolve => { finished = resolve })
+  const receipt = makeReplyReceipt()
+  const driver: ChatDriver = {
+    run: emit => Effect.promise(async () => {
+      emit({ ...message(0, "@Gokai compare two amounts"), id:"comparison", revision:undefined, mentionsSelf:true })
+      await clarified
+      emit({ ...message(1, "Use USD as the baseline"), id:"baseline-reply", replyToId:"clarification-id", revision:message(1, "").revision })
+      await answered
+      emit({ ...message(2, "Use EUR as the baseline"), id:"baseline-reply", replyToId:"clarification-id", revision:message(2, "").revision })
+      await done
+    }),
+    history: unused,
+    reply: (_request, text, onId, onReceipt) => Effect.sync(() => {
+      delivered.push(text)
+      onId?.(delivered.length === 1 ? "clarification-id" : "answer-id")
+      onReceipt?.(receipt)
+      if (delivered.length === 1) clarificationSent()
+      else firstAnswerSent()
+    }),
+    editReply: (_request, text, token) => Effect.sync(() => { assert.equal(token, receipt); edited.push(text); finished() })
+  }
+  const provider: SummaryProvider = {
+    summarize: unused,
+    planIntent: text => Effect.succeed(text.includes("compare two amounts")
+      ? { kind:"calculate", window:null, text:null, activity:null, needle:null }
+      : { kind:"chat", window:null, text:null, activity:null, needle:null }),
+    planCalculation: input => {
+      plans.push({ utterance:input.utterance, parent:input.parent })
+      if (!input.parent) return Effect.succeed({ kind:"clarify", question:"Which amount should be the baseline?", calls:[], more:false })
+      const usesEur = input.utterance.includes("EUR")
+      return Effect.succeed({ kind:"calculate", calls:[{ expression:usesEur ? "(100 USD / 100 EUR - 1) -> %" : "(1 - 100 EUR / 100 USD) -> %",
+        currencies:["EUR", "USD"], final:true }], more:false })
+    },
+    answerCalculation: input => Effect.succeed({ answer:`${input.utterance}; the comparison is ${input.observations[0]!.result.value}.` }),
+    verifyCalculation: () => Effect.succeed(true)
+  }
+  await Effect.runPromise(runBot(driver, provider, { botName:"Gokai", calculator:{ calculate: request => Effect.succeed({
+    value:request.expression.includes("1 - 100 EUR") ? "9.09091 %" : "10 %", rateDate:"2026-01-02"
+  }) } }))
+  assert.equal(plans.length, 3)
+  assert.deepEqual(plans[1]!.parent, { question:"@Gokai compare two amounts", response:"Which amount should be the baseline?", clarifications:[] })
+  assert.equal(plans[1]!.utterance, "Use USD as the baseline")
+  assert.equal(plans[2]!.utterance, "Use EUR as the baseline")
+  assert.deepEqual(plans[2]!.parent, { question:"@Gokai compare two amounts", response:"Which amount should be the baseline?", clarifications:[] })
+  assert.match(delivered[1]!, /Use USD as the baseline; the comparison is 9\.09091 %/)
+  assert.match(edited[0]!, /Use EUR as the baseline; the comparison is 10 %/)
+})
+
 test("adapters without native replacement ignore revisions before body access and retain ordinary replies", { timeout: 5000 }, async t => {
   const plans: string[] = [], sends: string[] = []
   const driver: ChatDriver = {
