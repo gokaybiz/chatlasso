@@ -3,6 +3,7 @@ import type { LocaleCopy } from "./types.js"
 
 export const en = {
   memoryProvenance: { savedBy: name => `(saved by ${name})`, source: name => `; source: ${name}`, unknown: "(provenance unknown)" },
+  comparisonHeading: (compared, reference) => `${compared} compared with ${reference}`,
   weatherFooter: { valid: "Forecast valid", retrieved: "retrieved", source: "Source", place: "Place" },
   interaction: {
     project: "I’m built with ChatLasso, a TypeScript chat assistant that runs on Node.js and uses Effect. Source code:",

@@ -14,6 +14,7 @@ export const tr = {
   },
   weatherFooter: { valid: "Tahmin geçerliliği", retrieved: "alınma", source: "Kaynak", place: "Yer" },
   memoryProvenance: { savedBy: name => `(kaydeden ${name})`, source: name => `; kaynak: ${name}`, unknown: "(kaynağı bilinmiyor)" },
+  comparisonHeading: (compared, reference) => `${compared}, ${reference} ile karşılaştırıldığında`,
   interaction: {
     project: "ChatLasso ile geliştirildim. ChatLasso, TypeScript ile yazılmış, Node.js üzerinde çalışan ve Effect kullanan bir sohbet asistanı. Kaynak kodu:",
     help: name => `Bu grupta @${name} diye seslen. Örneğin: “@${name} son haftayı özetler misin?” veya “Hangi tarihte anlaştık?” Geçmişi okumadan sohbet edebilir ya da kısa bir notu kaydetmemi, hatırlatmamı veya unutmamı isteyebilirsin. Notlar bu konuşmada paylaşılır; kendi notunu silmek için tam metnini yaz.`,

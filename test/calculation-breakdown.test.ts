@@ -171,6 +171,69 @@ test("checked optional function metadata reaches planner and verifier without af
   }
 })
 
+test("built-in multi-final answers render checked labels with exact observed values in order", async () => {
+  const packet = { utterance:"compare the change and totals", observations:[
+    { request:{ expression:"percentage_change(80 EUR, 70 EUR)", currencies:["EUR"], final:true }, result:{ value:"-12.5 %" } },
+    { request:{ expression:"total one", currencies:["EUR"], final:true }, result:{ value:"80 EUR", rateDate:"2025-01-01" } },
+    { request:{ expression:"total two", currencies:["EUR"], final:true }, result:{ value:"70 EUR", rateDate:"2025-01-01" } }
+  ] }
+  let writes = 0
+  const model = makeModelProvider(unused, { generateCalculationText: request => {
+    writes++
+    assert.equal(request.operation, "answerCalculation")
+    const schema = request.schema as { properties: { labels: { minItems: number; maxItems: number } } }
+    assert.equal(schema.properties.labels.minItems, 3)
+    assert.equal(schema.properties.labels.maxItems, 3)
+    return Effect.succeed(JSON.stringify({ labels:["Change from the reference", "First total in EUR", "Second total in EUR"] }))
+  } })
+  assert.deepEqual(await Effect.runPromise(model.answerCalculation!(packet)), { answer:"Change from the reference: -12.5 %\nFirst total in EUR: 80 EUR\nSecond total in EUR: 70 EUR" })
+  assert.equal(writes, 1)
+
+  for (const labels of [["one", "two"], ["one", "two", "three", "four"], ["1 total", "two", "three"], ["%", "two", "three"]]) {
+    const invalid = makeModelProvider(unused, { generateCalculationText: () => Effect.succeed(JSON.stringify({ labels })) })
+    await assert.rejects(Effect.runPromise(invalid.answerCalculation!(packet)))
+  }
+})
+
+test("source-backed multi-final labels permit whole numeric literals but reject invented and embedded numbers", async () => {
+  const packet = { utterance:"compare the 30 day amounts; item 6; reference 12.5", observations:[
+    { request:{ expression:"10 USD", currencies:["USD"], final:true }, result:{ value:"10 USD" } },
+    { request:{ expression:"20 USD", currencies:["USD"], final:true }, result:{ value:"20 USD" } }
+  ] }
+  const answer = (labels: string[]) => makeModelProvider(unused, { generateCalculationText: () => Effect.succeed(JSON.stringify({ labels })) })
+  assert.equal((await Effect.runPromise(answer(["Amount over 30 days", "Amount for item 6"]).answerCalculation!(packet))).answer,
+    "Amount over 30 days: 10 USD\nAmount for item 6: 20 USD")
+  for (const label of ["Amount over 31 days", "Amount for item 60", "Rate for item 5", "Rate for item -6", "30"]) {
+    const labels = [label, "Other amount"]
+    await assert.rejects(Effect.runPromise(answer(labels).answerCalculation!(packet)))
+  }
+  const bound = { ...packet, observations: packet.observations.map(item => ({ ...item, request: { ...item.request, period: { count:30, unit:"day" as const, estimated:false } } })) }
+  await assert.rejects(Effect.runPromise(answer(["Amount over 30 days", "Other amount"]).answerCalculation!(bound)))
+})
+
+test("proven percentage pair headings follow native reference order and ambiguous pairs keep model labels", async () => {
+  const packet = { utterance:"compare totals", observations:[
+    { request:{ expression:"percentage_change(80 EUR, 70 EUR) -> %", currencies:["EUR"], final:true }, result:{ value:"-12.5 %", rateDate:"2025-01-01" } },
+    { request:{ expression:"(80 EUR) -> EUR", currencies:["EUR"], final:true }, result:{ value:"80 EUR", rateDate:"2025-01-01" } },
+    { request:{ expression:"((70 EUR)) -> EUR", currencies:["EUR"], final:true }, result:{ value:"70 EUR", rateDate:"2025-01-01" } }
+  ] }
+  const answer = (observations: typeof packet.observations, labels: string[]) => makeModelProvider(unused, {
+    generateCalculationText: () => Effect.succeed(JSON.stringify({ labels }))
+  }).answerCalculation!({ ...packet, observations })
+  const rendered = await Effect.runPromise(answer(packet.observations, ["wrong comparison title", "Reference total", "Compared total"]))
+  assert.equal(rendered.answer, "Compared total vs Reference total: -12.5 %\nReference total: 80 EUR\nCompared total: 70 EUR")
+  const ambiguous = packet.observations.map(item => ({ ...item }))
+  ambiguous.push({ ...packet.observations[1]!, request:{ ...packet.observations[1]!.request, expression:"80 EUR" } })
+  const unmodified = await Effect.runPromise(answer(ambiguous, ["Model comparison heading", "First total", "Compared total", "Other total"]))
+  assert.equal(unmodified.answer.split("\n")[0], "Model comparison heading: -12.5 %")
+  const missing = await Effect.runPromise(answer(packet.observations.slice(0, 2), ["Model comparison heading", "Reference total"]))
+  assert.equal(missing.answer.split("\n")[0], "Model comparison heading: -12.5 %")
+  const mismatchedDate = packet.observations.map((item, index) => index === 0
+    ? { ...item, result:{ ...item.result, rateDate:"2025-01-02" } } : item)
+  const unproven = await Effect.runPromise(answer(mismatchedDate, ["Model comparison heading", "Reference total", "Compared total"]))
+  assert.equal(unproven.answer.split("\n")[0], "Model comparison heading: -12.5 %")
+})
+
 test("single-final labels can name their unit but cannot supply numbers or placeholders", async () => {
   const packet = { utterance:"count them", observations:[{ request:{ expression:"3 * 7", currencies:[], final:true }, result:{ value:"21 items" } }],
     steps:[{ label:"count", request:{ expression:"3 * 7", currencies:[], final:false }, result:{ value:"21 items" } }] }

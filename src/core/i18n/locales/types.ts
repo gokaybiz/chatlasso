@@ -33,6 +33,7 @@ export interface LocaleCopy {
   readonly activity: ActivityCopy
   readonly quota: QuotaCopy
   readonly memoryProvenance: { readonly savedBy: (name: string) => string; readonly source: (name: string) => string; readonly unknown: string }
+  readonly comparisonHeading: (compared: string, reference: string) => string
   readonly weatherFooter: { readonly valid: string; readonly retrieved: string; readonly source: string; readonly place: string }
   readonly weatherPlaceForms?: (place: string) => readonly { readonly stem: string; readonly suffix: string }[]
 }

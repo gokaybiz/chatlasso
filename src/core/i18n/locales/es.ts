@@ -4,6 +4,7 @@ import type { LocaleCopy } from "./types.js"
 export const es = {
   weatherFooter: { valid: "Pronóstico válido", retrieved: "obtenidos", source: "Fuente", place: "Lugar" },
   memoryProvenance: { savedBy: name => `(guardado por ${name})`, source: name => `; fuente: ${name}`, unknown: "(procedencia desconocida)" },
+  comparisonHeading: (compared, reference) => `${compared} comparado con ${reference}`,
   interaction: {
     project: "Estoy hecho con ChatLasso, un asistente de chat escrito en TypeScript que se ejecuta en Node.js y usa Effect. Código fuente:",
     help: name => `Escribe @${name} en este grupo. Prueba «@${name} resume la última semana». Puedes preguntar por el chat, conversar sin consultar el historial o pedirme que guarde, recuerde u olvide una nota. Las notas se comparten aquí; para borrar una tuya, repite el texto exacto.`,
