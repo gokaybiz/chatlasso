@@ -27,7 +27,7 @@ export function makeWeatherHandler({ provider, weather, botName, mood, generate,
     goal: string, plan: WeatherPlan, place: WeatherPlace, origin: WeatherContext, current: () => boolean): Effect.fn.Return<void, Error> {
     const ui = mentionText(language)
     if (!weather) { yield* send(message, ui.weatherUnavailable); return }
-    const resolved = resolveWeatherRequest(plan, place.timezone, new Date(message.timestamp).toISOString())
+    const resolved = resolveWeatherRequest(plan, place.timezone, new Date(message.timestamp).toISOString(), language)
     if (!resolved) { yield* send(message, ui.weatherLimit); return }
     if (!provider.answerWeather || !provider.verifyWeatherAnswer) { yield* send(message, ui.weatherUnavailable); return }
     const fetched = yield* generate(message, weather.forecast(place, resolved.query)

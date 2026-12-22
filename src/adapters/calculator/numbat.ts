@@ -1,6 +1,6 @@
 import { Effect } from "effect"
 import { Worker } from "node:worker_threads"
-import { unsupportedIdentifiers, validate } from "./policy.mjs"
+import { functionGuidance, unsupportedIdentifiers, validate } from "./policy.mjs"
 import type { CalculationRequest, CalculatorService } from "../../core/ports/calculator.js"
 import { conversionTarget, currencyPercentRatio, dimensionlessCurrencyRatio, expressionCurrencies, finiteScalar, resultUnit } from "../../core/ports/calculator-contract.js"
 
@@ -200,6 +200,7 @@ export function makeNumbatCalculator(options: NumbatCalculatorOptions = {}): Cal
     catch: () => failed()
   })
   return {
+    functionGuidance,
     publicCapabilities: Object.freeze(["Numbat: arithmetic, scientific calculations and unit conversions", "Dated European Central Bank reference exchange rates; not live trading quotes"]),
     preflight,
     unsupportedIdentifiers: expression => unsupportedIdentifiers(expression, expressionCurrencies(expression)),

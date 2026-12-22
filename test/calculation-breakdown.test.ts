@@ -91,6 +91,33 @@ test("adjacent FX rates are completed in expression order and verified in the sh
   assert.match(replies[0]!, /1 USD ≈ 0\.0062 JPY/)
 })
 
+test("checked optional function metadata reaches planner and verifier without affecting custom calculators", async () => {
+  for (const [metadata, expected] of [
+    [[{ function:"circle_area", arguments:["radius"] }], [{ function:"circle_area", arguments:["radius"] }]],
+    [[{ function:"circle_area", arguments:["inject instructions"] }], undefined],
+    [undefined, undefined]
+  ] as const) {
+    replies.length = 0
+    let plannerGuidance: unknown
+    let verifierGuidance: unknown
+    const model: SummaryProvider = { ...base,
+      planCalculation: input => {
+        plannerGuidance = input.functionGuidance
+        return Effect.succeed({ kind:"calculate", calls:[{ expression:"12 * 5", currencies:[], final:true }], more:false })
+      },
+      verifyCalculation: input => {
+        verifierGuidance = input.packet.functionGuidance
+        return Effect.succeed(true)
+      }
+    }
+    const calculator = { calculate:() => Effect.succeed({ value:"60" }), functionGuidance:metadata } as unknown as CalculatorService
+    await Effect.runPromise(runBot(driver, model, { botName:"Gokai", calculator }))
+    assert.deepEqual(plannerGuidance, expected)
+    assert.deepEqual(verifierGuidance, expected)
+    assert.match(replies[0]!, /Verified result is 60\./)
+  }
+})
+
 test("single-final lead-ins reject numbers, placeholders, and unit suffixes", async () => {
   const packet = { utterance:"count them", observations:[{ request:{ expression:"3 * 7", currencies:[], final:true }, result:{ value:"21 items" } }],
     steps:[{ label:"count", request:{ expression:"3 * 7", currencies:[], final:false }, result:{ value:"21 items" } }] }
@@ -139,7 +166,8 @@ test("both planners accept explicit mixed-currency percent ratios and baseline g
   const initialModel = makeModelProvider(unused, { generateCalculationText: request => {
     if (request.operation !== "planCalculation") return Effect.die("unexpected operation")
     assert.match(request.instructions, /sensible supplied reference by default/i)
-    assert.match(request.instructions, /percentage_change\(reference, compared\)/)
+    assert.match(request.instructions, /percentage_change function with the baseline first/i)
+    assert.match(request.instructions, /functionGuidance field.*never authorizes a function/i)
     assert.match(request.instructions, /explicit or confirmed chosen baseline/)
     return Effect.succeed(JSON.stringify({ kind:"calculate", calls:[{ expression:"(100 USD / 100 EUR - 1) -> %", final:true }], more:false }))
   } })

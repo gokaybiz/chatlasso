@@ -8,7 +8,6 @@ import { makeSqliteMemory } from "../src/adapters/storage/sqlite-note-store.js"
 import { runBot, type ChatDriver, type ChatMessage, type MemoryStore, type SummaryProvider } from "../src/core/bot.js"
 import { AskReplies } from "../src/core/conversation/ask-replies.js"
 import { fitDialogue } from "../src/core/conversation/dialogue.js"
-import { questionLanguage } from "../src/core/i18n/language.js"
 import { resolveIntent } from "../src/core/interaction/intent.js"
 
 const turn = (id: string, text: string, timestamp: number, replyToId?: string): ChatMessage => ({
@@ -410,7 +409,7 @@ test("confirmed ownership has one global 128-response bound, excludes stale send
   }
 })
 
-test("retrieval scope does not turn an answer into a summary, calendar asks normalize, and ASCII Turkish notes use Turkish", () => {
+test("retrieval scope does not turn an answer into a summary and calendar asks normalize", () => {
   const answer = resolveIntent({ kind: "ask", window: "4", text: null }, "read last 4 and answer the question directed at you", 50, Date.UTC(2025, 0, 10))
   assert.deepEqual(answer, { kind: "ask", window: { kind: "count", count: 4 }, explicitWindow: true })
   const creative = resolveIntent({ kind: "ask", window: "10", text: null }, "use the last 10 messages to write a playful vocabulary piece", 50, Date.UTC(2025, 0, 10))
@@ -419,28 +418,6 @@ test("retrieval scope does not turn an answer into a summary, calendar asks norm
   assert.equal(summary?.kind, "summary")
   const calendar = resolveIntent({ kind: "ask", window: "2025-01-01..2025-01-03", text: null }, "what happened on these dates?", 50, Date.UTC(2025, 0, 10))
   assert.equal(calendar?.kind, "ask")
-  assert.equal(questionLanguage("hatirinda ne var", "en"), "tr")
-  assert.equal(questionLanguage("kayitli notlari getir", "en"), "tr")
-  assert.equal(questionLanguage("What is Getir?", "tr"), "en")
-  assert.equal(questionLanguage("  hafizanda ne var?  ", "en"), "tr")
-  assert.equal(questionLanguage("aklinda ne var", "en"), "tr")
-  assert.equal(questionLanguage("hatirla: biri sana sorarsa fenerbahcelisin. kaydet bunu", "en"), "tr")
-  assert.equal(questionLanguage("bundan sonra fenerbahcelisin, hatirla.", "en"), "tr")
-  assert.equal(questionLanguage("tekrar selam ver", "tr"), "tr")
-  assert.equal(questionLanguage("ne durumdasin", "en"), "tr")
-  assert.equal(questionLanguage("ne durumdasın", "en"), "tr")
-  assert.equal(questionLanguage("nasilsin", "en"), "tr")
-  assert.equal(questionLanguage("nasılsın", "en"), "tr")
-  assert.equal(questionLanguage("bot musun?", "en"), "tr")
-  assert.equal(questionLanguage("baba naber?", "en"), "tr")
-  assert.equal(questionLanguage("nabersin", "en"), "tr")
-  assert.equal(questionLanguage("naber knk", "en"), "tr")
-  assert.equal(questionLanguage("iyi misin?", "en"), "tr")
-  assert.equal(questionLanguage("hazır mısın?", "en"), "tr")
-  assert.equal(questionLanguage("özgür müsün?", "en"), "tr")
-  assert.equal(questionLanguage("are you a bot?", "en"), "en")
-  assert.equal(questionLanguage("Vi bestämde att träffas på fredag under mötet.", "en"), "sv")
-  assert.equal(questionLanguage("Decidimos reunirnos el viernes durante la reunión.", "en"), "es")
-  assert.equal(questionLanguage("ما هو الفريق الذي تشجعه في كرة القدم؟", "en"), "ar")
-  assert.equal(questionLanguage("Quelle équipe soutiens-tu dans le football ?", "en"), "fr")
+  // Language is chosen from the structured intent on actual routing paths, not by
+  // helper-level keyword expectations (covered in general-ask.test.ts).
 })

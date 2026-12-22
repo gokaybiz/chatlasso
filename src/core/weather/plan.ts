@@ -1,5 +1,6 @@
 import { Option, Schema } from "effect"
 import { MAX_UTTERANCE_CHARS } from "../message.js"
+import { localeCopy, uiLanguage, uiLanguages } from "../i18n/catalog.js"
 import {
   WEATHER_ALLOWED_METRICS, WEATHER_DEFAULT_DAYS, WEATHER_DEFAULT_HOURS, WEATHER_DEFAULT_SELECTED_DAYS,
   WEATHER_MAX_DAYS, WEATHER_MAX_HOURS, WEATHER_MAX_METRICS,
@@ -23,6 +24,7 @@ export const foldWeatherLexeme = (value: string) => value.normalize("NFKC").toLo
 const fold = foldWeatherLexeme
 const exactName = (input: string, value: string) => {
   const text = fold(input), name = fold(value)
+  if (!name) return false
   let start = text.indexOf(name)
   while (start >= 0) {
     const before = start === 0 ? "" : [...text.slice(0, start)].at(-1)!
@@ -47,23 +49,97 @@ export function resolveWeatherPlan(raw: unknown, utterance: string, prior?: { qu
   if (p.days !== null && (p.mode !== "daily" || !Number.isInteger(p.days) || p.days < 1 || p.days > WEATHER_MAX_DAYS)) return
   if (p.date !== null && p.mode !== "daily") return
   if (p.metrics !== null && (!p.metrics.length || p.metrics.length > WEATHER_MAX_METRICS || new Set(p.metrics).size !== p.metrics.length)) return
-  if (p.date !== null && !validDateToken(p.date)) return
-  const date = p.date === null ? null : canonicalDate(p.date)
-  if (date !== null && !dateRequested(date, utterance) && date !== prior?.request?.date) return
+  let date = p.date
+  if (date !== null) {
+    if (!fold(date).trim() || date.length > MAX_UTTERANCE_CHARS) return
+    const vocabulary = dateVocabulary(language)
+    // Accept a spaced protocol separator or a verbatim localized phrase.
+    // Both still require the modifier and weekday together in the source.
+    date = date.replace(/^next(?:\s*:\s*|\s+)/iu, "next:")
+    if (!date.startsWith("next:") && exactName(utterance, date)) {
+      const words = fold(date).trim().split(/\s+/u)
+      const last = words.at(-1)!
+      if (vocabulary.days.get(last)?.kind === "weekday" && vocabulary.modifiers.has(words.at(-2) ?? "")) {
+        date = "next:" + last
+      }
+    }
+    const next = date.startsWith("next:")
+    const entry = vocabulary.days.get(fold(next ? date.slice(5) : date))
+    if (next && entry?.kind !== "weekday") return
+    if (entry) date = (next ? "next:" : "") + entry.label
+    if (date !== prior?.request?.date && !dateRequested(date, utterance, vocabulary, entry)) return
+  }
   return { ...p, date }
 }
 
-const locativeSuffixes = ["den", "dan", "ten", "tan", "de", "da", "te", "ta"] as const
+const hasToken = (text: string, word: string) => exactName(text, word)
 
-/** Return one Turkish locative stem only when the exact inflected lexeme occurs in the source. */
+type Day = { kind: "relative" | "weekday"; index: number; label: string }
+type DateVocabulary = { days: Map<string, Day>; months: Map<number, Set<string>>; modifiers: Set<string> }
+const DATE_VOCABULARY_CACHE_LIMIT = 8
+const dateVocabularies = new Map<string, DateVocabulary>()
+
+function dateVocabulary(language: string): DateVocabulary {
+  let requested: string | undefined
+  try { requested = Intl.getCanonicalLocales(language)[0] } catch { /* Invalid request tags contribute no data. */ }
+  const locales = [...new Set([...(requested ? [requested] : []), ...uiLanguages])]
+  const cacheKey = locales.join("|")
+  const cached = dateVocabularies.get(cacheKey)
+  if (cached) {
+    dateVocabularies.delete(cacheKey)
+    dateVocabularies.set(cacheKey, cached)
+    return cached
+  }
+  const days = new Map<string, Day>()
+  const months = new Map<number, Set<string>>()
+  const modifiers = new Set<string>()
+  for (const locale of locales) {
+    try {
+      const relative = new Intl.RelativeTimeFormat(locale, { numeric: "auto" })
+      for (const index of [0, 1]) {
+        const label = relative.format(index, "day")
+        days.set(fold(label), { kind: "relative", index, label })
+      }
+      // Week and month can have different grammatical genders. Use the actual
+      // modifier before each noun, not a guessed spelling or a model regex.
+      for (const unit of ["week", "month", "year"] as const) {
+        const words = fold(relative.format(1, unit)).split(/\s+/u)
+        const modifier = words.at(-2)
+        if (modifier && /^\p{L}+$/u.test(modifier)) modifiers.add(modifier)
+      }
+      const weekday = new Intl.DateTimeFormat(locale, { weekday: "long", timeZone: "UTC" })
+      for (let index = 0; index < 7; index++) {
+        const label = weekday.format(Date.UTC(2024, 0, 7 + index)).toLocaleLowerCase(locale)
+        days.set(fold(label), { kind: "weekday", index, label })
+      }
+      for (const width of ["long", "short"] as const) {
+        const formatter = new Intl.DateTimeFormat(locale, { month: width, timeZone: "UTC", calendar: "gregory" })
+        for (let month = 1; month <= 12; month++) {
+          const names = months.get(month) ?? new Set<string>()
+          names.add(fold(formatter.format(Date.UTC(2024, month - 1, 1))).replace(/\.$/u, ""))
+          months.set(month, names)
+        }
+      }
+    } catch { /* An unsupported language tag contributes no locale data. */ }
+  }
+  const vocabulary = { days, months, modifiers }
+  dateVocabularies.set(cacheKey, vocabulary)
+  if (dateVocabularies.size > DATE_VOCABULARY_CACHE_LIMIT) dateVocabularies.delete(dateVocabularies.keys().next().value!)
+  return vocabulary
+}
+
+/** Turkish supplies candidate forms; acceptance remains exact and source-bound here. */
 export function weatherPlaceStem(utterance: string, place: string, language: string): string | undefined {
-  if (!/^tr(?:-|$)/iu.test(language)) return
+  let canonical: string | undefined
+  try { canonical = Intl.getCanonicalLocales(language)[0] } catch { return }
+  const primary = canonical?.split("-")[0]?.toLowerCase()
+  const forms = primary ? localeCopy(uiLanguage(primary) ?? "")?.weatherPlaceForms?.(place) : undefined
+  if (!forms?.length) return
   const text = fold(utterance)
-  for (const suffix of locativeSuffixes) {
-    const placeEndsInSuffix = fold(place).endsWith(suffix)
-    const stem = placeEndsInSuffix ? place.slice(0, place.length - suffix.length).replace(/[\u0027\u2019]$/u, "") : place
-    const stemPattern = fold(stem).replace(/[.*+?^${}()|[\]\\]/gu, "\\$&")
-    const pattern = new RegExp(`(?<![\\p{L}\\p{N}])${stemPattern}['’]?${suffix}(?![\\p{L}\\p{N}])`, "iu")
+  for (const { stem, suffix } of forms) {
+    if (!stem) continue
+    const escaped = fold(stem).replace(/[.*+?^${}()|[\]\\]/gu, "\\$&")
+    const pattern = new RegExp(`(?<![\\p{L}\\p{N}])${escaped}['’]?${suffix}n?(?![\\p{L}\\p{N}])`, "iu")
     if (pattern.test(text)) return stem
   }
 }
@@ -72,51 +148,24 @@ function explicitPlace(utterance: string, place: string, language: string): bool
   return exactName(utterance, place) || weatherPlaceStem(utterance, place, language) !== undefined
 }
 
-function validDateToken(token: string): boolean {
-  const value = canonicalDate(token)
-  return /^[0-9]{4}-[0-9]{2}-[0-9]{2}$/u.test(value) || /^--[0-9]{2}-[0-9]{2}$/u.test(value) ||
-    /^(today|tomorrow|hoy|mañana|bugün|yarın|idag|imorgon)$/iu.test(value) ||
-    /^(next:)?(monday|tuesday|wednesday|thursday|friday|saturday|sunday|pazartesi|salı|çarşamba|perşembe|cuma|cumartesi|pazar|måndag|tisdag|onsdag|torsdag|fredag|lördag|söndag|lunes|martes|miércoles|jueves|viernes|sábado|domingo)$/iu.test(value)
-}
-
-const dateLexemes: Readonly<Record<string, string>> = {
-  today: "today", tomorrow: "tomorrow", hoy: "hoy", manana: "mañana", bugun: "bugün", yarin: "yarın", idag: "idag", imorgon: "imorgon",
-  monday: "monday", tuesday: "tuesday", wednesday: "wednesday", thursday: "thursday", friday: "friday", saturday: "saturday", sunday: "sunday",
-  pazartesi: "pazartesi", sali: "salı", carsamba: "çarşamba", persembe: "perşembe", cuma: "cuma", cumartesi: "cumartesi", pazar: "pazar",
-  mandag: "måndag", tisdag: "tisdag", onsdag: "onsdag", torsdag: "torsdag", fredag: "fredag", lordag: "lördag", sondag: "söndag",
-  lunes: "lunes", martes: "martes", miercoles: "miércoles", jueves: "jueves", viernes: "viernes", sabado: "sábado", domingo: "domingo"
-}
-
-function canonicalDate(token: string): string {
-  const next = /^(next:)(.*)$/iu.exec(token)
-  const prefix = next ? next[1]!.toLocaleLowerCase() : ""
-  const value = fold(next ? next[2]! : token)
-  return dateLexemes[value] ? `${prefix}${dateLexemes[value]}` : token
-}
-
-function dateRequested(token: string, utterance: string): boolean {
-  const text = fold(utterance), value = fold(token)
-  const hasToken = (word: string) => new RegExp(`(?<![\\p{L}\\p{N}])${word}(?![\\p{L}\\p{N}])`, "iu").test(text)
-  if (/^[0-9]{4}-[0-9]{2}-[0-9]{2}$/u.test(token)) return hasToken(value)
-  if (/^(today|tomorrow|hoy|mañana|bugün|yarın|idag|imorgon)$/iu.test(token)) return hasToken(value)
-  if (value.startsWith("next:")) return /\b(next|following)\b|nasta|gelecek|proxim[oa]/iu.test(text) && hasToken(fold(value.slice(5)))
-  if (/^(monday|tuesday|wednesday|thursday|friday|saturday|sunday|pazartesi|salı|çarşamba|perşembe|cuma|cumartesi|pazar|måndag|tisdag|onsdag|torsdag|fredag|lördag|söndag|lunes|martes|miércoles|jueves|viernes|sábado|domingo)$/iu.test(token)) return hasToken(value)
+function dateRequested(token: string, utterance: string, vocabulary: ReturnType<typeof dateVocabulary>, entry?: Day): boolean {
+  const text = fold(utterance).replace(/\s+/gu, " ")
+  if (/^[0-9]{4}-[0-9]{2}-[0-9]{2}$/u.test(token)) return hasToken(text, token)
+  if (entry) {
+    if (!token.startsWith("next:")) return hasToken(text, entry.label)
+    return [...vocabulary.modifiers].some(modifier => hasToken(text, modifier + " " + entry.label))
+  }
   const yearless = /^--([0-9]{2})-([0-9]{2})$/u.exec(token)
   if (!yearless) return false
   const month = Number(yearless[1]), day = Number(yearless[2])
   if (month < 1 || month > 12 || day < 1 || day > 31) return false
-  const months = [
-    ["january","jan","ocak","januari","enero"],["february","feb","şubat","februari","febrero"],["march","mar","mart","mars","marzo"],
-    ["april","apr","nisan","april","abril"],["may","mayıs","mayis","maj","mayo"],["june","jun","haziran","juni","junio"],["july","jul","temmuz","juli","julio"],
-    ["august","aug","ağustos","augusti","agosto"],["september","sep","eylül","september","septiembre"],["october","oct","ekim","oktober","octubre"],
-    ["november","nov","kasım","november","noviembre"],["december","dec","aralık","december","diciembre"]
-  ][month - 1]!
+  const monthNames = [...(vocabulary.months.get(month) ?? [])]
   const padded = String(day).padStart(2, "0")
   const ordinal = new RegExp(`(?<![\\p{L}\\p{N}])${day}(?:st|nd|rd|th)?(?![\\p{L}\\p{N}])`, "iu").test(text)
-  return months.some(name => hasToken(fold(name))) && (hasToken(padded) || ordinal)
+  return monthNames.some(name => hasToken(text, name)) && (hasToken(text, padded) || ordinal)
 }
 
-export function resolveLocalWeatherDate(token: string | null, timezone: string, referenceTime: string): { readonly date: string; readonly offset: number } | undefined {
+export function resolveLocalWeatherDate(token: string | null, timezone: string, referenceTime: string, language = ""): { readonly date: string; readonly offset: number } | undefined {
   const local = (instant: Date) => {
     const parts = new Intl.DateTimeFormat("en-CA", { timeZone: timezone, year: "numeric", month: "2-digit", day: "2-digit" }).formatToParts(instant)
     const value = (type: string) => parts.find(part => part.type === type)?.value
@@ -125,18 +174,14 @@ export function resolveLocalWeatherDate(token: string | null, timezone: string, 
   }
   const today = local(new Date(referenceTime))
   if (!today) return
-  const weekdays: Record<string, number> = { monday:1,tuesday:2,wednesday:3,thursday:4,friday:5,saturday:6,sunday:0,pazartesi:1,salı:2,"çarşamba":3,perşembe:4,cuma:5,cumartesi:6,pazar:0,måndag:1,tisdag:2,onsdag:3,torsdag:4,fredag:5,lördag:6,söndag:0,lunes:1,martes:2,"miércoles":3,jueves:4,viernes:5,"sábado":6,domingo:0 }
   let offset = 0
   if (token) {
-    const lower = canonicalDate(token).toLocaleLowerCase()
-    if (["tomorrow", "mañana", "yarın", "imorgon"].includes(lower)) offset = 1
-    else if (lower.startsWith("next:")) {
-      const target = weekdays[lower.slice(5)]; if (target === undefined) return
+    const next = /^next:/iu.test(token)
+    const entry = dateVocabulary(language).days.get(fold(next ? token.slice(5) : token))
+    if (entry?.kind === "relative" && !next) offset = entry.index
+    else if (entry?.kind === "weekday") {
       const weekday = new Date(`${today}T12:00:00Z`).getUTCDay()
-      offset = ((target - weekday + 7) % 7) || 7
-    } else if (weekdays[lower] !== undefined) {
-      const weekday = new Date(`${today}T12:00:00Z`).getUTCDay(), target = weekdays[lower]!
-      offset = (target - weekday + 7) % 7
+      offset = (entry.index - weekday + 7) % 7 || (next ? 7 : 0)
     } else if (/^--[0-9]{2}-[0-9]{2}$/u.test(token)) {
       const [, month, day] = /^--([0-9]{2})-([0-9]{2})$/u.exec(token)!
       let year = Number(today.slice(0,4)), target = `${year}-${month}-${day}`
@@ -148,7 +193,7 @@ export function resolveLocalWeatherDate(token: string | null, timezone: string, 
       const dt = new Date(`${token}T00:00:00Z`)
       if (!Number.isFinite(dt.getTime()) || dt.toISOString().slice(0, 10) !== token) return
       offset = Math.round((dt.getTime() - Date.parse(`${today}T00:00:00Z`)) / 86_400_000)
-    }
+    } else return
   }
   if (offset < 0 || offset > 15) return
   return { date: new Date(Date.parse(`${today}T00:00:00Z`) + offset * 86_400_000).toISOString().slice(0, 10), offset }
@@ -162,9 +207,9 @@ export interface ResolvedWeatherRequest {
 }
 
 /** Resolve defaults and the selected local period once, after the place and timezone are known. */
-export function resolveWeatherRequest(plan: WeatherPlan, timezone: string, referenceTime: string): ResolvedWeatherRequest | undefined {
+export function resolveWeatherRequest(plan: WeatherPlan, timezone: string, referenceTime: string, language = ""): ResolvedWeatherRequest | undefined {
   if (plan.kind !== "weather" || !plan.mode || !plan.units) return
-  const resolvedDate = plan.date ? resolveLocalWeatherDate(plan.date, timezone, referenceTime) : undefined
+  const resolvedDate = plan.date ? resolveLocalWeatherDate(plan.date, timezone, referenceTime, language) : undefined
   if (plan.date && (!resolvedDate || plan.mode !== "daily")) return
   const canonicalPlan = resolvedDate ? { ...plan, date: resolvedDate.date } : plan
   const compiled = compileWeatherQuery(canonicalPlan, resolvedDate?.offset ?? 0)

@@ -11,10 +11,16 @@ export const IntentPlanSchema = Schema.Struct({
   window: Schema.NullOr(Schema.String),
   text: Schema.NullOr(Schema.String),
   activity: Schema.optional(Schema.NullOr(ActivityIntentSchema)),
-  needle: Schema.optional(Schema.NullOr(Schema.String))
+  needle: Schema.optional(Schema.NullOr(Schema.String)),
+  // Optional for custom providers; the built-in generation contract requires the field.
+  replyLanguage: Schema.optional(Schema.NullOr(Schema.String))
 })
 export type IntentPlan = typeof IntentPlanSchema.Type
 const decodePlan = Schema.decodeUnknownOption(IntentPlanSchema, { onExcessProperty: "error" })
+export function decodeIntentPlan(plan: unknown): IntentPlan | undefined {
+  const decoded = decodePlan(plan)
+  return Option.isSome(decoded) ? decoded.value : undefined
+}
 export interface IntentParentContext {
   /** Confirmed bot exchange, offered only to interpret the current request. */
   readonly question: string
@@ -47,10 +53,13 @@ export type ResolvedIntent =
 
 /** Validate an untrusted semantic proposal and reduce it to a closed host-side action. */
 export function resolveIntent(plan: unknown, utterance: string, max: number, anchor: number, pending?: SummarySlot, clock?: IntentClockContext): ResolvedIntent | undefined {
+  const decoded = decodeIntentPlan(plan)
+  return decoded && resolveDecodedIntent(decoded, utterance, max, anchor, pending, clock)
+}
+
+/** Reduce an already strictly decoded proposal without re-reading untrusted fields. */
+export function resolveDecodedIntent(decoded: IntentPlan, utterance: string, max: number, anchor: number, pending?: SummarySlot, clock?: IntentClockContext): ResolvedIntent | undefined {
   if (typeof utterance !== "string" || !utterance.trim() || utterance.length > MAX_UTTERANCE_CHARS || !Number.isSafeInteger(max) || max < 1) return
-  const proposal = decodePlan(plan)
-  if (Option.isNone(proposal)) return
-  const decoded = proposal.value
   if ((decoded.window !== null && decoded.window.length > MAX_UTTERANCE_CHARS) ||
       (decoded.text !== null && decoded.text.length > MAX_UTTERANCE_CHARS) ||
       (decoded.needle !== undefined && decoded.needle !== null && decoded.needle.length > MAX_UTTERANCE_CHARS)) return

@@ -1,5 +1,5 @@
 import { Option, Schema } from "effect"
-import type { CalculationRequest, CalculationResult } from "./ports/calculator.js"
+import type { CalculatorFunctionGuidance, CalculationRequest, CalculationResult } from "./ports/calculator.js"
 import { canonicalUnit, conversionTarget, currencyPercentRatio, dimensionlessCurrencyRatio, expressionCurrencies, finiteScalar, resultUnit, validRequestedResultUnit } from "./ports/calculator-contract.js"
 export { expressionCurrencies } from "./ports/calculator-contract.js"
 
@@ -54,8 +54,13 @@ const CalculationParentSchema = Schema.Struct({
   })).check(Schema.isMaxLength(4)))
 })
 export type CalculationParent = typeof CalculationParentSchema.Type
+export const CalculatorFunctionGuidanceSchema = Schema.Array(Schema.Struct({
+  function: Schema.String.check(Schema.isPattern(/^[A-Za-z][A-Za-z0-9_]{0,31}$/u)),
+  arguments: Schema.Array(Schema.Literals(["radius", "reference", "compared"])).check(Schema.isMaxLength(8))
+})).check(Schema.isMaxLength(32))
 export const CalculationInputSchema = Schema.Struct({
   utterance: Schema.String.check(Schema.isMaxLength(2000)),
+  functionGuidance: Schema.optional(CalculatorFunctionGuidanceSchema),
   parent: Schema.optional(CalculationParentSchema),
   observations: Schema.Array(CalculationObservationSchema).check(Schema.isMaxLength(6)),
   correction: Schema.optional(Schema.Union([
@@ -67,8 +72,22 @@ export const CalculationInputSchema = Schema.Struct({
   round: Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 2 }))
 })
 export type CalculationInput = typeof CalculationInputSchema.Type
+
+/** Invalid or duplicate metadata is discarded rather than turned into prompt instructions. */
+export function checkedCalculatorFunctionGuidance(value: unknown): readonly CalculatorFunctionGuidance[] | undefined {
+  try {
+    const decoded = Schema.decodeUnknownOption(CalculatorFunctionGuidanceSchema)(value)
+    if (Option.isNone(decoded) || new Set(decoded.value.map(item => item.function)).size !== decoded.value.length) return undefined
+    const guidance = decoded.value.filter(item => item.arguments.length > 0)
+    return guidance.length ? guidance : undefined
+  } catch {
+    return undefined
+  }
+}
+
 export const CalculationPacketSchema = Schema.Struct({
   utterance: Schema.String.check(Schema.isMaxLength(2000)),
+  functionGuidance: Schema.optional(CalculatorFunctionGuidanceSchema),
   parent: Schema.optional(CalculationParentSchema),
   observations: Schema.Array(CalculationObservationSchema).check(Schema.isMinLength(1), Schema.isMaxLength(6)),
   steps: Schema.optional(Schema.Array(Schema.Struct({ label: CalculationStepSchema.fields.label, request: CalculationObservationSchema.fields.request, result: CalculationObservationSchema.fields.result })).check(Schema.isMaxLength(5)))

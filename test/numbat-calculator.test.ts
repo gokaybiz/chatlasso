@@ -2,7 +2,7 @@ import assert from "node:assert/strict"
 import { test } from "node:test"
 import { Effect, Fiber } from "effect"
 import { makeNumbatCalculator } from "../src/adapters/calculator/numbat.js"
-import { validate } from "../src/adapters/calculator/policy.mjs"
+import { functionGuidance, validate } from "../src/adapters/calculator/policy.mjs"
 
 const now = Date.parse("2026-01-02T12:00:00Z")
 const xml = `<?xml version="1.0" encoding="UTF-8"?>\n<gesmes:Envelope xmlns:gesmes="http://www.gesmes.org/xml/2002-08-01" xmlns="http://www.ecb.int/vocabulary/2002-08-01/eurofxref"><Cube><Cube time="2026-01-02"><Cube currency="SEK" rate="11"/><Cube currency="USD" rate="1.1"/><Cube currency="GBP" rate="0.8"/><Cube currency="CAD" rate="1.5"/><Cube currency="JPY" rate="160"/></Cube></Cube></gesmes:Envelope>`
@@ -15,6 +15,15 @@ const run = (calculator: ReturnType<typeof makeNumbatCalculator>, expression: st
 
 test("bundled Numbat calculates math and unit conversions in an isolated worker", async () => {
   const calculator = makeNumbatCalculator({ fetch: fixtureFetch as typeof fetch, now: () => now })
+  assert.deepEqual(calculator.functionGuidance, functionGuidance)
+  assert.deepEqual(functionGuidance, [
+    { function:"circle_area", arguments:["radius"] },
+    { function:"circle_circumference", arguments:["radius"] },
+    { function:"sphere_area", arguments:["radius"] },
+    { function:"sphere_volume", arguments:["radius"] },
+    { function:"percentage_change", arguments:["reference", "compared"] }
+  ])
+  assert.throws(() => validate("hypotenuse(3,4)", []))
   assert.equal((await run(calculator, "2 + 2")).value, "4")
   const detailed = await Effect.runPromise(calculator.calculateWithBreakdown!({ expression: "10 EUR -> SEK", currencies: ["EUR", "SEK"] }, ["1 EUR -> SEK", "2 km -> m"]))
   assert.deepEqual(detailed, {

@@ -23,7 +23,7 @@ import { isEligibleQuotedOriginal, QuotedAuthorizeResultSchema, QuotedResolveRes
 import type { SummaryDecision } from "./summary/scope.js"
 import { makeWeatherHandler } from "./weather/handler.js"
 import { emitRoutingTrace } from "./ports/routing-trace.js"
-import { type CalculationInput, CalculationInputSchema, CalculationPacketSchema, resolveCalculationPlan, calculationAnswerCoversFinals, calculationPlanUsesDependencies, validRateProvenance, expressionCurrencies, completeAdjacentCurrencyRates, rejectedPlanExpressions, type CalculationPacket } from "./calculation.js"
+import { type CalculationInput, CalculationInputSchema, CalculationPacketSchema, resolveCalculationPlan, calculationAnswerCoversFinals, calculationPlanUsesDependencies, validRateProvenance, expressionCurrencies, completeAdjacentCurrencyRates, rejectedPlanExpressions, checkedCalculatorFunctionGuidance, type CalculationPacket } from "./calculation.js"
 
 export type { TopicInput, TopicReport } from "./evidence/activity-topics.js"
 export { SummarySchema, type Summary } from "./summary/content.js"
@@ -250,24 +250,28 @@ export const runBot = Effect.fn("ChatLasso.run")(function*(driver: ChatDriver, p
     } : undefined)
     const conversationFollowup = parentContext ? { kind: "standalone" as const, language,
       turns: [{ utterance: parentContext.initiator.text, author: "user", reply: parentContext.text, sources: [] }] } : undefined
-    const planned = yield* revisions.generate(message, addressedAction({ planner: provider, memory: options.memory, identity: driver.memoryIdentity && (r => driver.memoryIdentity!(r)),
+    const planned = yield* revisions.generate(message, addressedAction({ planner: provider,
+      inheritedLanguage: parent?.language ?? defaultLanguage,
+      memory: options.memory, identity: driver.memoryIdentity && (r => driver.memoryIdentity!(r)),
       confirmNoteAuthorAbsent: driver.confirmNoteAuthorAbsent && ((r, author) => driver.confirmNoteAuthorAbsent!(r, author)), routingTrace: options.routingTrace },
       message, utterance, { language, botName }, max, maxChars, current, intentParent).pipe(
       Effect.catch(() => {
         emitRoutingTrace(options.routingTrace, { stage: "intent", outcome: "invalid", kind: "unknown", chatId: message.chatId, threadId: message.threadId, sourceId: message.id })
-        return Effect.succeed({ kind: "reply" as const, text: mentionText(language).failed })
+        return Effect.succeed({ kind: "reply" as const, text: mentionText(language).failed, language })
       })))
     if (Option.isNone(planned) || !current()) {
       emitRoutingTrace(options.routingTrace, { stage: "source", outcome: "current-drop", chatId: message.chatId, threadId: message.threadId, sourceId: message.id })
       return
     }
     const action = planned.value
+    language = action.language ?? language
     if (action.kind === "privateIdentity") return
     if (action.kind === "weather") return yield* handleWeather(message, utterance, language, parent, current, deliveryCheckpoint)
     const calculate = Effect.fnUntraced(function*(reason: "direct" | "calculate" | "unknown") {
       const unavailable = reason === "unknown" ? replyText(language).generalUnknown : replyText(language).generalFailed
       const calculator = options.calculator
       if (!calculator || !provider.planCalculation || !provider.answerCalculation || !provider.verifyCalculation) return yield* sendReply(message, unavailable)
+      const functionGuidance = checkedCalculatorFunctionGuidance(calculator.functionGuidance)
       const observations: CalculationPacket["observations"][number][] = []
       const observationRounds: number[] = []
       const expressions = new Set<string>()
@@ -283,7 +287,7 @@ export const runBot = Effect.fn("ChatLasso.run")(function*(driver: ChatDriver, p
       }
       let verifiedSteps: CalculationPacket["steps"]
       for (let round = 0; round < 3 && !finished; round++) {
-        const input = { utterance, ...(intentParent && { parent: intentParent }), observations: [...observations], round, ...(correction && { correction }) }
+        const input = { utterance, ...(functionGuidance && { functionGuidance }), ...(intentParent && { parent: intentParent }), observations: [...observations], round, ...(correction && { correction }) }
         correction = undefined
         if (JSON.stringify(input).length > maxChars || Option.isNone(Schema.decodeUnknownOption(CalculationInputSchema, { onExcessProperty: "error" })(input))) return yield* sendReply(message, unavailable)
         const planned = yield* revisions.generate(message, provider.planCalculation(input, { language, botName }).pipe(
@@ -396,7 +400,7 @@ export const runBot = Effect.fn("ChatLasso.run")(function*(driver: ChatDriver, p
         } else if (round === 2 || observations.length >= 6) return yield* sendReply(message, unavailable)
       }
       if (!finished || !current() || (contextParent && !parentConfirmed(contextParent, message))) return
-      const rawPacket = { utterance, ...(intentParent && { parent: intentParent }), observations: [...observations], ...(verifiedSteps && { steps: verifiedSteps }) }
+      const rawPacket = { utterance, ...(functionGuidance && { functionGuidance }), ...(intentParent && { parent: intentParent }), observations: [...observations], ...(verifiedSteps && { steps: verifiedSteps }) }
       const decodedPacket = Schema.decodeUnknownOption(CalculationPacketSchema, { onExcessProperty: "error" })(rawPacket)
       if (Option.isNone(decodedPacket)) return yield* sendReply(message, unavailable)
       const packet = decodedPacket.value
@@ -473,12 +477,14 @@ export const runBot = Effect.fn("ChatLasso.run")(function*(driver: ChatDriver, p
         provider.planCalculation && provider.answerCalculation && provider.verifyCalculation
         ? (reason: "unknown" | "calculate") => calculate(reason).pipe(Effect.as(true))
         : undefined
-      return yield* handleTask({ message, task: { kind: "general", question: message.text }, recoverCalculation,
-        followup: target?.kind === "standalone" ? target : undefined, ambientParent, deliveryCheckpoint })
+      return yield* handleTask({ message, task: { kind: "general", question: message.text, language }, recoverCalculation,
+        followup: target?.kind === "standalone" ? { ...target, language } : undefined,
+        ambientParent, deliveryCheckpoint })
     }
     const inherit = !action.explicitWindow && target?.kind === "grounded" ? target : undefined
     if (inherit) return yield* groundedJob(inherit, message.text)
-    return yield* handleTask({ message, task: { kind: "ask", window: action.window, question: message.text, ...(action.activity && { activity: action.activity }) }, followup: target ?? conversationFollowup, deliveryCheckpoint,
+    return yield* handleTask({ message, task: { kind: "ask", window: action.window, question: message.text, language, ...(action.activity && { activity: action.activity }) },
+      followup: target ? { ...target, language } : conversationFollowup ? { ...conversationFollowup, language } : undefined, deliveryCheckpoint,
       ...(!action.explicitWindow && { autoSearch: true as const }) })
   })
 

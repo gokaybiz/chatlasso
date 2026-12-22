@@ -19,9 +19,19 @@ export interface CalculationWithBreakdown {
   readonly steps: readonly CalculationResult[]
 }
 
+export type CalculatorFunctionArgumentRole = "radius" | "reference" | "compared"
+export interface CalculatorFunctionGuidance {
+  /** Function identifier already accepted by this configured calculator. This never grants permission to call it. */
+  readonly function: string
+  /** Semantic roles for positional arguments, only where their meaning is non-obvious. */
+  readonly arguments: readonly CalculatorFunctionArgumentRole[]
+}
+
 export interface CalculatorService {
   /** Trusted, public description of this configured service; informational only. */
   readonly publicCapabilities?: readonly string[]
+  /** Optional bounded semantic hints; never an operation allowlist or engine capability declaration. */
+  readonly functionGuidance?: readonly CalculatorFunctionGuidance[]
   readonly calculate: (request: CalculationRequest) => Effect.Effect<CalculationResult, Error>
   /** Pure syntax preflight. Returns bounded rejected expressions before any calculator I/O. */
   readonly preflight?: (request: CalculationRequest, expressions?: readonly string[]) => readonly string[]

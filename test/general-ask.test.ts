@@ -4,9 +4,8 @@ import assert from "node:assert/strict"
 import { Effect } from "effect"
 import { runBot, type ChatDriver, type ChatMessage, type GeneralAnswer, type SummaryProvider } from "../src/core/bot.js"
 import { addressed, withIntentPlans } from "./intent-fixtures.js"
-import { replyText } from "../src/core/i18n/catalog.js"
+import { mentionText, replyText } from "../src/core/i18n/catalog.js"
 import { makeModelProvider, type ModelRequest } from "../src/core/model.js"
-import { questionLanguage } from "../src/core/i18n/language.js"
 
 const command = (text: string, id = "request"): ChatMessage => ({ chatId: "fixture-room", threadId: "fixture-room", id, timestamp: Date.UTC(2025, 0, 1),
   speaker: "Fixture", text: addressed(text), fromSelf: false, isDirect: false, mentionsSelf: true, historical: false })
@@ -30,7 +29,7 @@ test("admitted standalone answers include ambient context but degrade when histo
   }) }
   const boundary = "1".repeat(2_000)
   const questions = ["5*5=?", "trump nerenin baskani?", "isvec'te kim iktidar?", boundary]
-  const { replies, calls } = await run(questions, provider, Object.fromEntries(questions.map(q => [q, { kind: "chat", window: null, text: null }])) )
+  const { replies, calls } = await run(questions, provider, Object.fromEntries(questions.map(q => [q, { kind: "chat", window: null, text: null, replyLanguage: q === questions[1] || q === questions[2] ? "tr" : "en" }])) )
   assert.deepEqual(received, questions.map(question => `@Gokai ${question}`))
   assert.deepEqual(languages, ["en", "tr", "tr", "en"])
   assert.deepEqual(replies, ["25", replyText("tr").generalUnknown, replyText("tr").generalUnknown, replyText("en").generalUnknown])
@@ -247,13 +246,34 @@ test("general model hook is optional, separate and strict while legacy operation
   assert.equal(makeModelProvider(legacy).answerGeneral, undefined)
 })
 
-test("standalone Turkish nbr greeting routes to Turkish without misclassifying English NBR questions", async () => {
-  for (const question of ["nbr", "nbr?", "  NBR!  "]) assert.equal(questionLanguage(question, "en"), "tr")
-  assert.equal(questionLanguage("What does nbr mean?", "en"), "en")
-  assert.equal(questionLanguage("What is NBR rubber?", "en"), "en")
-  assert.equal(questionLanguage("nbr ne demek?", "en"), "tr")
-  assert.equal(questionLanguage("hey, what is up?", "en"), "en")
+test("intent sees the configured fallback, not the current message's detector guess", async () => {
+  for (const [chosen, expected] of [["tr", "tr"], [null, "sv"]] as const) {
+    const calls: string[] = []
+    const provider = makeModelProvider(() => Effect.die("unexpected operation"), {
+      generateIntentText: request => Effect.sync(() => {
+        calls.push(request.operation)
+        assert.match(request.instructions, /conversation fallback is sv\./)
+        return JSON.stringify({ kind: "chat", window: null, text: null, replyLanguage: chosen })
+      }),
+      generateGeneralText: request => Effect.sync(() => {
+        calls.push(request.operation)
+        assert.ok(request.instructions.includes("trusted ISO language tag: " + expected + "."))
+        return JSON.stringify({ status: "answered", answer: "🙂" })
+      })
+    })
+    const replies: string[] = []
+    const driver: ChatDriver = {
+      run: emit => Effect.sync(() => emit(command("nsl gidiyo?"))),
+      history: () => Effect.succeed({ complete: true, messages: [] }),
+      reply: (_, text) => Effect.sync(() => { replies.push(text) })
+    }
+    await Effect.runPromise(runBot(driver, provider, { botName: "Gokai", defaultLanguage: "sv" }))
+    assert.deepEqual(calls, ["planIntent", "answerGeneral"])
+    assert.deepEqual(replies, ["🙂"])
+  }
+})
 
+test("intent-selected language reaches standalone replies without lexical overrides", async () => {
   let captured: ModelRequest<"answerGeneral"> | undefined
   const provider = makeModelProvider(() => Effect.fail(new Error("unused")), {
     generateGeneralText: request => Effect.sync(() => {
@@ -261,8 +281,8 @@ test("standalone Turkish nbr greeting routes to Turkish without misclassifying E
       return '{"status":"answered","answer":"Merhaba!"}'
     })
   })
-  const question = "nbr?"
-  const { replies } = await run([question], provider, { [question]: { kind: "chat", window: null, text: null } })
+  const question = "selam"
+  const { replies } = await run([question], provider, { [question]: { kind: "chat", window: null, text: null, replyLanguage: "tr" } })
   assert.deepEqual(replies, ["Merhaba!"])
   assert.equal((JSON.parse(captured!.input) as { question: string }).question, `@Gokai ${question}`)
   assert.match(captured!.instructions, /selected reply language identified by this trusted ISO language tag: tr/)
@@ -270,8 +290,29 @@ test("standalone Turkish nbr greeting routes to Turkish without misclassifying E
   assert.match(captured!.instructions, /or the context is technical/)
 })
 
-test("ASCII Turkish phrase routes to Turkish without treating the name Kim alone as Turkish", () => {
-  assert.equal(questionLanguage("isvec'te kim iktidar?", "en"), "tr")
-  assert.equal(questionLanguage("Fransa’da kim iktidarda?", "en"), "tr")
-  assert.equal(questionLanguage("Who is Kim?", "en"), "en")
+test("a short Turkish note request gets Turkish UI text despite an English default", async () => {
+  const replies: string[] = []
+  const question = "notları getir"
+  const provider: SummaryProvider = { summarize: () => Effect.die("unexpected"),
+    planIntent: () => Effect.succeed({ kind:"listNotes", window:null, text:null, replyLanguage:"tr" }),
+    pickMemories: () => Effect.die("unfiltered note listing must not call selector") }
+  const driver: ChatDriver = { run: emit => Effect.sync(() => emit(command(question))), history: () => Effect.succeed({ complete:true, messages:[] }),
+    memoryIdentity: () => ({ namespace:"fixture", author:"requester" }), reply: (_request, text) => Effect.sync(() => { replies.push(text) }) }
+  const memory = { list: () => Effect.succeed([]), add: () => Effect.succeed("added" as const), forget: () => Effect.succeed(false) }
+  await Effect.runPromise(runBot(driver, provider, { botName:"Gokai", defaultLanguage:"en", memory }))
+  assert.deepEqual(replies, [mentionText("tr").noNotes])
+})
+
+test("English text containing a Turkish name keeps the explicit intent-selected English reply", async () => {
+  const question = "Who is Kim?"
+  const replies: string[] = []
+  const provider: SummaryProvider = { summarize: () => Effect.die("unexpected"), answerGeneral: (_q, language) => Effect.sync(() => {
+    assert.equal(language?.language, "en")
+    return { status: "answered", answer: "Kim is a name." }
+  }) }
+  const driver: ChatDriver = { run: emit => Effect.sync(() => emit(command(question))), history: () => Effect.succeed({ complete: true, messages: [] }),
+    reply: (_request, text) => Effect.sync(() => { replies.push(text) }) }
+  const plan = { kind: "chat", window: null, text: null, replyLanguage: "en" } as const
+  await Effect.runPromise(runBot(driver, withIntentPlans(provider, { [question]: plan }), { botName: "Gokai", defaultLanguage: "tr" }))
+  assert.deepEqual(replies, ["Kim is a name."])
 })

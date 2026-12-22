@@ -12,6 +12,7 @@ export type UiLanguage = typeof UiLanguageSchema.Type
 const isUiLanguage = Schema.is(UiLanguageSchema)
 export const uiLanguage = (language: string) => isUiLanguage(language) ? language : undefined
 const locales = { en, tr, sv, es } satisfies Record<UiLanguage, LocaleCopy>
+export const uiLanguages: readonly UiLanguage[] = Object.freeze(Object.keys(locales) as UiLanguage[])
 export const localeCopy = (language: string): LocaleCopy | undefined => isUiLanguage(language) ? locales[language] : undefined
 
 // Unknown languages use symbols for reports and replies, but English for interaction and cooldown notices.

@@ -26,7 +26,7 @@ import type { QuotedSubject } from "../interaction/quoted-task.js"
 import { emitRoutingTrace, type RoutingTrace } from "../ports/routing-trace.js"
 import { withTyping } from "./typing.js"
 
-type Task = { kind: "summary"; window: SummaryWindow; root: ChatMessage; language: string } | { kind: "ask"; window: HistoryWindow; question: string; activity?: ActivityIntent; neighborhood?: QuotedNeighborhood; subject?: QuotedSubject } | { kind: "general"; question: string; subject?: QuotedSubject }
+type Task = { kind: "summary"; window: SummaryWindow; root: ChatMessage; language: string } | { kind: "ask"; window: HistoryWindow; question: string; language?: string; activity?: ActivityIntent; neighborhood?: QuotedNeighborhood; subject?: QuotedSubject } | { kind: "general"; question: string; language?: string; subject?: QuotedSubject }
 interface Job {
   message: ChatMessage; task: Task; followup?: AskOrigin
   deliveryCheckpoint?: number
@@ -366,7 +366,7 @@ export function makeTaskRunner(context: TaskContext, replies: AskReplies, defaul
       replies.send(driver, job.message, text, origin, job.isCurrent)
     const taskUtterance = addressedText(context.persona.botName, job.task.kind === "summary" ? job.task.root.text : job.task.question) ??
       (job.task.kind === "summary" ? job.task.root.text : job.task.question)
-    const fallback = job.followup?.language ?? (job.task.kind === "summary" ? job.task.language : questionLanguage(taskUtterance, defaultLanguage))
+    const fallback = job.followup?.language ?? (job.task.kind === "summary" ? job.task.language : job.task.language ?? questionLanguage(taskUtterance, defaultLanguage))
     // The branch can answer without a history read. Protect its exact tags until *this* send,
     // independently of other traffic, driver caches or whether this outcome registers a new turn.
     const privateTags = new Set<string>()

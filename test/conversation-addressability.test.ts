@@ -70,7 +70,8 @@ for (const sameSecond of [false, true]) for (const continuationKind of ["chat", 
     summarize: () => Effect.die("No summary is expected"),
     planIntent: utterance => Effect.sync(() => {
       intents++
-      return { kind: utterance === "Will it rain tomorrow?" ? "chat" : intents === 2 ? continuationKind : "clarify", window: null, text: null }
+      return { kind: utterance === "Will it rain tomorrow?" ? "chat" : intents === 2 ? continuationKind : "clarify", window: null, text: null,
+        replyLanguage: utterance === "Niye?" ? "tr" : "en" }
     }),
     answerGeneral: (question, _language, _subject, ambient) => Effect.sync(() => {
       generalQuestions.push(question); contexts.push(ambient)

@@ -430,7 +430,7 @@ test("recall provenance uses the request locale and does not expose English labe
   const request = row("recall-tr", "@Gokai hangi notu kaydettik?", { speaker: "Ravi" })
   const provider: SummaryProvider = {
     summarize: unused,
-    planIntent: () => Effect.succeed(plan("recall")),
+    planIntent: () => Effect.succeed({ ...plan("recall"), replyLanguage:"tr" }),
     pickMemories: () => Effect.succeed([1])
   }
   let output = ""

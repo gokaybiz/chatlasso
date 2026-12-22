@@ -12,18 +12,25 @@ test("source-free intent policy keeps clear prior-statement explanations convers
   const requests: ModelRequest<"planIntent" | "pickMemories">[] = []
   const generateIntentText: GenerateIntentText = request => {
     requests.push(request)
-    return Effect.succeed(JSON.stringify({ kind: "chat", window: null, text: null, activity: null, needle: null }))
+    return Effect.succeed(JSON.stringify({ kind: "chat", window: null, text: null, activity: null, needle: null, replyLanguage: null }))
   }
   const provider = makeModelProvider(() => Effect.die("unexpected"), { generateIntentText })
-  assert.deepEqual(await Effect.runPromise(provider.planIntent!("Niye")),
-    { kind: "chat", window: null, text: null, activity: null, needle: null })
+  assert.deepEqual(await Effect.runPromise(provider.planIntent!("hi", { language: "en", botName: "Gokai" })),
+    { kind: "chat", window: null, text: null, activity: null, needle: null, replyLanguage: null })
   const instructions = requests[0]!.instructions
-  assert.match(instructions, /clear conversational requests to explain the meaning, reason, or source of a prior assistant statement/)
+  assert.ok(instructions.length <= 6_500, `intent policy exceeds its compact instruction budget (got ${instructions.length})`)
+  assert.doesNotMatch(instructions, /read the last 4 messages and answer the question directed at you/)
+  assert.match(instructions, /Set replyLanguage to the requested response language/)
+  assert.doesNotMatch(instructions, /trusted ISO language tag:/)
+  assert.match(instructions, /return replyLanguage:null to inherit/)
+  assert.equal(Object.keys((requests[0]!.schema as { properties: object }).properties)[0], "replyLanguage")
+  assert.ok((requests[0]!.schema as { required?: readonly string[] }).required?.includes("replyLanguage"))
+  assert.match(instructions, /explain the meaning, reason, or source of a prior assistant statement/)
   assert.match(instructions, /answerer receives bounded confirmed conversation context/)
   assert.match(instructions, /readLink only for a request to read one supplied URL/)
-  assert.match(instructions, /origin of data such as exchange rates.*impersonal construction/)
-  assert.match(instructions, /Use ask instead if the question depends on what participants said/)
-  assert.match(instructions, /Choose project for questions about how this bot itself was built/)
+  assert.match(instructions, /questions about capabilities, calculation methods or data sources/)
+  assert.match(instructions, /Use ask for a question about what the group said, discussed, or did/)
+  assert.match(instructions, /Use project for its public source, technology, or how it was built/)
   assert.match(instructions, /summary for an explicit recap/)
   assert.doesNotMatch(instructions, /Niye|\\bwhy\\b/iu)
 })
@@ -133,11 +140,11 @@ test("600 originals get one catch-up brief: model maps and merge share one outpu
 })
 
 test("semantic continuation hooks are distinct, bounded, and strictly decode their structured outputs", async () => {
-  const requests: { operation: string; input: string; schema: object }[] = []
+  const requests: { operation: string; input: string; schema: object; instructions: string }[] = []
   const provider = makeModelProvider(() => Effect.die("default hook unused"), { maxInputBytes: 2_000, generateFollowUpText: request => Effect.sync(() => {
     requests.push(request)
     return JSON.stringify(request.operation === "planFollowUp"
-      ? { decision: { kind: "context", answer: "That earlier note was a correction.", focus: 1, question: null, top: null, topics: null } }
+      ? { decision: { kind: "context", wording: null, answer: "That earlier note was a correction.", focus: 1, question: null, top: null, topics: null } }
       : { supported: true })
   }) })
   const input = { latestUtterance: "🌀", priorVerifiedSourcesAvailable: false, dialogue: {
@@ -147,6 +154,8 @@ test("semantic continuation hooks are distinct, bounded, and strictly decode the
   assert.deepEqual(await Effect.runPromise(provider.planFollowUp!(input)), { kind: "context", answer: "That earlier note was a correction.", focus: 1 })
   assert.equal(await Effect.runPromise(provider.verifyFollowUp!({ kind: "context", question: "🌀", answer: "That earlier note was a correction.", dialogue: input.dialogue })), true)
   assert.deepEqual(requests.map(r => r.operation), ["planFollowUp", "verifyFollowUp"])
+  for (const request of requests) assert.match(request.instructions, /original speaker, recipient and purpose/)
+  assert.match(requests[1]!.instructions, /Reject a reversal/)
   const plannerSchema = requests[0]!.schema as { type?: string; required?: readonly string[]; additionalProperties?: boolean; properties?: { decision?: { anyOf?: readonly { properties?: Record<string, { type?: string; const?: string; enum?: readonly string[] }>; required?: readonly string[] }[] } } }
   assert.equal(plannerSchema.type, "object", "Codex strict mode requires an object root")
   assert.deepEqual(plannerSchema.required, ["decision"])
@@ -155,6 +164,8 @@ test("semantic continuation hooks are distinct, bounded, and strictly decode the
   assert.ok(variants?.length === 5, "decision schema has one disjoint nested variant per kind")
   const searchVariant = variants.find(variant => variant.properties?.kind?.const === "search" || variant.properties?.kind?.enum?.includes("search"))
   assert.ok(searchVariant)
+  const context = variants.find(variant => variant.properties?.kind?.const === "context" || variant.properties?.kind?.enum?.includes("context"))
+  assert.ok(context?.required?.includes("wording"))
   assert.deepEqual(new Set(searchVariant.required), new Set(["kind", "answer", "focus", "question", "top", "topics"]))
   assert.equal(searchVariant.properties?.answer?.type, "null")
   assert.equal(searchVariant.properties?.question?.type, "string")
@@ -177,6 +188,17 @@ test("semantic continuation hooks are distinct, bounded, and strictly decode the
     decision: { kind: "search", answer: null, focus: null, question: "Which member took the key?", top: null, topics: null }
   })) })
   assert.deepEqual(await Effect.runPromise(search.planFollowUp!(input)), { kind: "search", question: "Which member took the key?" })
+  const wording = { operation: "translate", speaker: "other", recipient: "requester", purpose: "Thank a teammate" }
+  const wordingProvider = (kind: string, metadata: unknown) => makeModelProvider(() => Effect.die("unexpected default hook"), {
+    generateFollowUpText: () => Effect.succeed(JSON.stringify({ decision: {
+      kind, wording: metadata, answer: kind === "context" ? "Thank you!" : null, focus: null,
+      question: kind === "search" ? "Who helped?" : null, top: null, topics: null
+    } }))
+  })
+  assert.deepEqual(await Effect.runPromise(wordingProvider("context", wording).planFollowUp!(input)),
+    { kind: "context", answer: "Thank you!" })
+  await assert.rejects(Effect.runPromise(wordingProvider("search", wording).planFollowUp!(input)), /Unexpected wording/)
+  await assert.rejects(Effect.runPromise(wordingProvider("context", { ...wording, speaker: "unknown-id" }).planFollowUp!(input)), /valid follow-up plan/)
   const swappedSearch = makeModelProvider(() => Effect.die("default hook unused"), { generateFollowUpText: () => Effect.succeed(JSON.stringify({
     decision: { kind: "search", answer: "Which member took the key?", focus: null, question: null, top: null, topics: null }
   })) })

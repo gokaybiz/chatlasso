@@ -359,7 +359,13 @@ test("fresh chat can recover a missed conversion exactly once through the verifi
       generateCalculationText: r => Effect.sync(() => {
         steps.push(r.operation)
         if (r.operation === "planCalculation") {
-          assert.deepEqual(JSON.parse(r.input), { utterance: "what is a Danish krone worth in Canadian dollars today?", observations: [], round: 0 })
+          assert.deepEqual(JSON.parse(r.input), { utterance: "what is a Danish krone worth in Canadian dollars today?", functionGuidance: [
+            { function:"circle_area", arguments:["radius"] },
+            { function:"circle_circumference", arguments:["radius"] },
+            { function:"sphere_area", arguments:["radius"] },
+            { function:"sphere_volume", arguments:["radius"] },
+            { function:"percentage_change", arguments:["reference", "compared"] }
+          ], observations: [], round: 0 })
           return JSON.stringify({ kind: "calculate", calls: [{ expression: "1 DKK -> CAD", final: true }], more: false })
         }
         if (r.operation === "answerCalculation") return JSON.stringify({ answer: JSON.parse(r.input).observations[0].result.value })

@@ -75,7 +75,7 @@ test("shared count and UTC time windows clamp calendar units and preserve exact 
   assert.deepEqual(summary.queries, [{ since: boundary, limit: MAX_MESSAGES + 1 }])
   assert.deepEqual(JSON.parse(summary.inputs[0]!).map((record: { text: string }) => record.text), ["at boundary"])
   const yearStart = Date.UTC(2023, 1, 28, 12)
-  const askStart = cmd({ timestamp: Date.UTC(2024, 1, 29, 12), text: intents.ask("1 year", "Ne oldu?") })
+  const askStart = cmd({ timestamp: Date.UTC(2024, 1, 29, 12), text: intents.ask("1 year", "Ne oldu?", undefined, "tr") })
   const received: string[] = []
   const answering: SummaryProvider = { summarize: () => Effect.die("unexpected"), answer: input => Effect.sync(() => {
     received.push(input.question); return { found: false, language: "en", answer: "", evidence: [] }
@@ -495,7 +495,7 @@ test("a mixed-language question is answered in the group's language but keeps th
 
 test("Turkish no-history fallback keeps the exact two-day question and does not ask a model to translate", async () => {
   const question = "ayse neden ayrildi?"
-  const { replies, queries } = await check([cmd({ text: intents.ask('2 days', question) }), cmd({ id: "help", text: "@Gokai" })],
+  const { replies, queries } = await check([cmd({ text: intents.ask('2 days', question, undefined, "tr") }), cmd({ id: "help", text: "@Gokai" })],
     { complete: false, messages: [] }, { defaultLanguage: "tr-TR" }, {
       summarize: () => Effect.die("unexpected summary"), answer: () => Effect.die("unexpected empty-window call")
     })

@@ -2,6 +2,16 @@ import { choices, sameNames } from "../format.js"
 import type { LocaleCopy } from "./types.js"
 
 export const tr = {
+  weatherPlaceForms: (place: string) => {
+    const possibleStem = place.replace(/['’]?[dt][ae]n?$/iu, "")
+    const phonology = possibleStem.normalize("NFKC").toLocaleLowerCase("tr")
+    const vowel = phonology.match(/[aeıioöuü]/gu)?.at(-1)
+    if (!vowel) return []
+    const suffix = (/[çfhkpsşt]$/u.test(phonology) ? "t" : "d") + (/[eiöü]/u.test(vowel) ? "e" : "a")
+    const suppliedEnding = place.slice(possibleStem.length).replace(/^['’]/u, "").toLocaleLowerCase("tr")
+    const alreadyInflected = suppliedEnding === suffix || suppliedEnding === `${suffix}n`
+    return [{ stem: alreadyInflected ? possibleStem : place, suffix }]
+  },
   weatherFooter: { valid: "Tahmin geçerliliği", retrieved: "alınma", source: "Kaynak", place: "Yer" },
   memoryProvenance: { savedBy: name => `(kaydeden ${name})`, source: name => `; kaynak: ${name}`, unknown: "(kaynağı bilinmiyor)" },
   interaction: {

@@ -1,7 +1,16 @@
 import { units as listedUnits } from "./unit-vocabulary.mjs"
 
 const fail = () => { throw new Error("Calculation rejected") }
-const functions = new Set("sqrt cbrt sin cos tan asin acos atan sinh cosh tanh asinh acosh atanh ln log log2 log10 exp abs floor ceil round trunc sqr hypot hypot2 hypot3 mod gcd lcm circle_area circle_circumference sphere_area sphere_volume percentage_change increase_by decrease_by".split(" "))
+const functions = {
+  sqrt: [], cbrt: [], sin: [], cos: [], tan: [], asin: [], acos: [], atan: [], sinh: [], cosh: [], tanh: [],
+  asinh: [], acosh: [], atanh: [], ln: [], log: [], log2: [], log10: [], exp: [], abs: [], floor: [], ceil: [],
+  round: [], trunc: [], sqr: [], hypot: [], hypot2: [], hypot3: [], mod: [], gcd: [], lcm: [],
+  circle_area: ["radius"], circle_circumference: ["radius"], sphere_area: ["radius"], sphere_volume: ["radius"],
+  percentage_change: ["reference", "compared"], increase_by: [], decrease_by: []
+}
+const functionNames = new Set(Object.keys(functions))
+export const functionGuidance = Object.freeze(Object.entries(functions).filter(([, args]) => args.length).map(([name, args]) =>
+  Object.freeze({ function: name, arguments: Object.freeze(args) })))
 const constants = new Set("pi e tau phi".split(" "))
 const currencyAliases = new Set(["EUR", "eur", "euro", "euros", "€"])
 const prefixes = new Set("q r y z a f p n u μ µ m c d da h k M G T P E Z Y R Q Ki Mi Gi Ti Pi Ei Zi Yi quecto ronto yocto zepto atto femto pico nano micro milli centi deci deca hecto kilo mega giga tera peta exa zetta yotta ronna quetta kibi mebi gibi tebi pebi exbi zebi yobi".split(" "))
@@ -9,7 +18,7 @@ const nonCurrencyUnits = [...listedUnits].filter(unit => !currencyAliases.has(un
 const units = new Set(nonCurrencyUnits)
 // Check prefixes on demand rather than allocating every combination in each worker.
 function allowedIdentifier(token, currencyCodes) {
-  if (functions.has(token) || constants.has(token) || units.has(token)) return true
+  if (functionNames.has(token) || constants.has(token) || units.has(token)) return true
   if (/^[A-Z]{3}$/.test(token) && currencyCodes.includes(token)) return true
   for (const prefix of prefixes) {
     if (token.startsWith(prefix) && units.has(token.slice(prefix.length))) return true
@@ -44,7 +53,7 @@ export function validate(expression, currencyCodes = []) {
       if (!target && !literal) fail()
     } else if (/^[\p{L}_°µμΩ′″€$£¥‰]/u.test(token)) {
       if (!allowedIdentifier(token, currencyCodes)) fail()
-      if (functions.has(token) ? tokens[i + 1] !== "(" : tokens[i + 1] === "(") fail()
+      if (functionNames.has(token) ? tokens[i + 1] !== "(" : tokens[i + 1] === "(") fail()
     } else if (token === "(") { if (++depth > 16) fail() }
     else if (token === ")") { if (--depth < 0) fail() }
     else if (!/^(?:->|[+*/^,-])$/.test(token)) fail()

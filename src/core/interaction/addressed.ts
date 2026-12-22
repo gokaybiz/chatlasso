@@ -2,7 +2,8 @@ import { Effect } from "effect"
 import { MAX_UTTERANCE_CHARS, messageBody, type ChatMessage } from "../message.js"
 import type { SummaryProvider } from "../ports/capabilities.js"
 import { emitRoutingTrace, type RoutingTrace } from "../ports/routing-trace.js"
-import { intentInput, resolveIntent, type AskIntent, type IntentParentContext } from "./intent.js"
+import { intentInput, decodeIntentPlan, resolveDecodedIntent, type AskIntent, type IntentParentContext } from "./intent.js"
+import { selectReplyLanguage } from "../i18n/language.js"
 import type { LanguageContext } from "../i18n/language.js"
 import { MAX_NOTE_CHARS, MAX_NOTES, publicMemoryLabel, selectedNotes, type MemoryIdentity, type MemoryStore } from "../ports/memory.js"
 import { mentionText, projectReply, renderedMemoryRowMatches, renderMemoryRow, replyText } from "../i18n/catalog.js"
@@ -10,8 +11,7 @@ import { countText, hasLetterOperands } from "./count-text.js"
 import { decideSummaryScope, needsScope, numericScopeLiteral, type SummarySlot, type SummaryDecision } from "../summary/scope.js"
 import { intentClockContext } from "../conversation/windows.js"
 
-type Action = AskIntent | SummaryDecision | { readonly kind: "chat" } | { readonly kind: "weather" } | { readonly kind: "calculate" } | { readonly kind: "privateIdentity" } | { readonly kind: "clarify" } | { readonly kind: "reply"; readonly text: string; readonly followUp?: "answer" }
-const reply = (text: string, followUp?: "answer"): Action => ({ kind: "reply", text, ...(followUp && { followUp }) })
+type Action = (AskIntent | SummaryDecision | { readonly kind: "chat" } | { readonly kind: "weather" } | { readonly kind: "calculate" } | { readonly kind: "privateIdentity" } | { readonly kind: "clarify" } | { readonly kind: "reply"; readonly text: string; readonly followUp?: "answer" }) & { readonly language?: string }
 const validKey = (s: unknown): s is string => typeof s === "string" && !!s.trim() && s.length <= 512 && !s.includes("\0")
 const oneEditApart = (left: string, right: string): boolean => {
   const a = Array.from(left.normalize("NFC"))
@@ -29,6 +29,7 @@ const oneEditApart = (left: string, right: string): boolean => {
 }
 interface Services {
   readonly planner: Pick<SummaryProvider, "planIntent" | "pickMemories">
+  readonly inheritedLanguage?: string
   readonly memory?: MemoryStore
   readonly identity?: (request: ChatMessage) => MemoryIdentity | undefined
   readonly confirmNoteAuthorAbsent?: (request: ChatMessage, author: string) => Effect.Effect<boolean, Error>
@@ -44,10 +45,12 @@ export const fillSummaryScope = Effect.fn("ChatLasso.fillSummaryScope")(function
   if (clock && JSON.stringify(intentInput(utterance, slot.missing, undefined, clock)).length > maxChars) clock = undefined
   if (numericScopeLiteral(utterance) || !planner.planIntent || JSON.stringify(intentInput(utterance, slot.missing)).length > maxChars) return needsScope(slot)
   const raw = yield* planner.planIntent(utterance, context, slot.missing, undefined, clock).pipe(Effect.catch(() => Effect.succeed(undefined)))
-  const result = resolveIntent(raw, utterance, max, anchor, slot, clock)
+  const decoded = decodeIntentPlan(raw)
+  if (!decoded) return needsScope(slot)
+  const result = resolveDecodedIntent(decoded, utterance, max, anchor, slot, clock)
   if (result?.kind === "privateIdentity") return { kind: "privateIdentity" }
   if (result?.kind === "summary" || result?.kind === "summary-needs-input") return result
-  const independent = resolveIntent(raw, utterance, max, anchor, undefined, clock)
+  const independent = resolveDecodedIntent(decoded, utterance, max, anchor, undefined, clock)
   return independent && independent.kind !== "summary" && independent.kind !== "summary-needs-input" && independent.kind !== "clarify" && independent.kind !== "refuse"
     ? { kind: "not-argument" } : needsScope(slot)
 })
@@ -55,21 +58,28 @@ export const fillSummaryScope = Effect.fn("ChatLasso.fillSummaryScope")(function
 /** No history or delivery capability here. Only a checked intent can reach a scoped memory function. */
 export const addressedAction = Effect.fn("ChatLasso.addressedAction")(function*(services: Services, message: ChatMessage,
   utterance: string, context: LanguageContext, max: number, maxChars: number, isCurrent?: () => boolean, parentContext?: IntentParentContext): Effect.fn.Return<Action, Error> {
-  const ui = mentionText(context.language), { planner, memory } = services
+  const reply = (text: string, followUp?: "answer"): Action => ({
+    kind: "reply", text, language: context.language, ...(followUp && { followUp })
+  })
+  const { planner, memory } = services
   // Optional context must not crowd out an otherwise valid current request.
   let clock = intentClockContext(message.timestamp)
   if (parentContext && JSON.stringify(intentInput(utterance, undefined, parentContext, clock)).length > maxChars) parentContext = undefined
   if (clock && JSON.stringify(intentInput(utterance, undefined, parentContext, clock)).length > maxChars) clock = undefined
   if (!planner.planIntent || JSON.stringify(intentInput(utterance, undefined, parentContext)).length > maxChars) {
     emitRoutingTrace(services.routingTrace, { stage: "intent", outcome: "invalid", kind: "unknown", chatId: message.chatId, threadId: message.threadId, sourceId: message.id })
-    return reply(ui.failed)
+    return reply(mentionText(context.language).failed)
   }
   // A bare name can be the grammatical subject. Never use the extra context as an operand.
   const body = messageBody(message)
   const addressedForm = body !== utterance && !body.startsWith("@") && body.length <= MAX_UTTERANCE_CHARS &&
     JSON.stringify(intentInput(utterance, undefined, parentContext, clock, body)).length <= maxChars ? body : undefined
-  const raw = yield* planner.planIntent(utterance, context, undefined, parentContext, clock, addressedForm)
-  const intent = resolveIntent(raw, utterance, max, message.timestamp, undefined, clock)
+  const inherited = services.inheritedLanguage ?? context.language
+  const raw = yield* planner.planIntent(utterance, { ...context, language: inherited }, undefined, parentContext, clock, addressedForm)
+  const decoded = decodeIntentPlan(raw)
+  context = { ...context, language: decoded ? selectReplyLanguage(decoded.kind, decoded.replyLanguage, context.language, inherited) : context.language }
+  const ui = mentionText(context.language)
+  const intent = decoded && resolveDecodedIntent(decoded, utterance, max, message.timestamp, undefined, clock)
   const kind = intent?.kind === "clarify" ? "clarify" : intent?.kind === "ask" ? "ask" : intent?.kind === "summary" || intent?.kind === "summary-needs-input" ? "summary" : intent?.kind === "weather" ? "weather" : intent?.kind === "calculate" ? "calculate" : intent?.kind === "chat" ? "general" : intent?.kind === "refuse" ? "refuse" : intent?.kind === "remember" ? "remember" : "unknown"
   emitRoutingTrace(services.routingTrace, { stage: "intent", outcome: intent ? "valid" : "invalid", kind, chatId: message.chatId, threadId: message.threadId, sourceId: message.id })
   if (!intent) return reply(ui.clarify)
@@ -82,14 +92,14 @@ export const addressedAction = Effect.fn("ChatLasso.addressedAction")(function*(
       return reply(String(count), "answer")
     }
     case "readLink": return reply(ui.clarify)
-    case "chat": return { kind: "chat" }
-    case "weather": return { kind: "weather" }
-    case "calculate": return { kind: "calculate" }
-    case "privateIdentity": return { kind: "privateIdentity" }
-    case "ask": case "summary": case "summary-needs-input": return intent
+    case "chat": return { kind: "chat", language: context.language }
+    case "weather": return { kind: "weather", language: context.language }
+    case "calculate": return { kind: "calculate", language: context.language }
+    case "privateIdentity": return { kind: "privateIdentity", language: context.language }
+    case "ask": case "summary": case "summary-needs-input": return { ...intent, language: context.language }
     case "project": return reply(projectReply(context.language), "answer")
     case "help": return reply(ui.help(context.botName!))
-    case "clarify": return { kind: "clarify" }
+    case "clarify": return { kind: "clarify", language: context.language }
     case "refuse": return reply(replyText(context.language).generalRefused)
   }
   // Edits are requests to replace a message, never authorization to rewrite persistent notes.

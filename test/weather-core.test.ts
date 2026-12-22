@@ -2,7 +2,6 @@ import assert from "node:assert/strict"
 import { test } from "node:test"
 import { Effect, Option } from "effect"
 import { runBot, type ChatDriver, type ChatMessage, type SummaryProvider } from "../src/core/bot.js"
-import { questionLanguage } from "../src/core/i18n/language.js"
 import { resolveIntent } from "../src/core/interaction/intent.js"
 import { resolveLocalWeatherDate, resolveWeatherPlan, resolveWeatherRequest, weatherQuery, weatherPlaceStem } from "../src/core/weather/plan.js"
 import { makeWeatherHandler } from "../src/core/weather/handler.js"
@@ -14,7 +13,7 @@ const now = Date.UTC(2025, 2, 29, 23)
 const row = (id: string, text: string): ChatMessage => ({ chatId:"room", threadId:"thread", speaker:"Peer", historical:false, isDirect:false, fromSelf:false, mentionsSelf:false, id, timestamp:now, text })
 const place: WeatherPlace = { id:"stockholm", name:"Stockholm", country:"Sweden", countryCode:"SE", latitude:59.3, longitude:18.0, timezone:"Europe/Stockholm", kind:"populated" }
 const data: WeatherData = { place, mode:"current", units:"metric", timezone:place.timezone, source:"Open-Meteo", sourceUrl:"https://open-meteo.com/", fetchedAt:"2025-03-29T23:00:00.000Z", validFrom:"2025-03-29T23:00:00.000Z", validTo:"2025-03-29T23:00:00.000Z", values:[{ time:"2025-03-29T23:00:00.000Z", values:{temperature:0,condition:999,precipitation:null}, units:{temperature:"°C",condition:"wmo code",precipitation:"mm"} }] }
-const intent = { kind:"weather", window:null, text:null, needle:null } as const
+const intent = { kind:"weather", window:null, text:null, needle:null, replyLanguage:"en" } as const
 const plan = { kind:"weather", place:"Stockholm", countryCode:"SE", mode:"current", units:"metric", hours:null, days:null, metrics:["temperature","condition","precipitation"], date:null } as const
 const unused = () => Effect.die("unexpected")
 
@@ -22,6 +21,31 @@ test("inflected query stems remove only the grammatical apostrophe and never ena
   assert.equal(weatherPlaceStem("Huddinge\u0027de hava nasil?", "Huddinge\u0027de", "tr"), "Huddinge")
   assert.equal(weatherPlaceStem("Huddinge\u2019de hava nasil?", "Huddinge\u2019de", "tr"), "Huddinge")
   assert.equal(weatherPlaceStem("weather Huddingede", "Huddingede", "en"), undefined)
+})
+
+test("Intl date vocabulary is reused for repeated requests and remains locale-library data", () => {
+  const relativeDescriptor = Object.getOwnPropertyDescriptor(Intl, "RelativeTimeFormat")!
+  const dateDescriptor = Object.getOwnPropertyDescriptor(Intl, "DateTimeFormat")!
+  let relativeCalls = 0, dateCalls = 0
+  const relative = new Proxy(relativeDescriptor.value as typeof Intl.RelativeTimeFormat, {
+    construct(target, args, newTarget) { relativeCalls++; return Reflect.construct(target, args, newTarget) }
+  })
+  const date = new Proxy(dateDescriptor.value as typeof Intl.DateTimeFormat, {
+    construct(target, args, newTarget) { dateCalls++; return Reflect.construct(target, args, newTarget) }
+  })
+  try {
+    Object.defineProperty(Intl, "RelativeTimeFormat", { ...relativeDescriptor, value: relative })
+    Object.defineProperty(Intl, "DateTimeFormat", { ...dateDescriptor, value: date })
+    const dated = { ...plan, mode: "daily", date: "tomorrow" }
+    const locale = "en-US-x-weather-cache"
+    assert.ok(resolveWeatherPlan(dated, "Stockholm tomorrow", undefined, locale))
+    const first = [relativeCalls, dateCalls]
+    assert.ok(resolveWeatherPlan(dated, "Stockholm tomorrow", undefined, locale))
+    assert.deepEqual([relativeCalls, dateCalls], first)
+  } finally {
+    Object.defineProperty(Intl, "RelativeTimeFormat", relativeDescriptor)
+    Object.defineProperty(Intl, "DateTimeFormat", dateDescriptor)
+  }
 })
 
 test("weather intent is a closed semantic operation; measurements, scope and extra fields are rejected", () => {
@@ -54,9 +78,6 @@ test("weather periods have one canonical API and answer request, including daily
 
 test("Turkish unaccented dates and explicit locative place spellings retain source provenance", () => {
   const exact = "gokai huddingede hava durumu nedir"
-  assert.equal(questionLanguage(exact, "en"), "tr")
-  assert.equal(questionLanguage("Huddinge weather forecast", "en"), "en")
-  assert.equal(questionLanguage("gokai stockholm weather forecast", "en"), "en")
   assert.ok(resolveWeatherPlan({ ...plan, place: "Huddinge", mode: "current", date: null }, exact, undefined, "tr"))
   const turkish = { ...plan, place: "Huddinge", mode: "daily", date: "yarın" }
   const source = "hava nasil olacak yarin Huddingede"
@@ -68,6 +89,8 @@ test("Turkish unaccented dates and explicit locative place spellings retain sour
   assert.deepEqual(resolveLocalWeatherDate("yarin", "Europe/Stockholm", "2025-03-29T23:30:00.000Z"), { date: "2025-03-31", offset: 1 })
   assert.ok(resolveWeatherPlan({ ...turkish, place: "Huddinge", date: null }, "hava Huddinge'de", undefined, "tr"))
   assert.ok(resolveWeatherPlan({ ...turkish, place: "Ankara", date: null }, "hava Ankarada", undefined, "tr"))
+  assert.ok(resolveWeatherPlan({ ...turkish, place: "Sivas", date: null }, "hava Sivasta", undefined, "tr"))
+  assert.ok(resolveWeatherPlan({ ...turkish, place: "Eskişehir", date: null }, "hava Eskisehirde", undefined, "tr"))
   assert.equal(resolveWeatherPlan({ ...turkish, place: "Rome", date: null }, "hava Romeoda", undefined, "tr"), undefined)
   assert.equal(resolveWeatherPlan({ ...turkish, place: "Huddinge", date: null }, "hava Huddingex", undefined, "tr"), undefined)
   assert.equal(resolveWeatherPlan({ ...turkish, place: "Huddinge", date: null }, "hava Stockholmen", undefined, "tr"), undefined)
@@ -92,6 +115,21 @@ test("date proposals require complete date tokens and preserve valid day forms",
   assert.equal(resolveWeatherPlan({ ...dated, date: "next:lunes" }, "tiempo en Stockholm proximo lunes")?.date, "next:lunes")
   assert.equal(resolveWeatherPlan({ ...dated, date: "--02-10" }, "hava Stockholm 10 Şubat")?.date, "--02-10")
   assert.equal(resolveWeatherPlan({ ...dated, date: "--12-10" }, "hava Stockholm 10 Aralık")?.date, "--12-10")
+  assert.equal(resolveWeatherPlan({ ...dated, date: "--04-15" }, "météo à Stockholm le 15 avril", undefined, "fr")?.date, "--04-15")
+  const french = resolveWeatherPlan({ ...plan, mode: "daily", metrics: null, date: "demain" }, "météo Stockholm demain", undefined, "fr")!
+  assert.equal(french.date, "demain")
+  assert.equal(resolveWeatherRequest(french, place.timezone, "2025-03-29T23:30:00Z", "fr")?.request.date, "2025-03-31")
+  assert.equal(resolveLocalWeatherDate("unknown", place.timezone, "2025-03-29T23:30:00Z"), undefined)
+  assert.equal(resolveWeatherPlan({ ...dated, date: "" }, "Stockholm"), undefined)
+  for (const date of ["next:lunes", "next lunes", "el próximo lunes"]) {
+    assert.equal(resolveWeatherPlan({ ...dated, date }, "Stockholm lunes"), undefined)
+    const spanish = resolveWeatherPlan({ ...dated, date, metrics: null }, "Stockholm el próximo lunes", undefined, "es")!
+    assert.equal(spanish.date, "next:lunes")
+    assert.equal(resolveWeatherRequest(spanish, place.timezone, "2025-03-30T22:30:00Z", "es")?.request.date, "2025-04-07")
+  }
+  assert.equal(weatherPlaceStem("Ankara'dan", "Ankara'dan", "tr"), "Ankara")
+  assert.equal(weatherPlaceStem("Ankarada", "Ankarate", "tr"), undefined)
+  assert.equal(resolveWeatherPlan({ ...plan, mode: "daily", date: "viernes" }, "météo Stockholm jeudi", undefined, "fr"), undefined)
   assert.equal(resolveWeatherPlan({ ...dated, date: "2025-04-15" }, "weather in Stockholm on 2025-04-150"), undefined)
   const long = `weather in Stockholm ${"x".repeat(1260)}`
   assert.ok(resolveWeatherPlan(plan, long))
@@ -273,11 +311,10 @@ test("a country-level match asks for a city instead of selecting country centroi
 test("one provenance-checked Turkish place stem is a bounded geocoder retry without stripping exact names", { timeout: 5000 }, async () => {
   const searches: string[] = [], forecasts: string[] = [], sent: string[] = []
   const utterance = "hava nasil olacak yarin Huddingede"
-  assert.equal(questionLanguage(utterance, "en"), "tr")
   const event = row("inflected", `@Gokai ${utterance}`)
   const driver: ChatDriver = { run: emit => Effect.sync(() => emit(event)), history: unused,
     reply: (_request, text) => Effect.sync(() => { sent.push(text) }) }
-  const provider: SummaryProvider = { summarize: unused, planIntent: () => Effect.succeed(intent),
+  const provider: SummaryProvider = { summarize: unused, planIntent: () => Effect.succeed({ ...intent, replyLanguage:"tr" }),
     planWeather: () => Effect.succeed({ ...plan, place: "Huddingede", countryCode: "SE", date: null }),
     answerWeather: input => Effect.succeed({ answer: `Forecast for ${input.data.place.name}` }), verifyWeatherAnswer: () => Effect.succeed(true) }
   const huddinge = { ...place, id: "huddinge", name: "Huddinge", country: "Sweden", countryCode: "SE" }
@@ -305,7 +342,7 @@ test("one provenance-checked Turkish place stem is a bounded geocoder retry with
     reply: (_request, text) => Effect.sync(() => { suffixReplies.push(text) }) }
   const suffixWeather: WeatherService = { search: query => Effect.sync(() => { suffixSearches.push(query); return [{ ...huddinge, name: "Hüddingen" }] }),
     forecast: () => Effect.die("A prefix/near match is not exact") }
-  await Effect.runPromise(runBot(suffixDriver, { ...provider, planWeather: () => Effect.succeed({ ...plan, place: "Huddinge" }) },
+  await Effect.runPromise(runBot(suffixDriver, { ...provider, planIntent: () => Effect.succeed(intent), planWeather: () => Effect.succeed({ ...plan, place: "Huddinge" }) },
     { botName: "Gokai", weather: suffixWeather }), { signal: AbortSignal.timeout(4000) })
   assert.deepEqual(suffixSearches, ["Huddinge"])
   assert.match(suffixReplies[0]!, /Which city/)

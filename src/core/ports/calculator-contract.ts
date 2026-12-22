@@ -1,6 +1,8 @@
 import type { CalculationRequest, CalculationResult } from "./calculator.js"
 
-const CURRENCY_CODES = new Set("AUD BGN BRL CAD CHF CNY CZK DKK EUR GBP HKD HUF IDR ILS INR ISK JPY KRW MXN MYR NOK NZD PHP PLN RON RUB SEK SGD THB TRY USD ZAR".split(" "))
+// Use the runtime's generated CLDR currency metadata instead of a Core-maintained
+// vocabulary. Calculator adapters still attest actual support and rates per request.
+const CURRENCY_CODES = new Set(Intl.supportedValuesOf("currency"))
 
 /** Currency codes are extracted only from explicit, uppercase ISO-like tokens. */
 export const expressionCurrencies = (expression: string) =>

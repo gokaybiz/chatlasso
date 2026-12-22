@@ -199,7 +199,7 @@ test("failed history delivers one safe notice and its native reply is conversati
   }
   await Effect.runPromise(runBot(driver, {
     summarize: () => Effect.die("unexpected summary"),
-    planIntent: () => Effect.sync(() => ({ kind: ++intents === 1 ? "ask" as const : "chat" as const, window: null, text: null })),
+    planIntent: () => Effect.sync(() => ({ kind: ++intents === 1 ? "ask" as const : "chat" as const, window: null, text: null, replyLanguage: "en" })),
     answer: () => Effect.sync(() => { answers++; return { found: false, language: "en", answer: "", evidence: [] } }),
     planFollowUp: () => Effect.sync(() => { followups++; return { kind: "reuse" as const } }),
     answerGeneral: () => Effect.sync(() => { general++; return { status: "answered" as const, answer: "The history read failed; no historical answer was established." } })
