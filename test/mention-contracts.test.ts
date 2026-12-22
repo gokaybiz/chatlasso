@@ -39,6 +39,18 @@ test("intent plans are closed, bounded semantic proposals reduced to determinist
   assert.equal(replyLanguage({ ...plan("chat"), replyLanguage:"invalid language" }, "en"), "en")
 })
 
+test("numeric message scopes normalize once and reject conflicting plans", async () => {
+  const request = (value: object) => makeModelProvider(() => Effect.die("unused"), {
+    generateIntentText: () => Effect.succeed(JSON.stringify(value))
+  })
+  const count = { ...plan("ask"), messageCount: 15 }
+  assert.deepEqual(await Effect.runPromise(request(count).planIntent!("recent messages")), plan("ask", "15"))
+  await assert.rejects(Effect.runPromise(request({ ...count, window:"2 days" }).planIntent!("recent messages")), /valid intent plan/)
+  await assert.rejects(Effect.runPromise(request({ ...count, kind:"remember" }).planIntent!("Save a note")), /valid intent plan/)
+  await assert.rejects(Effect.runPromise(request({ ...count, messageCount:1.5 }).planIntent!("recent messages")), /valid intent plan/)
+  await assert.rejects(Effect.runPromise(request({ ...count, kind:"summary" }).planIntent!("the fifteenth", undefined, "start")), /valid intent plan/)
+})
+
 test("optional intent and note selection hooks use strict JSON and never extend the default hook", async () => {
   const requests: ModelRequest<"planIntent" | "pickMemories">[] = []
   const provider = makeModelProvider(() => Effect.die("default hook unexpectedly used"), {
@@ -55,7 +67,7 @@ test("optional intent and note selection hooks use strict JSON and never extend 
   assert.match(requests[0]!.instructions, /window=null for an unscoped ask/)
   assert.match(requests[0]!.instructions, /bounded recent-message default/)
   assert.match(requests[0]!.instructions, /discussion topic is ask, not summary/)
-  assert.match(requests[0]!.instructions, /For a message count, put only decimal digits in window/)
+  assert.match(requests[0]!.instructions, /For a message count, set messageCount to that integer and window to null/)
   assert.match(requests[0]!.instructions, /explicit definition and translation requests as chat/)
   assert.match(requests[0]!.instructions, /Use chat to revise a visible answer/)
   assert.match(requests[0]!.instructions, /chat for ordinary conversation: .*figurative commands/)

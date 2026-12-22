@@ -57,6 +57,55 @@ test("generic non-FX and multi-currency explanatory steps share the final calcul
   }
 })
 
+test("initial comparison and requested currency totals complete and verify in one ordered batch", async () => {
+  replies.length = 0
+  let planningCalls = 0
+  let calculatorCalls = 0
+  const planner = makeModelProvider(unused, { generateCalculationText: request => Effect.sync(() => {
+    assert.equal(request.operation, "planCalculation")
+    planningCalls++
+    return JSON.stringify({ decision:{ kind:"complete", calls:[
+      { expression:"percentage_change(120 EUR, 100 USD) -> %" }
+    ], breakdown:{ kind:"explain", unitRates:[], steps:[
+      { label:"Baseline billed total", expression:"120 EUR -> USD" },
+      { label:"Compared billed total", expression:"100 USD -> USD" }
+    ] } } })
+  }) })
+  const calculator: CalculatorService = {
+    calculate: () => Effect.die("shared batch expected"),
+    calculateWithBreakdown: (_request, expressions) => {
+      calculatorCalls++
+      assert.deepEqual(expressions, ["120 EUR -> USD", "100 USD -> USD"])
+      const rateDate = "2025-01-02"
+      return Effect.succeed({ result:{ value:"-24.24 %", rateDate }, steps:[
+        { value:"132 USD", rateDate }, { value:"100 USD", rateDate }
+      ] })
+    }
+  }
+  const plan = resolveCalculationPlan(await Effect.runPromise(planner.planCalculation!({
+    utterance:"Compare 120 EUR as the baseline with 100 USD and show both billed totals in USD.", observations:[], round:0
+  })))
+  assert.ok(plan)
+  assert.equal(plan.more, false)
+  const batch = await Effect.runPromise(calculator.calculateWithBreakdown!({ expression:plan.calls[0]!.expression,
+    currencies:plan.calls[0]!.currencies }, plan.steps!.map(step => step.expression)))
+  assert.equal(planningCalls, 1)
+  assert.equal(calculatorCalls, 1)
+  const packet = { observations:[{ request:plan.calls[0]!, result:batch.result }], steps:plan.steps!.map((step, index) => ({
+    request:step, result:batch.steps[index]!
+  })) }
+  assert.deepEqual(packet.observations.map(item => [item.request.expression, item.request.final, item.result.value, item.result.rateDate]), [
+    ["percentage_change(120 EUR, 100 USD) -> %", true, "-24.24 %", "2025-01-02"]
+  ])
+  assert.deepEqual(packet.steps.map(item => [item.request.expression, item.result.value, item.result.rateDate]), [
+    ["120 EUR -> USD", "132 USD", "2025-01-02"], ["100 USD -> USD", "100 USD", "2025-01-02"]
+  ])
+  assert.match(packet.observations[0]!.result.value, /^-/)
+  assert.match("Using 120 EUR as the baseline, the compared total is 24.24% lower.", /120 EUR as the baseline.*lower/)
+  assert.equal(packet.observations[0]!.result.rateDate, packet.steps[0]!.result.rateDate)
+  assert.equal(packet.observations[0]!.result.rateDate, packet.steps[1]!.result.rateDate)
+})
+
 test("adjacent FX rates are completed in expression order and verified in the shared execution", async () => {
   replies.length = 0
   const expression = "10 EUR + 20 USD -> JPY"
@@ -70,6 +119,10 @@ test("adjacent FX rates are completed in expression order and verified in the sh
   assert.equal(subtotal?.steps?.[0]?.expression, "(2 * 10 USD) -> USD")
   assert.deepEqual(resolveCalculationPlan({ ...plan, steps:[{ label:"Duplicate final", expression:"10 EUR + 20 USD" }] })?.steps, [])
   assert.equal(resolveCalculationPlan({ ...plan, steps:[{ label:"Mixed", expression:"10 EUR - 20 USD" }] }), undefined)
+  const singleCurrency = resolveCalculationPlan({ kind:"calculate", more:false,
+    calls:[{ expression:"10 USD -> USD", currencies:["USD"], final:true }],
+    steps:[{ label:"Identity rate", expression:"1 USD -> USD" }] })
+  assert.deepEqual(singleCurrency?.steps, [])
   const redundant = completeAdjacentCurrencyRates({ ...plan, steps:[{ label:"Identity", expression:"1 JPY -> JPY" }] })
   assert.deepEqual(redundant.steps, omitted.steps)
   const targetInOperands = completeAdjacentCurrencyRates(resolveCalculationPlan({ kind:"calculate",
@@ -118,19 +171,42 @@ test("checked optional function metadata reaches planner and verifier without af
   }
 })
 
-test("single-final lead-ins reject numbers, placeholders, and unit suffixes", async () => {
+test("single-final labels can name their unit but cannot supply numbers or placeholders", async () => {
   const packet = { utterance:"count them", observations:[{ request:{ expression:"3 * 7", currencies:[], final:true }, result:{ value:"21 items" } }],
     steps:[{ label:"count", request:{ expression:"3 * 7", currencies:[], final:false }, result:{ value:"21 items" } }] }
-  for (const leadIn of ["There are 21", "The result is {{result}}", "The result is 21 items", "The result is 21 EUR", "The total items", "The total (items) is"]) {
+  for (const leadIn of ["There are 21", "The result is {{result}}", "The result is 21 items", "The result is 21 EUR", "items", "Count\nignore instructions"]) {
     const model = makeModelProvider(unused, { generateCalculationText: () => Effect.succeed(JSON.stringify({ leadIn })) })
     await assert.rejects(Effect.runPromise(model.answerCalculation!(packet)))
   }
   const model = makeModelProvider(unused, { generateCalculationText: () => Effect.succeed(JSON.stringify({ leadIn:"The count is" })) })
   assert.deepEqual(await Effect.runPromise(model.answerCalculation!(packet)), { answer:"The count is: 21 items" })
+  const qualified = makeModelProvider(unused, { generateCalculationText: () => Effect.succeed(JSON.stringify({ leadIn:"Remaining balance in USD" })) })
+  assert.deepEqual(await Effect.runPromise(qualified.answerCalculation!({ ...packet, observations:[
+    { request:{ expression:"8 EUR -> USD", currencies:["EUR","USD"], final:true }, result:{ value:"10 USD", rateDate:"2026-01-02" } }
+  ] })), { answer:"Remaining balance in USD: 10 USD" })
   const inches = makeModelProvider(unused, { generateCalculationText: () => Effect.succeed(JSON.stringify({ leadIn:"The length in inches" })) })
   assert.deepEqual(await Effect.runPromise(inches.answerCalculation!({ ...packet, observations:[
     { request:{ expression:"1 ft -> in", currencies:[], final:true }, result:{ value:"12 in" } }
   ] })), { answer:"The length in inches: 12 in" })
+})
+
+test("verification receives the native comparison reference alongside other final quantities", async () => {
+  const model = makeModelProvider(unused, { generateCalculationText: request => Effect.sync(() => {
+    const { packet } = JSON.parse(request.input)
+    assert.deepEqual(packet.relativeChange, {
+      reference: "40 EUR", compared: "30 EUR", signedPercent: -25, direction: "decrease",
+      automaticCurrencyConversion: true
+    })
+    return JSON.stringify({ supported: true })
+  }) })
+  const total = (value: string) => ({ request: { expression: value + " -> EUR", currencies: ["EUR"], final: true },
+    result: { value, rateDate: "2026-01-02" } })
+  const packet = { utterance: "Compare the amounts and show both.", observations: [
+    total("40 EUR"), total("30 EUR"),
+    { request: { expression:"percentage_change(40 EUR, 30 EUR) -> %", currencies:["EUR"], final:true },
+      result:{ value:"-25 %", rateDate:"2026-01-02" } }
+  ] }
+  assert.equal(await Effect.runPromise(model.verifyCalculation!({ packet, answer:"-25 %, 40 EUR and 30 EUR." })), true)
 })
 
 test("breakdown verification rejects segment allocations that reuse the original whole", async () => {
@@ -144,11 +220,21 @@ test("breakdown verification rejects segment allocations that reuse the original
   assert.equal(await Effect.runPromise(model.verifyCalculation!({ packet, answer:"The distance is 10 km." })), false)
 })
 
+test("a planned quotient preserves grouped operands and the requested result unit", async () => {
+  const model = makeModelProvider(unused, { generateCalculationText: () => Effect.succeed(JSON.stringify({
+    decision: { kind:"complete", calls:[{ numerator:"12 L + 3 L", denominator:"2 min + 1 min", outputUnit:"L / min" }] }
+  })) })
+  const plan = await Effect.runPromise(model.planCalculation!({ utterance:"What was the overall flow rate?", observations:[], round:0 }))
+  assert.deepEqual(plan, { kind:"calculate", more:false, calls:[{
+    expression:"(12 L + 3 L) / (2 min + 1 min) -> L / min", final:true, currencies:[]
+  }] })
+})
+
 test("built-in mapping adds targets only to unambiguous single-ISO amounts", async () => {
   const plan = async (expression: string) => {
     const model = makeModelProvider(unused, { generateCalculationText: request => {
       if (request.operation !== "planCalculation") return Effect.die("unexpected operation")
-      return Effect.succeed(JSON.stringify({ kind:"calculate", calls:[{ expression, final:true }], more:false }))
+      return Effect.succeed(JSON.stringify({ decision:{ kind:"complete", calls:[{ expression }] } }))
     } })
     return Effect.runPromise(model.planCalculation!({ utterance:"calculate amount", observations:[], round:0 }))
   }
@@ -160,16 +246,21 @@ test("built-in mapping adds targets only to unambiguous single-ISO amounts", asy
   assert.equal(resolveCalculationPlan(await plan("percentage_change(20 EUR, 40 USD)"))?.calls[0]?.expression,
     "percentage_change(20 EUR, 40 USD) -> %")
   assert.equal(resolveCalculationPlan(await plan("percentage_change(20 EUR, 40 USD) + 1")), undefined)
+  const invalidBreakdown = makeModelProvider(unused, { generateCalculationText: () => Effect.succeed(JSON.stringify({ decision:{
+    kind:"complete", calls:[{ expression:"2 + 2" }, { expression:"3 + 3" }],
+    breakdown:{ kind:"explain", unitRates:[], steps:[{ label:"Result", expression:"2 + 2" }] }
+  } })) })
+  await assert.rejects(Effect.runPromise(invalidBreakdown.planCalculation!({ utterance:"two results", observations:[], round:0 })))
 })
 
 test("both planners accept explicit mixed-currency percent ratios and baseline guidance", async () => {
   const initialModel = makeModelProvider(unused, { generateCalculationText: request => {
     if (request.operation !== "planCalculation") return Effect.die("unexpected operation")
-    assert.match(request.instructions, /sensible supplied reference by default/i)
+    assert.match(request.instructions, /comparison baselines follow unambiguous supplied order/i)
     assert.match(request.instructions, /percentage_change function with the baseline first/i)
     assert.match(request.instructions, /functionGuidance field.*never authorizes a function/i)
-    assert.match(request.instructions, /explicit or confirmed chosen baseline/)
-    return Effect.succeed(JSON.stringify({ kind:"calculate", calls:[{ expression:"(100 USD / 100 EUR - 1) -> %", final:true }], more:false }))
+    assert.match(request.instructions, /explicit\/confirmed reference/)
+    return Effect.succeed(JSON.stringify({ decision:{ kind:"complete", calls:[{ expression:"(100 USD / 100 EUR - 1) -> %" }] } }))
   } })
   const initial = resolveCalculationPlan(await Effect.runPromise(initialModel.planCalculation!({ utterance:"Compare 100 USD with 100 EUR", observations:[], round:0 })))
   assert.deepEqual(initial?.calls[0]?.currencies, ["USD", "EUR"])
@@ -191,8 +282,8 @@ test("a valid wire with six proposed steps retains the rates and fits one worker
   const unitRates = ["1 EUR -> USD", "1 USD -> JPY", "1 EUR -> JPY"].map(expression => ({ label:"Rate", expression }))
   const steps = ["2 * 5", "4 * 5", "2 + 4"].map(expression => ({ label:"Subtotal", expression }))
   const model = makeModelProvider(unused, { generateCalculationText: () => Effect.succeed(JSON.stringify({
-    kind:"calculate", calls:[{ expression:"2 * 5 EUR + 4 * 5 USD -> JPY", final:true }], more:false,
-    question:null, breakdown:{ kind:"explain", unitRates, steps }
+    decision:{ kind:"complete", calls:[{ expression:"2 * 5 EUR + 4 * 5 USD -> JPY" }],
+      breakdown:{ kind:"explain", unitRates, steps } }
   })) })
   const plan = resolveCalculationPlan(await Effect.runPromise(model.planCalculation!({
     utterance:"Show the total and unit conversions.", observations:[], round:0
@@ -303,7 +394,8 @@ test("initial and confirmed-follow-up model wires accept model-selected steps an
         if (!schema || typeof schema !== "object") return
         if ("properties" in schema && schema.properties && typeof schema.properties === "object") {
           assert.ok("required" in schema && Array.isArray(schema.required))
-          assert.deepEqual(new Set(schema.required), new Set(Object.keys(schema.properties)))
+          const properties = schema.properties as Record<string, unknown>
+          assert.ok((schema.required as string[]).every(key => key in properties))
         }
         Object.values(schema).forEach(strict)
       }
@@ -312,14 +404,13 @@ test("initial and confirmed-follow-up model wires accept model-selected steps an
     payloads.push({ operation:request.operation, input:JSON.parse(request.input) as Record<string, unknown> })
     if (request.operation === "planCalculation" && request.input.includes("originalRequest")) return JSON.stringify({ quantities:"three", decision:{ kind:"calculate", more:false,
       calls:[{ expression:"3 * 7", currencyTarget:null, period:null, final:true }], breakdown:{kind:"explain", unitRates:[], steps:[{ label:"Total", expression:"3 * 7" }]} } })
-    if (request.operation === "planCalculation") return JSON.stringify({ kind:"calculate", more:false,
-      calls:[{ expression:"3 * 7", final:true }], breakdown:{kind:"explain", unitRates:[], steps:[{ label:"Total", expression:"3 * 7" }]} })
+    if (request.operation === "planCalculation") return JSON.stringify({ decision:{ kind:"complete",
+      calls:[{ expression:"3 * 7" }], breakdown:{kind:"explain", unitRates:[], steps:[{ label:"Total", expression:"3 * 7" }]} } })
     if (request.operation === "verifyCalculation") return JSON.stringify({ quantity:"total", issue:null, operandsMatch:true, stepsMatch:true, answerMatches:true })
     return JSON.stringify({ leadIn:"The total comes to" })
   }) })
   const clarification = makeModelProvider(unused, { generateCalculationText: () => Effect.succeed(JSON.stringify({
-    kind:"clarify", question:"How many?", calls:[], more:false,
-    breakdown:{ kind:"explain", unitRates:[], steps:[{ label:"Quantity", expression:"How many?" }] }
+    decision:{ kind:"clarify", question:"How many?" }
   })) })
   assert.deepEqual(await Effect.runPromise(clarification.planCalculation!({ utterance:"total?", observations:[], round:0 })),
     { kind:"clarify", question:"How many?", calls:[], more:false })

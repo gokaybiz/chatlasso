@@ -52,7 +52,7 @@ test("offline conversation traverses native routing, pending summary scope, cuto
   const root = at("request", "@Gokai bana bir özet versene")
   const scopeReply = at("scope-answer", "3", { replyToId: "native:request", timestamp: root.timestamp + 1, sequence: 11 })
   const script: Step[] = [
-    { properties: ["kind", "window", "text", "activity", "needle", "replyLanguage"], value: { kind: "summary", window: null, text: "last 80 messages", activity: null, needle: null, replyLanguage: null },
+    { properties: ["kind", "window", "text", "activity", "needle", "replyLanguage", "messageCount"], value: { kind: "summary", window: null, text: "last 80 messages", activity: null, needle: null, replyLanguage: null, messageCount: null },
       check: input => { assert.equal(input, JSON.stringify({ utterance: "bana bir özet versene", clock: intentClockContext(root.timestamp) })); } },
     { properties: ["participants", "events", "discussions"], value: { participants: [], events: ["Lea corrected the plan to Monday; Mina will deploy after tests pass."], discussions: [] },
       check: input => { assert.match(input, /Lea corrects the deploy date to Monday/); assert.doesNotMatch(input, /OTHER ROOM CANARY|AFTER CUTOFF CANARY|\/ignore/); } }
@@ -158,7 +158,7 @@ test("grounded questions bind citations to the chronological originals; missing 
         evidence: [{ message: correction.index, quote }], refused: false, discussionAbsent: false }
     }
     const script: Step[] = [
-      { properties: ["kind", "needle", "text", "window", "activity", "replyLanguage"], value: { kind: "ask", window: "3", text: null, activity: null, needle: null, replyLanguage: null },
+      { properties: ["kind", "needle", "text", "window", "activity", "replyLanguage", "messageCount"], value: { kind: "ask", window: null, text: null, activity: null, needle: null, replyLanguage: "en", messageCount: 3 },
         check: input => assert.equal(input, JSON.stringify({ utterance: question, clock: intentClockContext(initial.timestamp) })) },
       { properties: ["route"], value: { route: "passages" }, check: input => {
         assert.ok(input.includes(question))
@@ -205,8 +205,8 @@ test("a pending summary scope reply cannot switch into note authorization", asyn
   const root = at("scope-root", "@Gokai summarize the room")
   const reply = at("scope-reply", "remember green ink", { replyToId: "native:scope-root", sequence: 11, timestamp: root.timestamp + 1 })
   const script: Step[] = [
-    { properties: ["kind", "needle", "text", "window", "activity", "replyLanguage"], value: { kind: "summary", window: null, text: null, activity: null, needle: null, replyLanguage: null } },
-    { properties: ["kind", "needle", "text", "window", "activity", "replyLanguage"], value: { kind: "remember", window: null, text: "green ink", activity: null, needle: null, replyLanguage: null },
+    { properties: ["kind", "needle", "text", "window", "activity", "replyLanguage", "messageCount"], value: { kind: "summary", window: null, text: null, activity: null, needle: null, replyLanguage: null, messageCount: null } },
+    { properties: ["kind", "needle", "text", "window", "activity", "replyLanguage", "messageCount"], value: { kind: "remember", window: null, text: "green ink", activity: null, needle: null, replyLanguage: null, messageCount: null },
       check: input => assert.deepEqual(JSON.parse(input), { utterance: "remember green ink", missingSummaryArgument: "scope", clock: intentClockContext(root.timestamp) }) }
   ]
   const { provider, requests, errors, finish } = openAI(script)
@@ -235,7 +235,7 @@ test("a pending summary scope reply cannot switch into note authorization", asyn
 test("authorized standalone DM uses the general-answer decoder without history; unselected scopes do no work", async t => {
   const dm = at("dm", "Write a short invitation to the release celebration.", { chatId: "peer-1", threadId: "peer-1", isDirect: true })
   const script: Step[] = [
-    { properties: ["kind", "needle", "text", "window", "activity", "replyLanguage"], value: { kind: "chat", window: null, text: null, activity: null, needle: null, replyLanguage: null } },
+    { properties: ["kind", "needle", "text", "window", "activity", "replyLanguage", "messageCount"], value: { kind: "chat", window: null, text: null, activity: null, needle: null, replyLanguage: null, messageCount: null } },
     { properties: ["answer", "status"], value: { status: "answered", answer: "Join us to celebrate the release—hope you can make it!" } }
   ]
   const { provider, requests, errors, finish } = openAI(script)
@@ -260,7 +260,7 @@ test("OpenAI-decoded note lifecycle persists and enforces author and namespace s
   for (const op of operations) {
     const root = at(op.id, op.text, { chatId: "note-room", threadId: "thread-a" }), delivered: Array<{ native: string; text: string }> = []
     const steps: Step[] = [
-      { properties: ["kind", "needle", "text", "window", "activity", "replyLanguage"], value: { kind: op.intent, window: null, text: op.value, activity: null, needle: null, replyLanguage: null } },
+      { properties: ["kind", "needle", "text", "window", "activity", "replyLanguage", "messageCount"], value: { kind: op.intent, window: null, text: op.value, activity: null, needle: null, replyLanguage: null, messageCount: null } },
       ...(op.selection ? [{ properties: ["slots"], value: { slots: [1] }, check: (input: string) => assert.match(input, /green ink/) }] : [])
     ]
     const { provider, requests, errors, finish } = openAI(steps)

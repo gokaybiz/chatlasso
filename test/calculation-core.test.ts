@@ -69,7 +69,7 @@ test("the built-in planner can ask for one missing quantity and accept a reply w
   const generated = makeModelProvider(never, { generateCalculationText: r => Effect.sync(() => {
     inputs.push(JSON.parse(r.input))
     return JSON.stringify(inputs.length === 1
-      ? { kind:"clarify", calls:[], more:false, question }
+      ? { decision:{ kind:"clarify", question } }
       : { quantities:"Three tickets", decision:{ kind:"calculate", breakdown:{ kind:"direct" }, calls:[{ expression:"3 * 7 EUR", currencyTarget:"EUR", period:null, final:true }], more:false } })
   }) })
   const conversation: ChatDriver = { ...driver, providesReplyIds:true,
@@ -183,7 +183,9 @@ test("calculation instructions stay generic across requests and verified convers
   const requests: ModelRequest<"planCalculation" | "answerCalculation" | "verifyCalculation">[] = []
   const provider = makeModelProvider(() => Effect.die("unused"), { generateCalculationText: request => Effect.sync(() => {
     requests.push(request)
-    if (request.operation === "planCalculation") return JSON.stringify({ kind:"calculate", calls:[{ expression:"floor(available / unitPrice / 30)", final:true }], more:false })
+    if (request.operation === "planCalculation") return request.input.includes("observations") && request.input.includes("requiredOperands")
+      ? JSON.stringify({ kind:"calculate", calls:[], more:false })
+      : JSON.stringify({ decision:{ kind:"complete", calls:[{ expression:"floor(available / unitPrice / 30)" }] } })
     return request.operation === "answerCalculation" ? '{"answer":"Use the stated 30-day planning assumption."}' : '{"supported":true}'
   }) })
   const proposal = await Effect.runPromise(provider.planCalculation!({ utterance:"Allocate a budget across recurring purchases.", observations:[], round:0 }))
@@ -209,17 +211,23 @@ test("resumed period bindings execute their exact count and reject missing or mi
   for (const [count, estimated] of [[4, true], [11, false]] as const) {
     const model = makeModelProvider(never, { generateCalculationText: request => Effect.succeed(request.operation === "planCalculation"
       ? JSON.stringify({ quantities:"Two items per period", decision:{ kind:"calculate", breakdown:{ kind:"direct" }, more:false,
-        calls:[{ expression:"2 * periods", currencyTarget:null, final:true, period:{ count, unit:"week", estimated } }] } })
+        calls:[{ expression:"2", currencyTarget:null, final:true, period:{ count, unit:"week", estimated } }] } })
       : JSON.stringify({ leadIn:"Total quantity" })) })
     const proposal = await Effect.runPromise(model.planCalculation!({ utterance:"Two", parent, observations:[], round:0 }))
     const planned = resolveCalculationPlan(proposal)!
-    assert.equal(planned.calls[0]?.expression, `2 * (${count})`)
+    assert.equal(planned.calls[0]?.expression, `(2) * (${count})`)
     assert.deepEqual(planned.calls[0]?.period, { count, unit:"week", estimated })
     const packet = { utterance:"Two", parent, observations:[{ request:{ expression:planned.calls[0]!.expression,
       currencies:[], final:true, period:planned.calls[0]!.period }, result:{ value:String(count * 2) + " units" } }] }
     const answer = await Effect.runPromise(model.answerCalculation!(packet))
     assert.equal(answer.answer, `Total quantity: ${count * 2} units`)
   }
+  const rate = makeModelProvider(never, { generateCalculationText: () => Effect.succeed(JSON.stringify({
+    quantities:"Energy per shift", decision:{ kind:"calculate", breakdown:{ kind:"direct" }, more:false,
+      calls:[{ expression:"3 W * 2 h -> kWh", currencyTarget:null, final:true, period:{ count:7, unit:"day", estimated:false } }] }
+  })) })
+  const ratePlan = await Effect.runPromise(rate.planCalculation!({ utterance:"Two hours", parent, observations:[], round:0 }))
+  assert.equal(resolveCalculationPlan(ratePlan)?.calls[0]?.expression, "(3 W * 2 h) * (7) -> kWh")
   const validBinding = { kind:"calculate", more:false, calls:[{ expression:"2 * periods", currencies:[], final:true,
     period:{ count:5, unit:"day", estimated:true } }] }
   assert.equal(resolveCalculationPlan(validBinding)?.calls[0]?.expression, "2 * (5)")
@@ -312,7 +320,7 @@ test("source explanations get only configured public capabilities and do not fet
         return JSON.stringify({ status:"answered", answer:"A source explanation." })
       }),
       ...(mode === "no-hooks" ? {} : { generateCalculationText: r => r.operation === "planCalculation"
-        ? Effect.succeed(JSON.stringify({ kind:"nonQuantitative", calls:[], more:false })) : never() })
+        ? Effect.succeed(JSON.stringify({ decision:{ kind:"nonQuantitative" } })) : never() })
     })
     const service = { ...(mode === "custom" ? {} : builtIn), calculate: () => { calls++; return never() } }
     await Effect.runPromise(runBot({ ...driver, run: emit => Effect.sync(() => emit({
@@ -366,7 +374,7 @@ test("fresh chat can recover a missed conversion exactly once through the verifi
             { function:"sphere_volume", arguments:["radius"] },
             { function:"percentage_change", arguments:["reference", "compared"] }
           ], observations: [], round: 0 })
-          return JSON.stringify({ kind: "calculate", calls: [{ expression: "1 DKK -> CAD", final: true }], more: false })
+          return JSON.stringify({ decision:{ kind:"complete", calls:[{ expression:"1 DKK -> CAD" }] } })
         }
         if (r.operation === "answerCalculation") return JSON.stringify({ answer: JSON.parse(r.input).observations[0].result.value })
         return JSON.stringify({ supported: true })
@@ -390,7 +398,7 @@ test("typed calculation recovery and composite FX work use verified intermediate
       if (r.operation !== "planCalculation") return JSON.stringify(r.operation === "answerCalculation"
         ? { answer:"1 period." } : { supported:true })
       const input = JSON.parse(r.input)
-      if (input.round === 0) return JSON.stringify({ kind:"calculate", calls:[{ expression:"100 USD -> CAD", final:false }], more:true })
+      if (input.round === 0) return JSON.stringify({ decision:{ kind:"derive", calls:[{ expression:"100 USD -> CAD" }] } })
       assert.equal(input.observations[0].result.value, "140 CAD")
       return JSON.stringify({ kind:"calculate", calls:[{ expression:"ceil(100 / 140)", final:true }], more:false })
     })
@@ -565,8 +573,8 @@ test("bounded multi-source FX calls return every requested target with shared pr
   const expressions = ["(15 GBP + 18 EUR) -> CAD", "(15 GBP + 18 EUR) -> JPY"]
   const planProvider: SummaryProvider = { ...provider,
     planCalculation: makeModelProvider(never, {
-      generateCalculationText: () => Effect.succeed(JSON.stringify({ kind: "calculate",
-        calls: expressions.map(expression => ({ expression, final: true })), more: false }))
+      generateCalculationText: () => Effect.succeed(JSON.stringify({ decision:{ kind:"complete",
+        calls: expressions.map(expression => ({ expression })) } }))
     }).planCalculation!,
     answerCalculation: input => {
       assert.deepEqual(input.observations.map(item => item.result.value), ["55.125 CAD", "5880 JPY"])

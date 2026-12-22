@@ -197,6 +197,7 @@ export function resolveCalculationPlan(proposal: unknown): CalculationPlan | und
         !/^\s*\p{L}/u.test(expression.slice(match.index! + match[0].length))))) return
       expression = expression.replace(/(?<![\w.])periods(?![\w.])/g, `(${count})`)
     }
+    if (/^\s*1\s*([A-Z]{3})\s*->\s*\1\s*$/.test(expression)) continue
     const currencies = expressionCurrencies(expression)
     // The host already renders the final expression. Do not execute a
     // targetless copy as a second, ambiguous mixed-currency conversion.
